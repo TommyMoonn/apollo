@@ -760,30 +760,23 @@ impl ApolloRoot {
             button.render(palette, window)
         };
         let selected_count = draft.selected_count();
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(px(M.compact))
-            .child(components::heading("Audio tracks"))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(M.compact))
-                    .child(action(
-                        "select-all-tracks",
-                        "Select all",
-                        MixerAction::SelectAll,
-                        selected_count < controls.tracks.len(),
-                    ))
-                    .child(action(
-                        "clear-tracks",
-                        "Clear",
-                        MixerAction::Clear,
-                        selected_count > 0,
-                    )),
-            );
+        let header = components::section_header(
+            "Audio tracks",
+            [
+                action(
+                    "select-all-tracks",
+                    "Select all",
+                    MixerAction::SelectAll,
+                    selected_count < controls.tracks.len(),
+                ),
+                action(
+                    "clear-tracks",
+                    "Clear",
+                    MixerAction::Clear,
+                    selected_count > 0,
+                ),
+            ],
+        );
         let footer = div()
             .flex()
             .items_center()
@@ -818,78 +811,27 @@ impl ApolloRoot {
                         window,
                     )
                 });
-                let metadata = track.metadata.clone();
-                let title = info.title.clone();
-                let accessible = format!("{title}, {metadata}");
-                let marker = div()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .rounded(px(M.radius))
-                    .border_1()
-                    .border_color(rgba(if selected {
-                        palette.foreground
+                let identity = components::track_choice(
+                    ("select-track", id as usize),
+                    components::TrackChoice::Multiple,
+                    info.title.clone(),
+                    track.metadata.clone(),
+                    selected,
+                    palette,
+                    if enabled {
+                        Some(Box::new(cx.listener(move |root, _, _, cx| {
+                            if root.can_navigate()
+                                && root.core.edit_audio_mix(session, MixerAction::Toggle(id))
+                            {
+                                cx.notify();
+                            }
+                        })))
                     } else {
-                        palette.border()
-                    }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(selected, |marker| {
-                        marker
-                            .bg(rgba(palette.foreground))
-                            .text_color(rgba(palette.background))
-                            .child("✓")
-                    });
-                let identity = div()
-                    .id(("select-track", id as usize))
-                    .role(gpui::Role::CheckBox)
-                    .aria_label(accessible.clone())
-                    .aria_toggled(if selected {
-                        gpui::Toggled::True
-                    } else {
-                        gpui::Toggled::False
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(M.compact))
-                    .min_w_0()
-                    .flex_1()
-                    .rounded(px(M.radius))
-                    .border_1()
-                    .border_color(rgba(0))
-                    .p(px(M.tight))
-                    .when(narrow, |row| row.w_full())
-                    .when(enabled, |row| {
-                        row.tab_index(0)
-                            .cursor_pointer()
-                            .focus_visible(move |style| {
-                                style.border_color(rgba(palette.foreground))
-                            })
-                            .on_click(cx.listener(move |root, _, _, cx| {
-                                if root.can_navigate()
-                                    && root.core.edit_audio_mix(session, MixerAction::Toggle(id))
-                                {
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child(marker)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .flex_1()
-                            .child(TextRole::Body.apply(div()).truncate().child(title))
-                            .child(
-                                TextRole::Secondary
-                                    .apply(div())
-                                    .text_color(rgba(palette.secondary()))
-                                    .truncate()
-                                    .child(metadata),
-                            ),
-                    );
-                let identity = components::with_tooltip(identity, accessible, palette);
+                        None
+                    },
+                )
+                .flex_1()
+                .when(narrow, |row| row.w_full());
                 let gain = div()
                     .flex()
                     .items_center()
@@ -902,16 +844,16 @@ impl ApolloRoot {
                     .id(("audio-track", id as usize))
                     .flex()
                     .gap(px(M.compact))
-                    .p(px(M.tight))
+                    .pr(px(M.tight))
                     .rounded(px(M.radius))
                     .when(selected, |row| row.bg(rgba(palette.hover())))
                     .when(enabled, |row| {
                         row.hover(move |style| style.bg(rgba(palette.hover())))
                     })
-                    .when(narrow, |row| row.flex_col().items_start())
+                    .when(narrow, |row| row.flex_col().items_start().pb(px(M.tight)))
                     .when(!narrow, |row| row.items_center())
                     .child(identity)
-                    .child(gain)
+                    .child(gain.when(narrow, |gain| gain.ml(px(M.compact))))
             })
             .collect::<Vec<_>>();
         div()
@@ -943,87 +885,37 @@ impl ApolloRoot {
             .gap(px(M.compact))
             .w_full()
             .min_w_0()
-            .child(components::heading("Audio track"))
+            .child(components::section_header("Audio track", []))
             .children(presentation.tracks.into_iter().map(|track| {
                 let id = track.stream_index;
                 let checked = selected == Some(id);
-                let accessible = format!("{}, {}", track.title, track.metadata);
-                let marker = div()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgba(if checked {
-                        palette.foreground
+                components::track_choice(
+                    ("extract-track", id as usize),
+                    components::TrackChoice::Single,
+                    track.title,
+                    track.metadata,
+                    checked,
+                    palette,
+                    if enabled {
+                        Some(Box::new(cx.listener(move |root, _, _, cx| {
+                            if !root.can_navigate() || root.output_composing(session, cx) {
+                                return;
+                            }
+                            if let Some((media, draft)) = root.core.audio_extract_draft_mut(session)
+                                && draft.select_stream(media, id)
+                            {
+                                cx.notify();
+                            }
+                        })))
                     } else {
-                        palette.border()
-                    }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(checked, |marker| {
-                        marker.child(
-                            div()
-                                .size(px(8.))
-                                .rounded(px(4.))
-                                .bg(rgba(palette.foreground)),
-                        )
-                    });
-                let row = div()
-                    .id(("extract-track", id as usize))
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(accessible.clone())
-                    .aria_toggled(if checked {
-                        gpui::Toggled::True
-                    } else {
-                        gpui::Toggled::False
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(M.compact))
-                    .min_w_0()
-                    .w_full()
-                    .rounded(px(M.radius))
-                    .border_1()
-                    .border_color(rgba(0))
-                    .p(px(M.compact))
-                    .when(checked, |row| row.bg(rgba(palette.hover())))
-                    .when(enabled, |row| {
-                        row.tab_index(0)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgba(palette.hover())))
-                            .focus_visible(move |style| {
-                                style.border_color(rgba(palette.foreground))
-                            })
-                            .on_click(cx.listener(move |root, _, _, cx| {
-                                if !root.can_navigate() || root.output_composing(session, cx) {
-                                    return;
-                                }
-                                if let Some((media, draft)) =
-                                    root.core.audio_extract_draft_mut(session)
-                                    && draft.select_stream(media, id)
-                                {
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child(marker)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(TextRole::Body.apply(div()).truncate().child(track.title))
-                            .child(
-                                TextRole::Secondary
-                                    .apply(div())
-                                    .text_color(rgba(palette.secondary()))
-                                    .truncate()
-                                    .child(track.metadata),
-                            ),
-                    );
-                components::with_tooltip(row, accessible, palette)
+                        None
+                    },
+                )
+                .w_full()
+                .when(checked, |row| row.bg(rgba(palette.hover())))
+                .when(enabled, |row| {
+                    row.hover(move |style| style.bg(rgba(palette.hover())))
+                })
             }))
     }
 
@@ -1078,15 +970,16 @@ impl ApolloRoot {
                 }
             })));
         }
-        let mut body = div().flex().flex_col().gap(px(M.compact)).w_full().child(
+        let mut body =
             div()
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
                 .gap(px(M.compact))
-                .child(components::heading("Loudness normalization"))
-                .child(toggle),
-        );
+                .w_full()
+                .child(components::section_header(
+                    "Loudness normalization",
+                    [toggle],
+                ));
         let controls = self
             .mixer_controls
             .as_ref()

@@ -349,6 +349,112 @@ pub fn heading(label: impl Into<gpui::SharedString>) -> Div {
     TextRole::SectionHeading.apply(div()).child(label.into())
 }
 
+/// Keep operation headings aligned, whether or not they have trailing actions.
+pub(super) fn section_header(
+    label: &'static str,
+    actions: impl IntoIterator<Item = Stateful<Div>>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap(px(M.compact))
+        .min_h(px(M.compact_height))
+        .child(
+            heading(label)
+                .flex()
+                .items_center()
+                .min_h(px(M.compact_height)),
+        )
+        .child(div().flex().gap(px(M.compact)).children(actions))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TrackChoice {
+    Multiple,
+    Single,
+}
+
+/// Share track identity and selection styling; the caller owns row fill and accessories.
+pub(super) fn track_choice(
+    id: impl Into<ElementId>,
+    kind: TrackChoice,
+    title: String,
+    metadata: String,
+    selected: bool,
+    palette: Palette,
+    click: Option<Click>,
+) -> Stateful<Div> {
+    let (role, outer_radius, inner_radius) = match kind {
+        TrackChoice::Multiple => (Role::CheckBox, M.radius, M.radius / 2.),
+        TrackChoice::Single => (Role::RadioButton, 8., 4.),
+    };
+    let accessible = format!("{title}, {metadata}");
+    let marker = div()
+        .size(px(16.))
+        .flex_shrink_0()
+        .rounded(px(outer_radius))
+        .border_1()
+        .border_color(rgba(if selected {
+            palette.foreground
+        } else {
+            palette.border()
+        }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(selected, |marker| {
+            marker.child(
+                div()
+                    .size(px(8.))
+                    .rounded(px(inner_radius))
+                    .bg(rgba(palette.foreground)),
+            )
+        });
+    let mut row = div()
+        .id(id)
+        .role(role)
+        .aria_label(accessible.clone())
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .flex()
+        .items_center()
+        .gap(px(M.compact))
+        .min_w_0()
+        .rounded(px(M.radius))
+        .border_1()
+        .border_color(rgba(0))
+        .p(px(M.compact))
+        .child(marker)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(TextRole::Body.apply(div()).truncate().child(title))
+                .child(
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .truncate()
+                        .child(metadata),
+                ),
+        );
+    if let Some(click) = click {
+        row = row
+            .tab_index(0)
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
+            .on_click(click);
+    }
+    with_tooltip(row, accessible, palette)
+}
+
 pub fn page_title(label: impl Into<SharedString>) -> Div {
     TextRole::PageTitle.apply(div()).child(label.into())
 }

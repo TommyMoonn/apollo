@@ -83,7 +83,7 @@ impl OutputRow<'_> {
             .gap(px(M.compact))
             .w_full()
             .min_w_0()
-            .child(components::heading("Output"))
+            .child(components::section_header("Output", []))
             .child(controls)
     }
 }
