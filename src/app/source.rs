@@ -25,6 +25,7 @@ pub(crate) struct SourceSession {
     pub(crate) audio_extract: Option<crate::audio_extract::draft::AudioExtractDraft>,
     pub(crate) remux: Option<crate::remux::draft::RemuxDraft>,
     pub(crate) audio_mix: Option<crate::audio_mix::draft::AudioMixDraft>,
+    pub(crate) upscale: Option<crate::upscale::draft::UpscaleDraft>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,12 @@ impl SourceSession {
         &mut self,
     ) -> Option<(&MediaFile, &mut crate::audio_mix::draft::AudioMixDraft)> {
         Some((self.intake.current()?, self.audio_mix.as_mut()?))
+    }
+    #[cfg(any(windows, test))]
+    pub(crate) fn upscale_mut(
+        &mut self,
+    ) -> Option<(&MediaFile, &mut crate::upscale::draft::UpscaleDraft)> {
+        Some((self.intake.current()?, self.upscale.as_mut()?))
     }
     pub(crate) fn current_with_identity(&self) -> Option<(&SourceIdentity, &MediaFile)> {
         self.intake.current_with_identity()
@@ -185,6 +192,7 @@ impl SourceSession {
         self.audio_mix = self
             .current()
             .map(crate::audio_mix::draft::AudioMixDraft::new);
+        self.upscale = self.current().map(crate::upscale::draft::UpscaleDraft::new);
         self.clear_error();
     }
 
@@ -201,6 +209,7 @@ impl SourceSession {
         self.audio_extract = None;
         self.remux = None;
         self.audio_mix = None;
+        self.upscale = None;
         self.clear_error();
     }
 

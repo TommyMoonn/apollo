@@ -124,6 +124,12 @@ struct MixerControls {
         gpui::Subscription,
     )>,
 }
+struct UpscaleControls {
+    session: u64,
+    values: [String; 2],
+    inputs: [gpui::Entity<super::text_input::TextInput>; 2],
+    _subscriptions: [gpui::Subscription; 2],
+}
 struct ApolloRoot {
     core: Application,
     focus: FocusHandle,
@@ -143,6 +149,7 @@ struct ApolloRoot {
     drag_origin: Option<DropContext>,
     output_controls: Option<OutputControls>,
     mixer_controls: Option<MixerControls>,
+    upscale_controls: Option<UpscaleControls>,
     browse_focus: FocusHandle,
     browse_pending: bool,
     file_dialog: FileDialogOwner,
@@ -193,6 +200,7 @@ impl ApolloRoot {
             drag_origin: None,
             output_controls: None,
             mixer_controls: None,
+            upscale_controls: None,
             browse_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             browse_pending: false,
             file_dialog,
@@ -1027,6 +1035,180 @@ impl ApolloRoot {
         body
     }
 
+    fn upscale_form(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use super::{
+            text_input::{Changed, TextInput},
+            upscale::{PRESET_TARGETS, parse_custom_dimensions, sizing_preview, target_label},
+        };
+        use crate::upscale::model::UpscaleTarget;
+        let Some((session, media, draft)) = self.core.upscale_context() else {
+            return components::inline_message("The source is no longer available.", palette);
+        };
+        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let target = draft.target();
+        let custom = UpscaleTarget::Custom {
+            max_width: 0,
+            max_height: 0,
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(M.related))
+            .w_full()
+            .child(components::section_header("Resolution", []))
+            .child(components::selector(
+                PRESET_TARGETS.into_iter().chain([custom]).map(|choice| {
+                    let label = target_label(choice);
+                    let mut button = Button::new(label, label, Tone::Standard);
+                    if enabled {
+                        let action = Box::new(cx.listener(move |root, _, _, cx| {
+                            if root.can_navigate()
+                                && root.core.select_upscale_target(session, choice)
+                            {
+                                cx.notify();
+                            }
+                        }));
+                        button.state =
+                            if target == choice || (target.is_custom() && choice.is_custom()) {
+                                ActionState::Selected(action)
+                            } else {
+                                ActionState::Enabled(action)
+                            };
+                    }
+                    let button = button.render(palette, window);
+                    if choice.is_custom() {
+                        button
+                    } else {
+                        let (values, error) = sizing_preview(media, choice, None);
+                        let mut detail = format!("Target boundary: {}", values[1]);
+                        if let Some(error) = error {
+                            detail.push_str(". ");
+                            detail.push_str(&error);
+                        }
+                        components::with_tooltip(button, detail, palette)
+                    }
+                }),
+            ));
+        let narrow = window.viewport_size().width < px(480.);
+        let mut text_error = None;
+        if target.is_custom() {
+            if self
+                .upscale_controls
+                .as_ref()
+                .is_none_or(|controls| controls.session != session)
+            {
+                let (width, height) = target.boundary();
+                let values = [width.to_string(), height.to_string()];
+                let labels = ["Maximum width (px)", "Maximum height (px)"];
+                let inputs = std::array::from_fn(|index| {
+                    cx.new(|cx| TextInput::new_labeled(values[index].clone(), labels[index], cx))
+                });
+                let subscriptions = std::array::from_fn(|index| {
+                    cx.subscribe(&inputs[index], move |root, _, change: &Changed, cx| {
+                        if !root.can_navigate()
+                            || root.core.source.is_inspecting()
+                            || !root.core.upscale_context().is_some_and(|(id, _, draft)| {
+                                id == session && draft.target().is_custom()
+                            })
+                        {
+                            return;
+                        }
+                        let Some(controls) = root
+                            .upscale_controls
+                            .as_mut()
+                            .filter(|controls| controls.session == session)
+                        else {
+                            return;
+                        };
+                        controls.values[index] = change.0.clone();
+                        if let Ok((width, height)) = parse_custom_dimensions(&controls.values) {
+                            root.core.set_upscale_boundary(session, width, height);
+                        }
+                        cx.notify();
+                    })
+                });
+                self.upscale_controls = Some(UpscaleControls {
+                    session,
+                    values,
+                    inputs,
+                    _subscriptions: subscriptions,
+                });
+            }
+            let controls = self
+                .upscale_controls
+                .as_ref()
+                .expect("custom controls for source");
+            text_error = parse_custom_dimensions(&controls.values).err();
+            body = body.child(
+                div()
+                    .flex()
+                    .gap(px(M.related))
+                    .when(narrow, |row| row.flex_col())
+                    .children(
+                        ["Maximum width (px)", "Maximum height (px)"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, label)| {
+                                let input = controls.inputs[index].clone();
+                                input.update(cx, |field, _| {
+                                    field.sync(&controls.values[index], enabled, palette)
+                                });
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(M.tight))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(TextRole::Control.apply(div()).child(label))
+                                    .child(input)
+                            }),
+                    ),
+            );
+        }
+        let ([source, boundary, output], message) = sizing_preview(media, target, text_error);
+        body.child(
+            div()
+                .flex()
+                .gap(px(M.related))
+                .when(narrow, |row| row.flex_col())
+                .children(
+                    [
+                        ("Source", source),
+                        ("Target boundary", boundary),
+                        ("Actual output", output),
+                    ]
+                    .into_iter()
+                    .map(|(label, value)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(M.tight))
+                            .child(
+                                TextRole::Secondary
+                                    .apply(div())
+                                    .text_color(rgba(palette.secondary()))
+                                    .child(label),
+                            )
+                            .child(TextRole::Control.apply(div()).child(value))
+                    }),
+                ),
+        )
+        .children(message.map(|message| components::inline_message(message, palette)))
+        .child(components::separator(palette))
+        .child(components::section_header("Encoding and output", []))
+        .child(components::inline_message(
+            "Encoding, output and submission are unavailable during the UI migration.",
+            palette,
+        ))
+    }
+
     fn operation_form(
         &mut self,
         operation: Operation,
@@ -1748,6 +1930,13 @@ impl Render for ApolloRoot {
         }) {
             self.mixer_controls = None;
         }
+        if self
+            .upscale_controls
+            .as_ref()
+            .is_some_and(|controls| self.core.source.session_id() != Some(controls.session))
+        {
+            self.upscale_controls = None;
+        }
         if !cx.has_active_drag() {
             self.drag_origin = None;
         }
@@ -1881,6 +2070,10 @@ impl Render for ApolloRoot {
                     let (body, actions) =
                         self.operation_form(active_operation, palette, window, cx);
                     (header, body, actions)
+                } else if active_operation == Operation::VideoUpscale
+                    && self.core.discovery.ready().is_some()
+                {
+                    (header, self.upscale_form(palette, window, cx), div())
                 } else {
                     let surface = if self.core.discovery.ready().is_none() {
                         self.discovery_view(palette, window, cx)

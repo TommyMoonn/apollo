@@ -20,11 +20,73 @@ use super::{
     widgets,
 };
 
-const PRESET_TARGETS: [UpscaleTarget; 3] = [
+pub(super) const PRESET_TARGETS: [UpscaleTarget; 3] = [
     UpscaleTarget::Qhd1440,
     UpscaleTarget::Uhd4k,
     UpscaleTarget::Uhd8k,
 ];
+
+/// Parse pixel fields without clamping, rounding or accepting fractional values.
+#[cfg(any(windows, test))]
+pub(super) fn parse_custom_dimensions(values: &[String; 2]) -> Result<(u32, u32), &'static str> {
+    let width = values[0]
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Enter width as a whole number of pixels (0 to 4,294,967,295).")?;
+    let height = values[1]
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Enter height as a whole number of pixels (0 to 4,294,967,295).")?;
+    Ok((width, height))
+}
+
+/// Display the requested boundary separately from the actual aspect-preserving result.
+#[cfg(any(windows, test))]
+pub(super) fn sizing_preview(
+    media: &MediaFile,
+    target: UpscaleTarget,
+    input_error: Option<&str>,
+) -> ([String; 3], Option<String>) {
+    use crate::upscale::{
+        draft::source_dimensions,
+        sizing::{calculate_output_dimensions, resolve_target_boundary},
+    };
+    let source = source_dimensions(media);
+    let format_dimensions = |dimensions: Option<(u32, u32)>| {
+        dimensions.map_or_else(
+            || "Unavailable".to_owned(),
+            |(w, h)| format!("{w} × {h} px"),
+        )
+    };
+    let (boundary, actual) = if input_error.is_none() {
+        source.map_or((None, None), |(w, h)| {
+            (
+                resolve_target_boundary(target, w, h).ok(),
+                Some(calculate_output_dimensions(w, h, target)),
+            )
+        })
+    } else {
+        (None, None)
+    };
+    let values = [
+        format_dimensions(source),
+        format_dimensions(boundary.map(|value| (value.width, value.height))),
+        format_dimensions(
+            actual
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .map(|value| (value.width, value.height)),
+        ),
+    ];
+    let message = input_error.map(str::to_owned).or_else(|| {
+        if source.is_none() {
+            Some("Source video dimensions are missing or invalid.".to_owned())
+        } else {
+            actual.and_then(Result::err).map(|error| error.to_string())
+        }
+    });
+    (values, message)
+}
 
 const UPSCALE_TO_LABEL: &str = "Upscale to";
 const OUTPUT_LABEL: &str = "Output";
@@ -478,6 +540,53 @@ mod tests {
     };
 
     use crate::upscale::draft::tests::{capabilities, media};
+
+    #[test]
+    fn custom_pixel_text_does_not_round_or_clamp() {
+        use super::parse_custom_dimensions;
+        let parse = |width: &str, height: &str| {
+            parse_custom_dimensions(&[width.to_owned(), height.to_owned()])
+        };
+        assert_eq!(parse("3001", "2000"), Ok((3001, 2000)));
+        assert_eq!(parse("0", "2000"), Ok((0, 2000)));
+        assert_eq!(parse("4294967295", "2000"), Ok((u32::MAX, 2000)));
+        for value in ["", "-1", "1.5", "4294967296", "abc"] {
+            assert!(parse(value, "2000").is_err());
+            assert!(parse("3000", value).is_err());
+        }
+    }
+
+    #[test]
+    fn preview_distinguishes_boundary_and_actual_output_and_blocks_invalid_text() {
+        use super::sizing_preview;
+        use crate::upscale::model::UpscaleTarget;
+        let source = media(Some(2560), Some(1080));
+        let (values, error) = sizing_preview(&source, UpscaleTarget::Uhd4k, None);
+        assert_eq!(
+            values,
+            ["2560 × 1080 px", "3840 × 2160 px", "3840 × 1620 px"]
+        );
+        assert_eq!(error, None);
+        let (values, error) = sizing_preview(&source, UpscaleTarget::Qhd1440, None);
+        assert_eq!(values[1], "2560 × 1440 px");
+        assert_eq!(values[2], "Unavailable");
+        assert!(error.unwrap().contains("not larger"));
+        let target = UpscaleTarget::Custom {
+            max_width: 3840,
+            max_height: 2160,
+        };
+        let (values, error) = sizing_preview(&source, target, Some("Enter width"));
+        assert_eq!(values[2], "Unavailable");
+        assert_eq!(error.as_deref(), Some("Enter width"));
+        let (values, error) =
+            sizing_preview(&media(Some(1080), Some(1920)), UpscaleTarget::Uhd4k, None);
+        assert_eq!(values[1], "2160 × 3840 px");
+        assert_eq!(values[2], "2160 × 3840 px");
+        assert_eq!(error, None);
+        let (values, error) = sizing_preview(&media(None, None), UpscaleTarget::Uhd4k, None);
+        assert_eq!(values, ["Unavailable"; 3]);
+        assert!(error.is_some());
+    }
 
     #[test]
     fn auto_label_and_quality_follow_the_selected_codec_capability() {

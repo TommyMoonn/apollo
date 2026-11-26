@@ -181,3 +181,7 @@ Run `cargo test --locked --lib audio_mix`, `cargo test --locked --lib remux`, `c
 ### GPUI Audio Extract (U04.1)
 
 Run `cargo test --locked --lib audio_extract` and `cargo test --locked --test audio_extract`. Run the F03 real-media acceptance path for Original, AAC and FLAC. On Windows, verify zero, one and multiple audio tracks, duplicate titles, keyboard selection, long lists and minimum window size. Verify format labels and fixed extensions, generated and customized filenames, Browse cancellation, Unicode destinations, invalid filenames, Process now and Add to queue. Edit a stopped waiting job, change track and format, save or cancel, and check that rejected saves preserve the job and draft.
+
+### GPUI Upscale resolution (U04.2)
+
+Run `cargo test --locked --lib upscale` and `cargo test --locked --test upscale` for sizing, draft retention and source-session coverage. On Windows check landscape, portrait, ultrawide and odd-sized sources; compare target boundary with actual output. Enter empty, nonnumeric, zero, odd and too-small custom values, switch presets and operations, and return to Custom. Verify invalid values remain visible with a reason and no stale actual dimensions. Replace the source and verify fresh defaults. Check keyboard navigation and stacked fields at minimum width and scaled DPI. Encoding, output and submission must remain unavailable.

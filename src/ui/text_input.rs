@@ -1,4 +1,4 @@
-//! Single-line native text input for operation filenames and mixer gains. GPUI owns IME delivery.
+//! Single-line native text input for operation filenames and numeric fields. GPUI owns IME delivery.
 use super::{
     audio_mix::{GAIN_SPEC, NumberSpec},
     design::{METRICS as M, Palette, TextRole},
@@ -53,6 +53,11 @@ impl TextInput {
             enabled: true,
             palette: Palette::DARK,
         }
+    }
+    pub(super) fn new_labeled(value: String, label: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(value, cx);
+        input.label = label.to_owned();
+        input
     }
     pub(super) fn new_gain(
         gain: TrackGain,
@@ -598,7 +603,7 @@ impl Render for TextInput {
             .id(if self.number.is_some() {
                 "numeric-input"
             } else {
-                "filename-stem"
+                "text-input"
             })
             .role(Role::TextInput)
             .aria_label(self.label.clone())

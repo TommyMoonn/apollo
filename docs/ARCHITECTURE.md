@@ -165,3 +165,5 @@ Keep source inspection, preview decoding and media processing off the UI thread.
 `distribution/` owns the media-tool pin and compatibility evidence, `scripts/` owns staging and release tooling, and `installer/windows/` owns the NSIS installer. The installed and portable distributions include the pinned media tools and required license material. Cargo builds do not download or stage those tools.
 
 See [Development](DEVELOPMENT.md) for setup and [Testing](TESTING.md) for verification and artifact acceptance.
+
+GPUI Upscale resolution uses the source-owned `UpscaleDraft` through session-guarded actions in `src/app/upscale.rs`. The root retains only custom field text and input entities, discarding them when the source session retires. The existing sizing domain resolves boundaries and actual dimensions; the retained egui sizing controls still serve batch and legacy regression consumers.

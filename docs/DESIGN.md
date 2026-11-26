@@ -105,3 +105,7 @@ For the GPUI batch port (U06), retain A02 behavior: `Edit shared settings` / `Ap
 ## Verification and limitations
 
 Review actual reference and minimum windows, representative long labels, disabled/busy/selected/focused controls, stable dimensions and keyboard operation. Inspect Windows rendering at 100%, 125%, 150% and 200% DPI, including borders, fallback glyphs, weight selection and scroll reachability. Verify the packaged executable opens without installed Geist or network access. Check that animation runs only while needed and reduced motion uses static feedback. The Linux verification environment does not establish Windows DirectWrite, accessibility or DPI behavior. The embedded font metadata and local SHA-256 checksums are recorded in the font notes and notices. Native Windows face selection, focus, DPI, packaged offline rendering and remaining feature controls are outstanding.
+
+### Upscale resolution (U04.2)
+
+Use the shared section header and selector for 1440p, 4K, 8K and Custom. Show source, orientation-aware target boundary and calculated actual output as distinct pixel values, stacking at narrow widths. Custom width and height use the shared text editor, retain invalid text across preset switches and show domain sizing errors without presenting stale output dimensions. Encoding, output and submission remain unavailable until their migration phases.

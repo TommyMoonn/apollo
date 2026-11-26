@@ -267,7 +267,7 @@ pub enum UpscaleEncoderCapabilities<'a> {
     Ready(&'a VideoEncoderCapabilities),
 }
 
-fn source_dimensions(media: &MediaFile) -> Option<(u32, u32)> {
+pub(crate) fn source_dimensions(media: &MediaFile) -> Option<(u32, u32)> {
     let video = media.video_streams.first()?;
     match (video.width, video.height) {
         (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
