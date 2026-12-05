@@ -613,10 +613,13 @@ fn migrated_form_actions_admit_equivalent_requests_and_keep_terminal_history() {
         assert_workspace(&app.core, operation);
         assert_eq!(app.core.queue.scheduler().jobs().len(), 2);
         assert_eq!(app.core.queue_confirmation, Some(operation));
-        // Audio Extract and Upscale no longer have normal-mode egui renderers.
+        // Audio Extract, Upscale and Frame Capture no longer have normal-mode egui renderers.
         // Keep the admission assertions for every operation, but inspect the
         // footer only for forms that still have a legacy normal-mode renderer.
-        if !matches!(operation, Operation::AudioExtract | Operation::VideoUpscale) {
+        if !matches!(
+            operation,
+            Operation::AudioExtract | Operation::VideoUpscale | Operation::FrameCapture
+        ) {
             let context = egui::Context::default();
             fonts::install(&context);
             theme::install(&context);

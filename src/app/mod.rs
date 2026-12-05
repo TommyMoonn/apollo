@@ -107,6 +107,7 @@ impl Application {
         !self.is_closing() && !self.frame_work.copy_active() && self.discovery.ready().is_some()
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn clipboard_start_allowed(&self) -> bool {
         !self.is_closing()
             && !self.frame_work.copy_active()

@@ -966,8 +966,15 @@ mod tests {
             ),
             Err(CopyFrameError::AlreadyRunning)
         ));
-        assert!(owner.cancel());
+        // Retirement must retain the process slot until its terminal result is drained.
+        owner.request_cancel();
         assert_eq!(*process_state.lock().unwrap(), MediaProcessState::Cancelled);
+        assert!(owner.is_active());
+        assert!(matches!(
+            owner.poll().unwrap().result,
+            Err(CopyFrameError::Cancelled)
+        ));
+        assert!(!owner.is_active());
         fs::remove_dir_all(directory).unwrap();
     }
 

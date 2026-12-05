@@ -3,7 +3,8 @@ use super::{Application, source::SourceSettlement};
 use crate::media::process::MediaProcessWake;
 
 impl Application {
-    /// Called for a worker wake, never from rendering. Frame editor results retain their adapter-specific routing until those surfaces are migrated.
+    /// Called for a worker wake, never from rendering. The foreground adapter
+    /// also drains frame work, which needs its current editor and native window.
     pub(crate) fn poll_background(&mut self, wake: impl FnMut() -> MediaProcessWake) -> bool {
         debug_assert!(!self.is_closing());
         let had_tools = self.discovery.ready().is_some();

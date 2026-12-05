@@ -2340,6 +2340,54 @@ impl ApolloRoot {
             actions.extend([cancel.render(palette, window), save.render(palette, window)]);
         } else {
             let process_now = self.core.process_now_allowed();
+            let reserve_capture = operation == Operation::FrameCapture
+                && self.core.frame_work.copy_active()
+                && self.core.queue.scheduler().pending_count() == 0;
+            if operation == Operation::FrameCapture {
+                use crate::app::frame_capture::FrameCopyStatus;
+                let status = self
+                    .core
+                    .frame_context()
+                    .map(|(_, editor)| editor.copy_status)
+                    .unwrap_or_default();
+                let mut copy = Button::new(
+                    "copy-frame",
+                    if status == FrameCopyStatus::Copied {
+                        "Copied"
+                    } else {
+                        "Copy frame"
+                    },
+                    Tone::Standard,
+                );
+                copy.alternate_labels = &["Copy frame", "Copied"];
+                if self.core.frame_work.copy_active() {
+                    copy.state = ActionState::Busy;
+                } else if enabled
+                    && self.frame_position_committed(session, cx)
+                    && self.core.frame_copy_allowed(session)
+                {
+                    copy.state =
+                        ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                            if root.can_navigate() && root.frame_position_committed(session, cx) {
+                                let wake = root.wake.clone();
+                                root.core.start_frame_copy(
+                                    session,
+                                    crate::media::process::MediaProcessWake::new(move |_| {
+                                        background::notify(&wake)
+                                    }),
+                                );
+                                cx.notify();
+                            }
+                        })));
+                }
+                actions.push(
+                    copy.render(palette, window)
+                        .aria_label("Copy frame")
+                        .when(status == FrameCopyStatus::Copied, |button| {
+                            button.aria_description("Copied")
+                        }),
+                );
+            }
             let mut add = Button::new(
                 "add-to-queue",
                 if self.core.queue_confirmation == Some(operation) {
@@ -2347,7 +2395,7 @@ impl ApolloRoot {
                 } else {
                     super::ADD_TO_QUEUE_LABEL
                 },
-                if process_now {
+                if process_now || reserve_capture {
                     Tone::Standard
                 } else {
                     Tone::Primary
@@ -2366,7 +2414,7 @@ impl ApolloRoot {
                         )
                     })));
             }
-            if process_now {
+            if process_now || reserve_capture {
                 let mut process = Button::new(
                     "process-now",
                     if operation == Operation::FrameCapture {
@@ -2376,7 +2424,7 @@ impl ApolloRoot {
                     },
                     Tone::Primary,
                 );
-                if ready {
+                if ready && process_now {
                     process.state =
                         ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                             root.submit_operation(
@@ -2434,14 +2482,19 @@ impl ApolloRoot {
         })
     }
 
-    fn frame_fields_ready(&self, session: u64, cx: &App) -> bool {
+    fn frame_position_committed(&self, session: u64, cx: &App) -> bool {
         self.frame_controls.as_ref().is_some_and(|controls| {
             controls.session == session && !controls.input.read(cx).composing()
-        }) && self.core.frame_context().is_some_and(|(media, editor)| {
-            editor.session_id == session
-                && editor.pending_step.is_none()
-                && editor.can_capture(media)
         })
+    }
+
+    fn frame_fields_ready(&self, session: u64, cx: &App) -> bool {
+        self.frame_position_committed(session, cx)
+            && self.core.frame_context().is_some_and(|(media, editor)| {
+                editor.session_id == session
+                    && editor.pending_step.is_none()
+                    && editor.can_capture(media)
+            })
     }
 
     fn output_composing(&self, session: u64, cx: &App) -> bool {
@@ -2598,7 +2651,14 @@ impl ApolloRoot {
             let frame_changed = self
                 .core
                 .poll_frame_position(Instant::now(), move || background::notify(&wake));
-            if !changed && !frame_changed {
+            let wake = self.wake.clone();
+            let copy_changed = self.core.poll_frame_copy(
+                WindowOwner::from_window(window)
+                    .ok()
+                    .map(WindowOwner::native_handle),
+                move || background::notify(&wake),
+            );
+            if !changed && !frame_changed && !copy_changed {
                 return;
             }
             if self.can_navigate()

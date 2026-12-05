@@ -579,3 +579,149 @@ fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
     assert!(!edited_output.exists());
     assert!(!output.exists());
 }
+
+#[test]
+fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
+    use crate::{
+        app::{
+            Application, Operation,
+            discovery::{MediaToolsDiscovery, MediaToolsState},
+            queue::QueueSubmission,
+        },
+        frame_capture::model::{FrameTimeBase, ResolvedFramePosition},
+    };
+    use std::{ffi::OsString, time::Duration};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let identity = SourceIdentity::read(&path).unwrap();
+    let media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "unused-ffmpeg",
+            "unused-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    app.source.restore(identity, media.clone());
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    let exact = FramePosition::from(
+        ResolvedFramePosition::new(1001, FrameTimeBase::new(1, 30_000).unwrap()).unwrap(),
+    );
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    editor.set_position(&media, exact);
+    // Waiting jobs alone do not own the execution slot.
+    assert!(app.submit_operation(
+        Operation::FrameCapture,
+        session,
+        QueueSubmission::AddToQueue,
+        || panic!("deferred admission must not launch")
+    ));
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    editor.set_output_filename_stem(OsString::new());
+    assert!(!editor.can_capture(&media));
+    let request = editor.copy_request(&media).unwrap().unwrap();
+    assert_eq!(request.position, exact);
+    assert!(app.frame_copy_allowed(session));
+    assert!(!app.frame_copy_allowed(session + 1));
+    let (tx, rx) = mpsc::channel();
+    app.source.frame_capture.as_mut().unwrap().copy_status = FrameCopyStatus::Copying;
+    app.frame_work
+        .start_copy_publication(session, request.clone(), vec![], None, move || {
+            tx.send(()).unwrap();
+        })
+        .unwrap();
+    assert!(!app.frame_copy_allowed(session));
+    assert!(!app.queue_start_allowed());
+    assert!(!app.start_frame_copy(
+        session,
+        MediaProcessWake::new(|_| panic!("repeated copy must not launch"))
+    ));
+    assert!(app.enter_queue());
+    assert!(app.frame_work.copy_active());
+    assert!(!app.queue_start_allowed());
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(app.poll_frame_copy(None, || panic!("retired copy must not publish")));
+    assert!(app.queue_start_allowed());
+    assert!(!app.frame_work.copy_active());
+    assert_eq!(
+        app.source.frame_capture.as_ref().unwrap().copy_status,
+        FrameCopyStatus::Idle
+    );
+    assert!(app.operation_action_error.is_none());
+    assert_eq!(app.queue.scheduler().jobs().len(), 1);
+    app.show_workspace(Operation::FrameCapture);
+    app.source.frame_capture.as_mut().unwrap().copy_status = FrameCopyStatus::Copying;
+    app.settle_frame_copy(session, Some(&request), Ok(()));
+    assert_eq!(
+        app.source.frame_capture.as_ref().unwrap().copy_status,
+        FrameCopyStatus::Copied
+    );
+    app.edit_frame_position(
+        session,
+        None,
+        Some(500),
+        PositionSettle::Immediate,
+        Instant::now(),
+    );
+    assert_eq!(
+        app.source.frame_capture.as_ref().unwrap().copy_status,
+        FrameCopyStatus::Idle
+    );
+    app.settle_frame_copy(
+        session,
+        Some(&request),
+        Err(CopyFrameError::Clipboard("obsolete".into())),
+    );
+    assert!(app.operation_action_error.is_none());
+    assert!(
+        app.source
+            .frame_capture
+            .as_ref()
+            .unwrap()
+            .output_filename_stem()
+            .is_empty()
+    );
+}
+
+#[test]
+fn clipboard_preflight_reports_missing_dimensions_without_launch() {
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let identity = SourceIdentity::read(&path).unwrap();
+    let mut media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    media.video_streams[0].width = None;
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "unused-ffmpeg",
+            "unused-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    app.source.restore(identity, media);
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    assert!(app.start_frame_copy(
+        session,
+        MediaProcessWake::new(|_| panic!("invalid request must not launch"))
+    ));
+    assert!(!app.frame_work.copy_active());
+    assert_eq!(
+        app.source.frame_capture.as_ref().unwrap().copy_status,
+        FrameCopyStatus::Idle
+    );
+    assert!(app.operation_action_error.is_some());
+    assert!(app.queue.scheduler().jobs().is_empty());
+}

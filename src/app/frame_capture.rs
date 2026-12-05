@@ -528,6 +528,7 @@ impl FrameCaptureWork {
 }
 
 impl FrameCaptureEditorState {
+    #[cfg(any(windows, test))]
     pub(crate) fn copy_request(
         &self,
         media: &MediaFile,
@@ -563,6 +564,7 @@ impl FrameCaptureEditorState {
 }
 
 impl FrameCaptureWork {
+    #[cfg(any(windows, test))]
     pub(crate) fn start_copy(
         &mut self,
         session: u64,
@@ -606,8 +608,10 @@ impl FrameCaptureWork {
     }
 
     pub(crate) fn cancel_copy(&mut self) {
-        self.copy_frame_extraction.cancel();
-        self.copy_frame_worker = None;
+        self.copy_frame_extraction.request_cancel();
+        if let Some(worker) = &self.copy_frame_worker {
+            worker.retire();
+        }
         self.copy_frame_session_id = None;
     }
 }
@@ -722,6 +726,8 @@ impl super::Application {
         }
         let position = editor.valid_position(media);
         if previous != position {
+            work.cancel_copy();
+            editor.copy_status = FrameCopyStatus::Idle;
             work.cancel_index();
             editor.retire_index();
         }
@@ -798,9 +804,11 @@ impl super::Application {
             return false;
         }
         self.clear_frame_action_feedback();
-        let Some((media, editor, _)) = self.frame_parts_mut() else {
+        let Some((media, editor, work)) = self.frame_parts_mut() else {
             return false;
         };
+        work.cancel_copy();
+        editor.copy_status = FrameCopyStatus::Idle;
         editor.request_step_by(media, direction, step);
         self.advance_frame_step(now, wake);
         true
@@ -897,7 +905,110 @@ impl super::Application {
         true
     }
 
-    // U05.1 starts/settles the existing decoded preview owner; U05.2 presents its image.
+    pub(crate) fn frame_copy_allowed(&self, session: u64) -> bool {
+        self.active_operation() == Some(super::Operation::FrameCapture)
+            && self.clipboard_start_allowed()
+            && !self.source.is_inspecting()
+            && self.frame_context().is_some_and(|(media, editor)| {
+                editor.session_id == session
+                    && editor.source_identity.is_some()
+                    && editor.pending_step.is_none()
+                    && editor.valid_position(media).is_some()
+                    && !media.video_streams.is_empty()
+            })
+    }
+
+    pub(crate) fn start_frame_copy(&mut self, session: u64, wake: MediaProcessWake) -> bool {
+        if !self.frame_copy_allowed(session) {
+            return false;
+        }
+        let Some(request) = self
+            .frame_context()
+            .and_then(|(media, editor)| editor.copy_request(media))
+        else {
+            return false;
+        };
+        let Some(tools) = self.discovery.ready().cloned() else {
+            return false;
+        };
+        self.clear_frame_action_feedback();
+        if let Some(editor) = self.source.frame_capture.as_mut() {
+            editor.copy_status = FrameCopyStatus::Copying;
+        }
+        match request {
+            Ok(request) => {
+                if let Err(error) =
+                    self.frame_work
+                        .start_copy(session, &tools, request.clone(), wake)
+                {
+                    self.settle_frame_copy(session, Some(&request), Err(error));
+                }
+            }
+            Err(error) => self.settle_frame_copy(session, None, Err(error)),
+        }
+        true
+    }
+
+    fn frame_copy_is_current(&self, session: u64, request: Option<&CopyFrameRequest>) -> bool {
+        self.active_operation() == Some(super::Operation::FrameCapture)
+            && !self.is_closing()
+            && !self.source.is_inspecting()
+            && self.frame_context().is_some_and(|(media, editor)| {
+                editor.copy_status == FrameCopyStatus::Copying
+                    && editor.accepts_copy(session, request)
+                    && editor.pending_step.is_none()
+                    && request.is_none_or(|request| {
+                        editor.valid_position(media) == Some(request.position)
+                    })
+            })
+    }
+
+    fn settle_frame_copy(
+        &mut self,
+        session: u64,
+        request: Option<&CopyFrameRequest>,
+        result: Result<(), CopyFrameError>,
+    ) {
+        if !self.frame_copy_is_current(session, request) {
+            return;
+        }
+        if let Some(editor) = self.source.frame_capture.as_mut() {
+            self.operation_action_error = editor
+                .settle_copy(result)
+                .map(|error| (super::Operation::FrameCapture, error));
+        }
+    }
+
+    pub(crate) fn poll_frame_copy(
+        &mut self,
+        native_window: Option<isize>,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let was_active = self.frame_work.copy_active();
+        if let Some((session, request, result)) = self.frame_work.poll_copy_publication() {
+            self.settle_frame_copy(session, Some(&request), result);
+        }
+        if let Some((session, completion)) = self.frame_work.poll_copy_extraction()
+            && self.frame_copy_is_current(session, Some(&completion.request))
+        {
+            let request = completion.request;
+            let result = completion.result.and_then(|bytes| {
+                self.frame_work.start_copy_publication(
+                    session,
+                    request.clone(),
+                    bytes,
+                    native_window,
+                    wake,
+                )
+            });
+            if let Err(error) = result {
+                self.settle_frame_copy(session, Some(&request), Err(error));
+            }
+        }
+        was_active != self.frame_work.copy_active()
+    }
+
+    // Settle indexed position and preview work independently of clipboard publication.
     pub(crate) fn poll_frame_position(
         &mut self,
         now: Instant,

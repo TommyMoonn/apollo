@@ -1,8 +1,11 @@
 //! Frame Capture presentation and routing to the current editor.
 use super::{ApolloApp, completion_wake, state::FramePreviewTexture};
+#[cfg(test)]
+use crate::app::dialogs::OutputDraft;
 use crate::app::frame_capture::{FrameCaptureEditorState, FrameCopyStatus, PositionSettle};
+#[cfg(test)]
 use crate::app::queue::QueueSubmission;
-use crate::app::{NavigationState, Operation, dialogs::OutputDraft};
+use crate::app::{NavigationState, Operation};
 use crate::app::{batch::BatchEditTarget, editor::OperationEditorState};
 use crate::frame_capture::{
     clipboard::{CopyFrameError, CopyFrameRequest},
@@ -13,6 +16,7 @@ use crate::frame_capture::{
     preview::{PreviewExtractionError, PreviewImage, PreviewRequest, PreviewState},
 };
 use crate::media::{model::MediaFile, process::MediaProcessWake};
+#[cfg(test)]
 use crate::ui::frame_capture::FrameCaptureSelectionAction;
 use egui::{ColorImage, TextureOptions};
 use std::time::Instant;
@@ -412,6 +416,7 @@ impl ApolloApp {
         }
     }
 
+    #[cfg(test)]
     fn start_copy_frame(&mut self) {
         if !self.core.clipboard_start_allowed() {
             return;
@@ -512,6 +517,7 @@ impl ApolloApp {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn handle_frame_capture_action(&mut self, action: FrameCaptureSelectionAction) {
         if self.core.active_operation() != Some(Operation::FrameCapture)
             || !self.file_intake_enabled()

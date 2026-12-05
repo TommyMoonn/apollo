@@ -115,7 +115,10 @@ impl Application {
             if self.active_operation() == Some(Operation::FrameCapture) {
                 if let Some(editor) = self.source.frame_capture.as_mut() {
                     editor.suspend_support();
+                    editor.copy_status = super::frame_capture::FrameCopyStatus::Idle;
                 }
+                self.frame_work.cancel_copy();
+                self.operation_action_error = None;
                 self.frame_work.cancel_preview();
                 self.frame_work.cancel_index();
             }

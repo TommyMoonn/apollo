@@ -590,37 +590,6 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
 }
 
 #[test]
-fn opening_frame_capture_source_renders_ready_surface() {
-    let (directory, path) = temp_file("frame-capture-ready-render");
-    let mut app = app();
-    app.load_media_path_with_probe(&path, |path| Ok(media(path)));
-    app.select_tool(Operation::FrameCapture);
-    let context = egui::Context::default();
-    fonts::install(&context);
-    theme::install(&context);
-
-    let mut output = context.run_ui(Default::default(), |ui| {
-        show_tool(&mut app, ui, Operation::FrameCapture);
-    });
-    output.textures_delta.clear();
-    for text in [
-        "00:00:00.000",
-        "1 frame",
-        "PNG",
-        "lossless",
-        "Output",
-        "Browse",
-        "Save frame",
-    ] {
-        assert!(output_contains_text(&output, text), "missing {text:?}");
-    }
-    assert!(!output_contains_text(&output, "Format"));
-    assert!(!output_contains_text(&output, "Timestamp"));
-    assert!(!output_contains_text(&output, "Duration"));
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn queue_frame_capture_edit_reuses_precision_support_and_saves_exact_position() {
     let (directory, path) = temp_file("queue-frame-capture-preview");
     let mut app = app();

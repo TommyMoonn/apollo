@@ -7,13 +7,10 @@ use std::time::Instant;
 use egui::{CentralPanel, Ui};
 
 use crate::app::{NavigationState, Operation};
-use crate::frame_capture::clipboard::copy_frame_action_eligible;
 use crate::media::error::MediaError;
 use crate::ui::audio_extract::AudioExtractSelectionAction;
 use crate::ui::audio_mix::AudioMixSelectionAction;
-use crate::ui::frame_capture::{
-    FrameCapturePositionSurface, FrameCaptureSelectionAction, FrameCopyActionState,
-};
+use crate::ui::frame_capture::{FrameCapturePositionSurface, FrameCaptureSelectionAction};
 use crate::ui::remux::RemuxSelectionAction;
 use crate::ui::upscale::UpscaleSelectionAction;
 use crate::ui::{
@@ -23,7 +20,7 @@ use crate::ui::{
 };
 
 use super::ApolloApp;
-use super::state::{EditorPresentation, FrameCaptureToolState, QueueEditAction};
+use super::state::{EditorPresentation, QueueEditAction};
 use crate::app::{discovery::MediaToolsState, editor::OperationEditorState};
 
 impl ApolloApp {
@@ -177,9 +174,6 @@ impl ApolloApp {
         let show_operation = |app: &mut Self, ui: &mut Ui| match active_operation {
             Operation::AudioMix if app.state.audio_mix.is_some() => app.show_audio_mix_tool(ui),
             Operation::Remux if app.state.remux.is_some() => app.show_remux_tool(ui),
-            Operation::FrameCapture if app.state.frame_capture.is_some() => {
-                app.show_frame_capture_tool(ui)
-            }
             _ => {}
         };
         layout::surface_fade(ui, surface_key, |ui| {
@@ -282,120 +276,6 @@ impl ApolloApp {
             QueueEditAction::None => {}
         }
     }
-
-    fn show_frame_capture_tool(&mut self, ui: &mut Ui) {
-        if self.show_frame_capture_picker_error(ui) {
-            return;
-        }
-
-        let presentation = self
-            .state
-            .source_presentation
-            .as_ref()
-            .expect("source presentation exists while workspace is shown")
-            .clone();
-        let process_now_allowed = self.core.process_now_allowed();
-        let clipboard_allowed = self.core.clipboard_start_allowed();
-        let queue_confirmation = self.core.queue_confirmation == Some(Operation::FrameCapture);
-        let action_error = self
-            .core
-            .operation_action_error
-            .as_ref()
-            .filter(|(tool, _)| *tool == Operation::FrameCapture)
-            .map(|(_, error)| error.clone());
-        let action = ui
-            .add_enabled_ui(
-                self.file_intake_enabled() && self.ready_media_tools().is_some(),
-                |ui| {
-                    let session = self
-                        .state
-                        .frame_capture
-                        .as_mut()
-                        .expect("frame capture source exists while ready surface is shown");
-                    let live_preview = frame_capture_ui::FrameCaptureLivePreview::from_preview(
-                        session.preview.state(),
-                        session
-                            .preview_texture
-                            .as_ref()
-                            .map(|texture| (texture.handle.id(), texture.size, texture.position)),
-                    );
-                    let navigation = frame_navigation_availability(&session.media, &session.editor);
-                    let copy = FrameCopyActionState {
-                        enabled: clipboard_allowed
-                            && session
-                                .selection
-                                .valid_position(&session.media)
-                                .is_some_and(|position| {
-                                    copy_frame_action_eligible(&session.media, position)
-                                }),
-                        status: session.copy_status,
-                    };
-                    let FrameCaptureToolState { media, editor, .. } = session;
-                    frame_capture_ui::show(
-                        ui,
-                        media,
-                        &presentation.frame_capture,
-                        &mut editor.selection,
-                        FrameCapturePositionSurface::Precision {
-                            preview: live_preview,
-                            navigation,
-                        },
-                        Some(copy),
-                        OperationSurfaceMode::Normal {
-                            process_now_allowed,
-                            queue_confirmation,
-                            action_error: action_error.as_ref(),
-                        },
-                    )
-                },
-            )
-            .inner;
-        match action {
-            FrameCaptureSelectionAction::PositionEdited(settle) => {
-                let position = self
-                    .state
-                    .frame_capture
-                    .as_ref()
-                    .and_then(|session| session.selection.valid_position(&session.media));
-                self.update_frame_capture_position(position, settle, Instant::now());
-            }
-            FrameCaptureSelectionAction::StepRequested(direction) => {
-                self.request_frame_step(direction);
-            }
-            _ => {}
-        }
-        self.handle_frame_capture_action(action);
-    }
-
-    fn show_frame_capture_picker_error(&mut self, ui: &mut Ui) -> bool {
-        let Some(session) = self.state.frame_capture.as_mut() else {
-            return false;
-        };
-        let Some(error) = session.picker_error.as_ref() else {
-            return false;
-        };
-
-        let response = layout::focus_content(ui, |ui| {
-            let mut sizing_details_open = session.picker_error_details_open;
-            let details_open = if ui.is_sizing_pass() {
-                &mut sizing_details_open
-            } else {
-                &mut session.picker_error_details_open
-            };
-            media_error::show_failure_content(
-                ui,
-                "Output picker unavailable",
-                error,
-                details_open,
-                "Back",
-            )
-        });
-        if response.inner.clicked() {
-            session.picker_error = None;
-            session.picker_error_details_open = false;
-        }
-        true
-    }
 }
 
 pub(super) fn show_operation_editor(
@@ -473,7 +353,6 @@ pub(super) fn show_operation_editor(
                     &presentation.source.frame_capture,
                     &mut edit.frame_capture.selection,
                     position_surface,
-                    None,
                     mode,
                 ) {
                     FrameCaptureSelectionAction::BrowseOutput => QueueEditAction::BrowseOutput,

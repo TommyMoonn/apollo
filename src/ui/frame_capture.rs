@@ -15,19 +15,12 @@ use crate::{
     media::{model::MediaFile, output::MediaOutputError},
 };
 
-use super::{
-    OperationSurfaceMode, fonts, layout, media_error, show_queued_submission_actions, theme,
-    widgets,
-};
+use super::{OperationSurfaceMode, fonts, layout, media_error, theme, widgets};
 
 const TIMESTAMP_LABEL: &str = "Timestamp";
 const OUTPUT_LABEL: &str = "Output";
 const FORMAT_LABEL: &str = "Format";
 const BROWSE_LABEL: &str = "Browse";
-const SAVE_FRAME_LABEL: &str = "Save frame";
-const COPY_LABEL: &str = "Copy frame";
-const COPYING_LABEL: &str = "Copying…";
-const COPIED_LABEL: &str = "Copied frame";
 const FORMAT_OPTIONS: [&str; 2] = ["PNG", "JPEG"];
 const PREVIEW_ALT_TEXT: &str = "Frame preview at the selected timestamp";
 const PREVIEW_UPDATING_TEXT: &str = "Updating preview…";
@@ -110,19 +103,12 @@ pub enum FrameCaptureSelectionAction {
     CancelQueueEdit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameCopyActionState {
-    pub enabled: bool,
-    pub status: FrameCopyStatus,
-}
-
 pub fn show<'a>(
     ui: &mut Ui,
     media: &MediaFile,
     presentation: &FrameCapturePresentation,
     state: &mut FrameCaptureDraft,
     position_surface: FrameCapturePositionSurface,
-    copy: Option<FrameCopyActionState>,
     mode: impl Into<OperationSurfaceMode<'a>>,
 ) -> FrameCaptureSelectionAction {
     let mode = mode.into();
@@ -191,46 +177,9 @@ pub fn show<'a>(
                 ui.add_space(theme::SPACING.related);
                 media_error::show_operation_action(ui, error);
             }
-            if copy.is_some_and(|copy| copy.status == FrameCopyStatus::Copied) {
-                ui.add_space(theme::SPACING.related);
-                let _ = widgets::inline_status(ui, COPIED_LABEL, widgets::InlineStatusKind::Status);
-            }
         },
         |ui| match mode {
-            OperationSurfaceMode::Normal {
-                process_now_allowed,
-                queue_confirmation,
-                ..
-            } => {
-                let copy = copy.unwrap_or(FrameCopyActionState {
-                    enabled: false,
-                    status: FrameCopyStatus::Idle,
-                });
-                match show_queued_submission_actions(
-                    ui,
-                    SAVE_FRAME_LABEL,
-                    process_now_allowed,
-                    validation.is_ok(),
-                    queue_confirmation,
-                ) {
-                    Some(crate::app::queue::QueueSubmission::ProcessNow) => {
-                        action.set(FrameCaptureSelectionAction::SaveFrameRequested)
-                    }
-                    Some(crate::app::queue::QueueSubmission::AddToQueue) => {
-                        action.set(FrameCaptureSelectionAction::QueueRequested)
-                    }
-                    None => {}
-                }
-                if widgets::secondary_button_enabled(
-                    ui,
-                    copy_button_label(copy.status),
-                    copy.enabled && copy.status != FrameCopyStatus::Copying,
-                )
-                .clicked()
-                {
-                    action.set(FrameCaptureSelectionAction::CopyRequested);
-                }
-            }
+            OperationSurfaceMode::Normal { .. } => {}
             edit_mode => {
                 let (save_label, cancel_label) = edit_mode
                     .edit_labels()
@@ -489,14 +438,6 @@ fn scrubber_settle(
     }
 }
 
-fn copy_button_label(status: FrameCopyStatus) -> &'static str {
-    if status == FrameCopyStatus::Copying {
-        COPYING_LABEL
-    } else {
-        COPY_LABEL
-    }
-}
-
 fn show_format_selector(ui: &mut Ui, state: &mut FrameCaptureDraft) {
     let mut requested = None;
     widgets::select_menu(ui, format_label(state.format()), &FORMAT_OPTIONS, |ui| {
@@ -712,8 +653,7 @@ mod tests {
                 &presentation,
                 &mut state,
                 FrameCapturePositionSurface::Simple,
-                None,
-                true,
+                crate::ui::OperationSurfaceMode::BatchOverride,
             );
         });
         output.textures_delta.clear();
@@ -738,8 +678,7 @@ mod tests {
                 &presentation,
                 &mut state,
                 FrameCapturePositionSurface::Simple,
-                None,
-                true,
+                crate::ui::OperationSurfaceMode::BatchOverride,
             );
         });
         output.textures_delta.clear();
@@ -786,8 +725,7 @@ mod tests {
                         failed: false,
                     },
                 },
-                None,
-                true,
+                crate::ui::OperationSurfaceMode::BatchOverride,
             );
         });
         output.textures_delta.clear();
@@ -858,8 +796,7 @@ mod tests {
                         failed: false,
                     },
                 },
-                None,
-                true,
+                crate::ui::OperationSurfaceMode::BatchOverride,
             );
         });
         output.textures_delta.clear();
@@ -912,8 +849,7 @@ mod tests {
                         failed: false,
                     },
                 },
-                None,
-                true,
+                crate::ui::OperationSurfaceMode::BatchOverride,
             );
         });
         output.textures_delta.clear();
@@ -972,8 +908,7 @@ mod tests {
                         failed: false,
                     },
                 },
-                None,
-                true,
+                crate::ui::OperationSurfaceMode::BatchOverride,
             );
         });
         output.textures_delta.clear();

@@ -639,10 +639,10 @@ fn standalone_operation_feedback_does_not_render_workspace_components() {
     let (directory, path) = temp_file("standalone-operation-feedback");
     let mut app = app();
     app.load_media_path_with_probe(&path, |path| Ok(media(path)));
-    app.select_tool(Operation::FrameCapture);
-    app.state.frame_capture.as_mut().unwrap().picker_error = Some(
-        MediaError::output_picker_unavailable("simulated picker failure"),
-    );
+    app.select_tool(Operation::Remux);
+    app.state.remux.as_mut().unwrap().picker_error = Some(MediaError::output_picker_unavailable(
+        "simulated picker failure",
+    ));
     let context = egui::Context::default();
     fonts::install(&context);
     theme::install(&context);
@@ -680,7 +680,6 @@ fn retained_legacy_forms_keep_their_primary_action_bottom_owned_at_all_heights()
     for (operation, label) in [
         (Operation::AudioMix, "Process now"),
         (Operation::Remux, "Process now"),
-        (Operation::FrameCapture, "Save frame"),
     ] {
         for (width, height) in [
             (400.0, 260.0),
