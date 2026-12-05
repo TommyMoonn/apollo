@@ -71,6 +71,11 @@ impl PreviewImage {
         self.size
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn shares_pixels(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rgba, &other.rgba)
+    }
+
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
     }
@@ -321,7 +326,7 @@ impl From<&PreviewRequest> for PreviewCacheKey {
 pub struct FramePreview<Image> {
     generation: PreviewGeneration,
     state: PreviewState<Image>,
-    source_identity: Option<SourceIdentity>,
+    source_video: Option<(SourceIdentity, u32)>,
     cache: VecDeque<(PreviewCacheKey, Image)>,
 }
 
@@ -330,7 +335,7 @@ impl<Image> Default for FramePreview<Image> {
         Self {
             generation: PreviewGeneration(0),
             state: PreviewState::Idle,
-            source_identity: None,
+            source_video: None,
             cache: VecDeque::new(),
         }
     }
@@ -385,14 +390,18 @@ impl<Image: Clone> FramePreview<Image> {
         now: Instant,
         delay: Duration,
     ) -> Option<PreviewGeneration> {
-        if self.source_identity.as_ref() != Some(source_identity) {
-            self.source_identity = Some(source_identity.clone());
-            self.cache.clear();
-        }
         let Some(video_stream) = media.video_streams.first() else {
+            self.source_video = None;
+            self.cache.clear();
             self.invalidate();
             return None;
         };
+        if !self.source_video.as_ref().is_some_and(|(source, stream)| {
+            source == source_identity && *stream == video_stream.stream_index
+        }) {
+            self.source_video = Some((source_identity.clone(), video_stream.stream_index));
+            self.cache.clear();
+        }
         if validate_frame_position(position, media.duration).is_err() {
             self.invalidate();
             return None;
@@ -987,6 +996,38 @@ mod tests {
 
         assert_eq!(preview.cache_len(), 0);
         assert!(preview.take_due_request(now + PREVIEW_DEBOUNCE).is_some());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn frame_capture_preview_cache_cannot_cross_primary_streams() {
+        let (directory, path, identity) = temp_source("cache-stream", b"source");
+        let mut media = media(&path, None);
+        let now = Instant::now();
+        let mut preview = FramePreview::<usize>::default();
+        preview
+            .schedule_position_immediately(&identity, &media, FrameTimestamp::ZERO.into(), now)
+            .unwrap();
+        let first = preview.take_due_request(now).unwrap();
+        assert!(preview.settle(first.clone(), Ok(1)));
+        assert!(preview.retained_image().is_some());
+        media.video_streams[0].stream_index += 1;
+        preview
+            .schedule_position_immediately(&identity, &media, FrameTimestamp::ZERO.into(), now)
+            .unwrap();
+        assert!(preview.retained_image().is_none());
+        let second = preview.take_due_request(now).unwrap();
+        assert_ne!(first.video_stream_index, second.video_stream_index);
+        assert!(!preview.settle(first, Ok(2)));
+        assert!(preview.settle(second, Ok(3)));
+        assert_eq!(preview.retained_image().map(|(_, image)| *image), Some(3));
+        media.video_streams.clear();
+        assert!(
+            preview
+                .schedule_position_immediately(&identity, &media, FrameTimestamp::ZERO.into(), now)
+                .is_none()
+        );
+        assert!(preview.retained_image().is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 

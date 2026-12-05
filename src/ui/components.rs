@@ -679,7 +679,11 @@ impl AssetSource for Assets {
 
 /// The shared icon has a stable animation ID scoped to its owning element.
 /// GPUI also stops animation when the application enables reduced motion.
-fn spinner_icon(id: impl Into<ElementId>, color: u32, animate: bool) -> gpui::AnyElement {
+pub(super) fn spinner_icon(
+    id: impl Into<ElementId>,
+    color: u32,
+    animate: bool,
+) -> gpui::AnyElement {
     let icon = svg()
         .path(SPINNER_PATH)
         .size(px(M.spinner_size))

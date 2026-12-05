@@ -12,6 +12,8 @@ pub mod fonts;
 pub mod frame_capture;
 #[cfg(windows)]
 mod frame_position;
+#[cfg(any(windows, test))]
+mod frame_preview;
 pub mod layout;
 pub mod legacy;
 pub mod media_error;

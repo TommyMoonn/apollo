@@ -175,6 +175,7 @@ struct ApolloRoot {
     upscale_encoding_controls: Option<UpscaleEncodingControls>,
     upscale_quality: Option<UpscaleQualityControl>,
     frame_controls: Option<FramePositionControls>,
+    frame_preview: super::frame_preview::view::PreviewSurface,
     frame_deadline: Option<Task<()>>,
     browse_focus: FocusHandle,
     browse_pending: bool,
@@ -229,6 +230,7 @@ impl ApolloRoot {
             upscale_controls: None,
             upscale_encoding_controls: None,
             upscale_quality: None,
+            frame_preview: Default::default(),
             frame_controls: None,
             frame_deadline: None,
             browse_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -1703,24 +1705,17 @@ impl ApolloRoot {
         controls.scrubber.update(cx, |scrubber, _| {
             scrubber.sync(value, maximum, enabled, palette)
         });
-        // Reserve a compact, aspect-correct region now; U05.2 supplies the actual image.
+        // Reserve source geometry independently of the accepted image dimensions.
         let preview_width =
             (f32::from(window.viewport_size().width) - M.inset * 2. - M.related).max(1.);
         let preview_size =
             super::layout::live_preview_size(preview_width, [width as usize, height as usize]);
-        let preview = div().flex().justify_center().w_full().child(
-            div()
-                .w(px(preview_size.x))
-                .h(px(preview_size.y))
-                .border(px(M.rule))
-                .border_color(rgba(palette.separator()))
-                .rounded(px(M.radius))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    components::inline_message("Preview not available yet", palette).text_center(),
-                ),
+        let preview = self.frame_preview.render(
+            &editor.preview,
+            editor.valid_position(media),
+            [preview_size.x, preview_size.y],
+            palette,
+            !cx.reduce_motion(),
         );
         div()
             .flex()
@@ -2501,6 +2496,7 @@ impl ApolloRoot {
 
     fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.begin_shutdown() {
+            self.frame_preview.clear(window);
             self.exit = ExitState::Settling;
             self.previous_focus = None;
             window.focus(&self.focus, cx);
@@ -2607,6 +2603,17 @@ impl ApolloRoot {
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::DARK;
+        let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
+            None
+        } else {
+            self.core.frame_context().and_then(|(_, editor)| {
+                editor
+                    .preview
+                    .retained_image()
+                    .map(|(_, image)| (editor.session_id, image))
+            })
+        };
+        self.frame_preview.sync(accepted, window);
         if self
             .output_controls
             .as_ref()
