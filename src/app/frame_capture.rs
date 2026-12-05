@@ -110,8 +110,10 @@ impl DerefMut for FrameCaptureEditorState {
 pub(crate) struct PendingFrameStep {
     pub(crate) origin: FramePosition,
     pub(crate) direction: FrameDirection,
-    pub(crate) step: FrameStep,
+    cursor: FramePosition,
+    remaining: usize,
     queries: usize,
+    query_limit: usize,
 }
 
 pub(crate) fn frame_navigation_availability(
@@ -357,8 +359,15 @@ impl FrameCaptureEditorState {
         self.pending_step = Some(PendingFrameStep {
             origin,
             direction,
-            step,
+            cursor: origin,
+            remaining: step.count(),
             queries: 0,
+            // Longer exact jumps may cross several cache windows. Retain the bounded
+            // cache and cap the total queries instead of scanning the entire source.
+            query_limit: step.count().div_ceil(24).clamp(
+                crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY,
+                48,
+            ),
         });
         self.pending_outcome()
     }
@@ -382,12 +391,19 @@ impl FrameCaptureEditorState {
     }
 
     pub(crate) fn pending_outcome(&mut self) -> Option<FrameNavigation> {
-        let pending = self.pending_step?;
-        let outcome =
-            self.frame_navigator
-                .navigate(pending.origin, pending.direction, pending.step);
-        if matches!(outcome, FrameNavigation::Boundary) {
-            self.pending_step = None;
+        let pending = self.pending_step.as_mut()?;
+        let (outcome, traversed) = self.frame_navigator.navigate_remaining(
+            pending.cursor,
+            pending.direction,
+            pending.remaining,
+        );
+        match outcome {
+            FrameNavigation::NeedsNeighborhood(anchor) if traversed > 0 => {
+                pending.cursor = anchor;
+                pending.remaining -= traversed;
+            }
+            FrameNavigation::Boundary => self.pending_step = None,
+            _ => {}
         }
         Some(outcome)
     }
@@ -846,8 +862,7 @@ impl super::Application {
                     let Some(pending) = editor.pending_step.as_mut() else {
                         return;
                     };
-                    if pending.queries
-                        >= crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY
+                    if pending.queries >= pending.query_limit
                         || matches!(editor.frame_navigator.state(), FrameIndexState::Ready { request, .. } if pending.queries > 0 && request.center == anchor)
                     {
                         editor.pending_step = None;

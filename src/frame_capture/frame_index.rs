@@ -193,15 +193,29 @@ pub enum FrameStep {
     Two,
     Five,
     Ten,
+    Custom(std::num::NonZeroU16),
 }
 
 impl FrameStep {
-    const fn count(self) -> usize {
+    pub const MAX_CUSTOM: u16 = 100;
+
+    pub fn custom(count: u16) -> Option<Self> {
+        (count <= Self::MAX_CUSTOM).then_some(())?;
+        std::num::NonZeroU16::new(count).map(Self::Custom)
+    }
+
+    pub fn tenfold(self) -> Option<Self> {
+        let count = u16::try_from(self.count()).ok()?.checked_mul(10)?;
+        std::num::NonZeroU16::new(count).map(Self::Custom)
+    }
+
+    pub const fn count(self) -> usize {
         match self {
             Self::One => 1,
             Self::Two => 2,
             Self::Five => 5,
             Self::Ten => 10,
+            Self::Custom(count) => count.get() as usize,
         }
     }
 }
@@ -349,8 +363,20 @@ impl FrameNavigator {
         direction: FrameDirection,
         step: FrameStep,
     ) -> FrameNavigation {
+        self.navigate_remaining(current, direction, step.count()).0
+    }
+
+    /// Return the resolved action and the number of exact steps consumed before a cache edge.
+    /// A pending editor can carry the remaining distance across cache eviction without moving
+    /// its selected position until the entire jump has resolved.
+    pub(crate) fn navigate_remaining(
+        &self,
+        current: FramePosition,
+        direction: FrameDirection,
+        count: usize,
+    ) -> (FrameNavigation, usize) {
         let Some(coverage) = self.contiguous_coverage(current) else {
-            return FrameNavigation::NeedsNeighborhood(current);
+            return (FrameNavigation::NeedsNeighborhood(current), 0);
         };
         let mut frames = self
             .cache
@@ -362,14 +388,13 @@ impl FrameNavigator {
         frames.sort_by(|left, right| left.compare(*right));
         frames.dedup_by(|left, right| left.compare(*right) == Ordering::Equal);
         if frames.is_empty() {
-            return FrameNavigation::NeedsNeighborhood(current);
+            return (FrameNavigation::NeedsNeighborhood(current), 0);
         }
 
         let selected = frames
             .iter()
             .position(|frame| frame.compare_position(current) != Ordering::Less)
             .unwrap_or(frames.len() - 1);
-        let count = step.count();
         let target = match direction {
             FrameDirection::Previous => selected.checked_sub(count),
             FrameDirection::Next => selected
@@ -377,7 +402,7 @@ impl FrameNavigator {
                 .filter(|index| *index < frames.len()),
         };
         if let Some(target) = target {
-            return FrameNavigation::Resolved(frames[target]);
+            return (FrameNavigation::Resolved(frames[target]), count);
         }
 
         let boundary = match direction {
@@ -393,13 +418,13 @@ impl FrameNavigator {
                 .any(|(index, (_, neighborhood))| coverage[index] && neighborhood.end_reached),
         };
         if boundary {
-            FrameNavigation::Boundary
+            (FrameNavigation::Boundary, 0)
         } else {
-            let anchor = match direction {
-                FrameDirection::Previous => frames[0],
-                FrameDirection::Next => *frames.last().expect("nonempty frames checked above"),
+            let (anchor, traversed) = match direction {
+                FrameDirection::Previous => (frames[0], selected),
+                FrameDirection::Next => (frames[frames.len() - 1], frames.len() - 1 - selected),
             };
-            FrameNavigation::NeedsNeighborhood(anchor.into())
+            (FrameNavigation::NeedsNeighborhood(anchor.into()), traversed)
         }
     }
 
@@ -822,8 +847,33 @@ mod tests {
             .schedule(&identity, &media, resolved(10_010, 1, 120_000).into())
             .unwrap()
             .unwrap();
-        let timestamps = (0..=20).map(|index| index * 1_001).collect::<Vec<_>>();
+        let timestamps = (0..=40).map(|index| index * 1_001).collect::<Vec<_>>();
         assert!(navigator.settle(request, Ok(frame_json("1/120000", &timestamps))));
+        let custom = FrameStep::custom(3).unwrap();
+        assert!(FrameStep::custom(0).is_none());
+        assert!(FrameStep::custom(FrameStep::MAX_CUSTOM + 1).is_none());
+        for (step, expected) in [
+            (custom, 13_013),
+            (FrameStep::Two.tenfold().unwrap(), 30_030),
+            (custom.tenfold().unwrap(), 40_040),
+        ] {
+            assert_eq!(
+                navigator.navigate(
+                    resolved(10_010, 1, 120_000).into(),
+                    FrameDirection::Next,
+                    step
+                ),
+                FrameNavigation::Resolved(resolved(expected, 1, 120_000))
+            );
+        }
+        assert_eq!(
+            navigator.navigate(
+                resolved(40_040, 1, 120_000).into(),
+                FrameDirection::Previous,
+                custom.tenfold().unwrap()
+            ),
+            FrameNavigation::Resolved(resolved(10_010, 1, 120_000))
+        );
 
         assert_eq!(
             navigator.navigate(

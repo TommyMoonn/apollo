@@ -416,7 +416,13 @@ fn step_label(step: FrameStep) -> &'static str {
         FrameStep::Two => "2 frames",
         FrameStep::Five => "5 frames",
         FrameStep::Ten => "10 frames",
+        FrameStep::Custom(_) => "Custom",
     }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn parse_custom_step(text: &str) -> Option<FrameStep> {
+    FrameStep::custom(text.trim().parse().ok()?)
 }
 
 pub(super) fn scrubber_maximum(duration: Duration) -> Option<i64> {
@@ -527,6 +533,18 @@ pub(super) fn format_duration(duration: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_frame_step_rejects_invalid_or_unbounded_input() {
+        for text in ["", "0", "-1", "1.5", "101", "999999", "abc"] {
+            assert!(super::parse_custom_step(text).is_none());
+        }
+        for (text, expected) in [("1", 1), (" 3 ", 3), ("100", 100)] {
+            let step = super::parse_custom_step(text).unwrap();
+            assert_eq!(step.count(), expected);
+            assert_eq!(step.tenfold().unwrap().count(), expected * 10);
+        }
+    }
+
     use std::{path::PathBuf, time::Duration};
 
     use crate::{

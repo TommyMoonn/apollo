@@ -69,6 +69,11 @@ pub const LIVE_PREVIEW_MAX_HEIGHT: f32 = 360.0;
 /// Stable width for the editable current position beside right-aligned source duration.
 pub const FRAME_POSITION_EDITOR_WIDTH: f32 = 150.0;
 
+/// Preview metadata and transport groups remain legible for small or portrait sources.
+pub const FRAME_PREVIEW_MIN_STAGE_SIZE: [f32; 2] = [280., 120.];
+pub const FRAME_TRANSPORT_MAX_WIDTH: f32 = 960.;
+pub const FRAME_TRANSPORT_INLINE_MIN_WIDTH: f32 = 760.;
+
 /// Progress tracks are deliberately thin and rectangular.
 pub const PROGRESS_TRACK_HEIGHT: f32 = 4.0;
 

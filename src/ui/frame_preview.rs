@@ -4,7 +4,7 @@ use crate::frame_capture::{
     preview::{FramePreview, PreviewImage, PreviewState},
 };
 
-fn loading(preview: &FramePreview<PreviewImage>) -> bool {
+pub(super) fn loading(preview: &FramePreview<PreviewImage>) -> bool {
     matches!(
         preview.state(),
         PreviewState::Debouncing { .. } | PreviewState::Loading { .. }
@@ -54,8 +54,13 @@ pub(super) mod view {
         components,
         design::{METRICS as M, Palette, TextRole},
     };
-    use gpui::{RenderImage, Role, Window, div, img, prelude::*, px, rgba};
+    use gpui::{RenderImage, Window, div, img, prelude::*, px, rgba};
     use std::sync::Arc;
+
+    pub(crate) struct PreviewOverlay<'a> {
+        pub dimensions: Option<(u32, u32)>,
+        pub busy: Option<&'a str>,
+    }
 
     /// One presentation resource, never a second preview cache.
     #[derive(Default)]
@@ -94,13 +99,15 @@ pub(super) mod view {
             preview: &FramePreview<PreviewImage>,
             selected: Option<FramePosition>,
             bounds: [f32; 2],
+            overlay: PreviewOverlay<'_>,
             palette: Palette,
             animate: bool,
         ) -> gpui::Div {
+            let [minimum_width, minimum_height] = crate::ui::layout::FRAME_PREVIEW_MIN_STAGE_SIZE;
             let mut region = div()
                 .relative()
-                .w(px(bounds[0]))
-                .h(px(bounds[1]))
+                .w(px(bounds[0].max(minimum_width)))
+                .h(px(bounds[1].max(minimum_height)))
                 .flex_shrink_0()
                 .border(px(M.rule))
                 .border_color(rgba(palette.separator()))
@@ -112,37 +119,39 @@ pub(super) mod view {
             if let Some((_, _, image)) = &self.image {
                 region = region.child(
                     img(image.clone())
-                        .w_full()
-                        .h_full()
+                        .w(px(bounds[0]))
+                        .h(px(bounds[1]))
                         .object_fit(gpui::ObjectFit::Contain),
                 );
-                if loading(preview) {
+                if let Some((position, _)) = preview.retained_image() {
                     region = region.child(
-                        div()
-                            .id("preview-update")
-                            .role(Role::ProgressIndicator)
-                            .aria_label("Loading frame preview")
+                        TextRole::Secondary
+                            .apply(div())
                             .absolute()
-                            .top(px(M.compact))
+                            .bottom(px(M.compact))
+                            .left(px(M.compact))
+                            .bg(rgba(palette.background))
+                            .rounded(px(M.radius))
+                            .p(px(M.tight))
+                            .text_color(rgba(palette.foreground))
+                            .child(position.to_string()),
+                    );
+                }
+                if let Some((width, height)) = overlay.dimensions {
+                    region = region.child(
+                        TextRole::Secondary
+                            .apply(div())
+                            .absolute()
+                            .bottom(px(M.compact))
                             .right(px(M.compact))
                             .bg(rgba(palette.background))
                             .rounded(px(M.radius))
                             .p(px(M.tight))
-                            .child(components::spinner_icon(
-                                "spin",
-                                palette.foreground,
-                                animate,
-                            )),
+                            .text_color(rgba(palette.foreground))
+                            .child(format!("{width}×{height}")),
                     );
                 }
-            } else if loading(preview) {
-                region = region.child(components::spinner(
-                    "preview-initial",
-                    "Loading preview",
-                    palette,
-                    animate,
-                ));
-            } else {
+            } else if overlay.busy.is_none() {
                 let message = caption(preview, selected);
                 region = region.child(
                     components::inline_message(
@@ -154,6 +163,30 @@ pub(super) mod view {
                         palette,
                     )
                     .text_center(),
+                );
+            }
+            if let Some(message) = overlay.busy {
+                region = region.child(
+                    div()
+                        .id("frame-work-status")
+                        .absolute()
+                        .top(px(M.compact))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .bg(rgba(palette.background))
+                                .rounded(px(M.radius))
+                                .p(px(M.tight))
+                                .child(components::spinner(
+                                    "frame-work",
+                                    message,
+                                    palette,
+                                    animate,
+                                )),
+                        ),
                 );
             }
             // Reserve the caption even during initial loading to keep controls stable.
@@ -172,11 +205,18 @@ pub(super) mod view {
                         .text_color(rgba(palette.secondary()))
                         .text_center()
                         .truncate()
-                        .child(if self.image.is_some() {
-                            caption(preview, selected)
-                        } else {
-                            String::new()
-                        }),
+                        .child(
+                            if self.image.is_some()
+                                && (matches!(preview.state(), PreviewState::Failed { .. })
+                                    || preview
+                                        .retained_image()
+                                        .is_some_and(|(position, _)| selected != Some(position)))
+                            {
+                                caption(preview, selected)
+                            } else {
+                                String::new()
+                            },
+                        ),
                 )
         }
     }

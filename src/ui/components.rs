@@ -28,6 +28,12 @@ pub enum ActionIcon {
     Pencil,
     Trash,
     Folder,
+    ChevronLeft,
+    ChevronRight,
+    ChevronsLeft,
+    ChevronsRight,
+    Play,
+    Copy,
 }
 
 impl ActionIcon {
@@ -41,6 +47,12 @@ impl ActionIcon {
             Self::Pencil => "icons/pencil.svg",
             Self::Trash => "icons/trash.svg",
             Self::Folder => "icons/folder.svg",
+            Self::ChevronLeft => "icons/chevron-left.svg",
+            Self::ChevronRight => "icons/chevron-right.svg",
+            Self::ChevronsLeft => "icons/chevrons-left.svg",
+            Self::ChevronsRight => "icons/chevrons-right.svg",
+            Self::Play => "icons/play.svg",
+            Self::Copy => "icons/copy.svg",
         }
     }
 }
@@ -116,15 +128,25 @@ impl<'a> Button<'a> {
         ))
     }
 
+    /// Text action with a leading glyph; uses the same sizing and focus contract.
+    pub fn render_leading_icon(
+        self,
+        icon: ActionIcon,
+        palette: Palette,
+        window: &Window,
+    ) -> Stateful<Div> {
+        self.render_with_icon(palette, window, Some(icon), None, true)
+    }
+
     pub fn render(self, palette: Palette, window: &Window) -> Stateful<Div> {
-        self.render_with_icon(palette, window, None, None)
+        self.render_with_icon(palette, window, None, None, false)
     }
 
     /// Icon-only actions retain the same semantics and focus treatment as text buttons.
     pub fn render_icon(self, icon: ActionIcon, palette: Palette, window: &Window) -> Stateful<Div> {
         let label = self.label.to_owned();
         with_tooltip(
-            self.render_with_icon(palette, window, None, Some(icon)),
+            self.render_with_icon(palette, window, None, Some(icon), false),
             label,
             palette,
         )
@@ -136,6 +158,7 @@ impl<'a> Button<'a> {
         window: &Window,
         icon: Option<ActionIcon>,
         icon_only: Option<ActionIcon>,
+        leading: bool,
     ) -> Stateful<Div> {
         let busy = matches!(&self.state, ActionState::Busy);
         let width = (busy || !self.alternate_labels.is_empty())
@@ -217,17 +240,24 @@ impl<'a> Button<'a> {
                     .text_color(rgba(foreground)),
             )
         } else {
+            let glyph = |icon: ActionIcon| {
+                svg()
+                    .path(icon.path())
+                    .size(px(M.icon_size))
+                    .flex_shrink_0()
+                    .text_color(rgba(foreground))
+            };
             element
-                .when(icon.is_some(), |element| element.justify_between())
+                .when(icon.is_some() && !leading, |element| {
+                    element.justify_between()
+                })
+                .when(leading, |element| element.gap(px(M.tight)))
+                .children(icon.filter(|_| leading).map(glyph))
                 .child(self.label.to_owned())
-                .children(icon.map(|icon| {
-                    svg()
-                        .path(icon.path())
-                        .ml(px(M.tight))
-                        .size(px(M.icon_size))
-                        .flex_shrink_0()
-                        .text_color(rgba(foreground))
-                }))
+                .children(
+                    icon.filter(|_| !leading)
+                        .map(|icon| glyph(icon).ml(px(M.tight))),
+                )
         };
         let Some(click) = click else {
             return element;
@@ -337,7 +367,7 @@ pub fn icon_action(
     palette: Palette,
     window: &Window,
 ) -> Stateful<Div> {
-    button.render_with_icon(palette, window, Some(icon), None)
+    button.render_with_icon(palette, window, Some(icon), None, false)
 }
 
 pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
@@ -602,6 +632,30 @@ const SPINNER_PATH: &str = "icons/spinner.svg";
 /// Embed the bundled Lucide SVGs (see THIRD_PARTY_NOTICES.md), independent of the working directory.
 pub struct Assets;
 const ICON_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "icons/chevron-left.svg",
+        include_bytes!("../../assets/icons/chevron-left.svg"),
+    ),
+    (
+        "icons/chevron-right.svg",
+        include_bytes!("../../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "icons/chevrons-left.svg",
+        include_bytes!("../../assets/icons/chevrons-left.svg"),
+    ),
+    (
+        "icons/chevrons-right.svg",
+        include_bytes!("../../assets/icons/chevrons-right.svg"),
+    ),
+    (
+        "icons/play.svg",
+        include_bytes!("../../assets/icons/play.svg"),
+    ),
+    (
+        "icons/copy.svg",
+        include_bytes!("../../assets/icons/copy.svg"),
+    ),
     (
         "icons/check.svg",
         include_bytes!("../../assets/icons/check.svg"),

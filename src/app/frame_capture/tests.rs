@@ -725,3 +725,73 @@ fn clipboard_preflight_reports_missing_dimensions_without_launch() {
     assert!(app.operation_action_error.is_some());
     assert!(app.queue.scheduler().jobs().is_empty());
 }
+
+#[test]
+fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
+    use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let source = SourceIdentity::read(&path).unwrap();
+    let mut media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    media.duration = Some(std::time::Duration::from_secs(60));
+    let mut editor = FrameCaptureEditorState::new(1, Some(source), &media);
+    let base = FrameTimeBase::new(1, 30_000).unwrap();
+    // Deliberately irregular frame intervals, all within 60 seconds.
+    let ticks: Vec<_> = (0..1800).map(|i| i * 1000 + (i % 3) * 7).collect();
+    let frames: Vec<_> = ticks
+        .iter()
+        .map(|tick| serde_json::json!({"best_effort_timestamp": tick}))
+        .collect();
+    let bytes = serde_json::to_vec(
+        &serde_json::json!({"frames": frames, "streams": [{"time_base": "1/30000"}]}),
+    )
+    .unwrap();
+    let exact =
+        |index: usize| FramePosition::from(ResolvedFramePosition::new(ticks[index], base).unwrap());
+    let initial = FramePosition::from(FrameTimestamp::ZERO);
+    editor.selection.set_position(&media, initial);
+    let step = FrameStep::custom(100).unwrap();
+    editor.selection.set_step(step);
+    for (direction, from, to) in [
+        (FrameDirection::Next, initial, exact(1000)),
+        (FrameDirection::Previous, exact(1000), exact(0)),
+    ] {
+        let mut outcome = editor
+            .request_step_by(&media, direction, step.tenfold().unwrap())
+            .unwrap();
+        let limit = editor.pending_step.unwrap().query_limit;
+        let mut queries = 0;
+        loop {
+            assert_eq!(editor.valid_position(&media), Some(from));
+            match outcome {
+                FrameNavigation::NeedsNeighborhood(anchor) => {
+                    queries += 1;
+                    assert!(
+                        queries <= limit,
+                        "jump did not resolve within its query budget"
+                    );
+                    if let Some(request) = editor.schedule_index(&media, anchor).unwrap() {
+                        assert!(editor.settle_index(1, request, Ok(bytes.clone())));
+                    }
+                    outcome = editor.pending_outcome().unwrap();
+                }
+                FrameNavigation::Resolved(position) => {
+                    assert_eq!(FramePosition::from(position), to);
+                    assert!(editor.apply_resolved_step(&media, position.into()));
+                    break;
+                }
+                FrameNavigation::Boundary => {
+                    panic!("valid exact target reached an unexpected boundary")
+                }
+            }
+        }
+        assert!(queries > crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY);
+        assert_eq!(editor.valid_position(&media), Some(to));
+        assert_eq!(editor.selection.step(), step);
+        assert!(editor.pending_step.is_none());
+    }
+}
