@@ -207,6 +207,7 @@ impl<'a> Button<'a> {
             )
         } else {
             element
+                .when(icon.is_some(), |element| element.justify_between())
                 .child(self.label.to_owned())
                 .children(icon.map(|icon| {
                     svg()
