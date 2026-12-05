@@ -547,9 +547,9 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
         PreviewState::Idle
     ));
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+    output.textures_delta.clear();
     assert!(output_contains_text(&output, "Timestamp"));
     assert!(!output_contains_text(&output, "1 frame"));
-    output.textures_delta.clear();
     assert!(app.finish_batch_edit());
 
     assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));
@@ -560,9 +560,9 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
         PreviewState::Debouncing { .. }
     ));
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+    output.textures_delta.clear();
     assert!(output_contains_text(&output, "1 frame"));
     assert!(!output_contains_text(&output, "Timestamp"));
-    output.textures_delta.clear();
     seed_frame_neighborhood(
         &mut app,
         FrameTimestamp::from_milliseconds(100).into(),
@@ -655,9 +655,9 @@ fn queue_frame_capture_edit_reuses_precision_support_and_saves_exact_position() 
     fonts::install(&context);
     theme::install(&context);
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+    output.textures_delta.clear();
     assert!(output_contains_text(&output, "1 frame"));
     assert!(!output_contains_text(&output, "Timestamp"));
-    output.textures_delta.clear();
 
     seed_frame_neighborhood(
         &mut app,

@@ -469,6 +469,7 @@ fn output_picker_failure_surfaces_bounded_user_feedback() {
     let mut rendered = context.run_ui(Default::default(), |ui| {
         assert!(app.show_upscale_picker_error(ui));
     });
+    rendered.textures_delta.clear();
     assert!(output_contains_text(&rendered, "Output picker unavailable"));
     assert!(output_contains_text(
         &rendered,
@@ -478,7 +479,6 @@ fn output_picker_failure_surfaces_bounded_user_feedback() {
         &rendered,
         "native picker diagnostic marker"
     ));
-    rendered.textures_delta.clear();
 
     fs::remove_dir_all(directory).unwrap();
 }
@@ -528,20 +528,20 @@ fn batch_append_picker_failure_is_visible_and_never_leaks_to_intake() {
     fonts::install(&context);
     theme::install(&context);
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+    output.textures_delta.clear();
     assert!(output_contains_text(
         &output,
         "The file picker could not be opened."
     ));
-    output.textures_delta.clear();
 
     assert!(app.finish_batch_setup());
     assert!(app.core.source.error().is_none());
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+    output.textures_delta.clear();
     assert!(!output_contains_text(
         &output,
         "The file picker could not be opened."
     ));
-    output.textures_delta.clear();
     fs::remove_dir_all(directory).unwrap();
 }
 

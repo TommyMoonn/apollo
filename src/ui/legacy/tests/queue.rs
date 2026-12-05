@@ -17,6 +17,7 @@ fn queue_edit_reuses_workspace_without_source_or_execution_actions() {
     theme::install(&context);
 
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+    output.textures_delta.clear();
 
     for label in [
         "Editing queued item",
@@ -36,7 +37,6 @@ fn queue_edit_reuses_workspace_without_source_or_execution_actions() {
             "unexpected {label:?}"
         );
     }
-    output.textures_delta.clear();
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -106,8 +106,8 @@ fn queue_retry_action_retains_history_and_exposes_rejection() {
     fonts::install(&context);
     theme::install(&context);
     let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
-    assert!(output_contains_text(&output, &error));
     output.textures_delta.clear();
+    assert!(output_contains_text(&output, &error));
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -611,14 +611,28 @@ fn migrated_form_actions_admit_equivalent_requests_and_keep_terminal_history() {
         assert_workspace(&app.core, operation);
         assert_eq!(app.core.queue.scheduler().jobs().len(), 2);
         assert_eq!(app.core.queue_confirmation, Some(operation));
-        let context = egui::Context::default();
-        fonts::install(&context);
-        theme::install(&context);
-        let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
-        assert!(!output_contains_text(&output, "Process now"));
-        assert!(!output_contains_text(&output, "Save frame"));
-        assert!(output_contains_text(&output, "Add to queue"));
-        output.textures_delta.clear();
+        // Audio Extract's normal-mode egui renderer was retired in U04.1.
+        // Keep the admission assertions for every operation, but inspect the
+        // footer only for forms that still have a legacy normal-mode renderer.
+        if operation != Operation::AudioExtract {
+            let context = egui::Context::default();
+            fonts::install(&context);
+            theme::install(&context);
+            let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
+            output.textures_delta.clear();
+            assert!(
+                !output_contains_text(&output, "Process now"),
+                "{operation:?}"
+            );
+            assert!(
+                !output_contains_text(&output, "Save frame"),
+                "{operation:?}"
+            );
+            assert!(
+                output_contains_text(&output, "Add to queue"),
+                "{operation:?}"
+            );
+        }
         assert!(app.handle_queue_action(QueueAction::CancelQueue));
         assert!(app.core.process_now_allowed());
         dispatch_submission(&mut app, operation, true);
