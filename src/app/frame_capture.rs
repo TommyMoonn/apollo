@@ -60,6 +60,7 @@ pub(crate) struct FrameCaptureEditorState {
     pub(crate) frame_navigator: FrameNavigator,
     pub(crate) frame_index_due: Option<(FramePosition, Instant)>,
     pub(crate) pending_step: Option<PendingFrameStep>,
+    pub(crate) step_error: Option<FrameIndexError>,
     pub(crate) copy_status: FrameCopyStatus,
 }
 
@@ -77,6 +78,7 @@ impl FrameCaptureEditorState {
             frame_navigator: FrameNavigator::default(),
             frame_index_due: None,
             pending_step: None,
+            step_error: None,
             copy_status: FrameCopyStatus::Idle,
         }
     }
@@ -109,6 +111,7 @@ pub(crate) struct PendingFrameStep {
     pub(crate) origin: FramePosition,
     pub(crate) direction: FrameDirection,
     pub(crate) step: FrameStep,
+    queries: usize,
 }
 
 pub(crate) fn frame_navigation_availability(
@@ -224,6 +227,7 @@ pub(crate) struct FrameCaptureWork {
 impl FrameCaptureEditorState {
     pub(crate) fn retire_index(&mut self) {
         self.pending_step = None;
+        self.step_error = None;
         self.frame_navigator.invalidate();
         self.frame_index_due = None;
     }
@@ -340,12 +344,32 @@ impl FrameCaptureEditorState {
     ) -> Option<FrameNavigation> {
         self.source_identity.as_ref()?;
         let origin = self.selection.valid_position(media)?;
+        self.step_error = None;
         self.pending_step = Some(PendingFrameStep {
             origin,
             direction,
             step: self.selection.step(),
+            queries: 0,
         });
         self.pending_outcome()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn can_step(
+        &self,
+        media: &MediaFile,
+        direction: FrameDirection,
+        step: FrameStep,
+    ) -> bool {
+        self.source_identity.is_some()
+            && !media.video_streams.is_empty()
+            && self.pending_step.is_none()
+            && self.valid_position(media).is_some_and(|position| {
+                !matches!(
+                    self.frame_navigator.navigate(position, direction, step),
+                    FrameNavigation::Boundary
+                )
+            })
     }
 
     pub(crate) fn pending_outcome(&mut self) -> Option<FrameNavigation> {
@@ -606,6 +630,7 @@ impl super::Application {
         if media.video_streams.is_empty() {
             return None;
         }
+        let previous = editor.valid_position(media);
         if let Some(milliseconds) = scrub {
             let position =
                 crate::frame_capture::model::FrameTimestamp::from_milliseconds(milliseconds).into();
@@ -627,6 +652,10 @@ impl super::Application {
             editor.set_timestamp_text(media, text);
         }
         let position = editor.valid_position(media);
+        if previous != position {
+            self.frame_work.cancel_index();
+            editor.retire_index();
+        }
         // Settling an unchanged ready/loading position must not restart its extraction.
         use crate::frame_capture::preview::PreviewState;
         if let Some(position) = position {
@@ -640,8 +669,6 @@ impl super::Application {
             }
         }
         self.frame_work.cancel_preview();
-        self.frame_work.cancel_index();
-        editor.retire_index();
         editor.schedule_preview(media, position, settle, now)
     }
 
@@ -665,6 +692,124 @@ impl super::Application {
         )
     }
 
+    /// Direct frame steps use the same exact index and pending origin as the retained editor.
+    pub(crate) fn request_frame_step(
+        &mut self,
+        session: u64,
+        direction: FrameDirection,
+        step: FrameStep,
+        now: Instant,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) -> bool {
+        if self.is_closing()
+            || self.source.is_inspecting()
+            || self.discovery.ready().is_none()
+            || !self.frame_context().is_some_and(|(media, editor)| {
+                editor.session_id == session && editor.can_step(media, direction, step)
+            })
+        {
+            return false;
+        }
+        let Some((media, editor)) = self.source.frame_capture_mut() else {
+            return false;
+        };
+        editor.selection.set_step(step);
+        editor.request_step(media, direction);
+        self.advance_frame_step(now, wake);
+        true
+    }
+
+    fn advance_frame_step(
+        &mut self,
+        now: Instant,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) {
+        let Some(tools) = self.discovery.ready().cloned() else {
+            return;
+        };
+        let Some((media, editor)) = self.source.frame_capture_mut() else {
+            return;
+        };
+        while let Some(outcome) = editor.pending_outcome() {
+            match outcome {
+                FrameNavigation::Resolved(position) => {
+                    if editor.apply_resolved_step(media, position.into()) {
+                        self.frame_work.cancel_preview();
+                        editor.schedule_preview(
+                            media,
+                            Some(position.into()),
+                            PositionSettle::Immediate,
+                            now,
+                        );
+                    }
+                    return;
+                }
+                FrameNavigation::Boundary => return,
+                FrameNavigation::NeedsNeighborhood(anchor) => {
+                    // A query that returns the same edge (or a very sparse stream) must not
+                    // turn a single step into an unbounded scan of the source.
+                    let Some(pending) = editor.pending_step.as_mut() else {
+                        return;
+                    };
+                    if pending.queries
+                        >= crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY
+                        || matches!(editor.frame_navigator.state(), FrameIndexState::Ready { request, .. } if pending.queries > 0 && request.center == anchor)
+                    {
+                        editor.pending_step = None;
+                        editor.step_error = Some(FrameIndexError::InsufficientCoverage);
+                        return;
+                    }
+                    pending.queries += 1;
+                    match editor.schedule_index(media, anchor) {
+                        Ok(Some(request)) => {
+                            let sender = wake.clone();
+                            if let Err(error) = self.frame_work.start_index(
+                                editor.session_id,
+                                &tools,
+                                request.clone(),
+                                MediaProcessWake::new(move |_| sender()),
+                            ) {
+                                editor.settle_index(editor.session_id, request, Err(error.clone()));
+                                editor.step_error = Some(error);
+                            }
+                            return;
+                        }
+                        Ok(None) => continue,
+                        Err(error) => {
+                            editor.pending_step = None;
+                            editor.step_error = Some(error);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn settle_frame_step(
+        &mut self,
+        session: u64,
+        request: FrameIndexRequest,
+        result: Result<Vec<u8>, FrameIndexError>,
+        now: Instant,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) -> bool {
+        let Some((_, editor)) = self.source.frame_capture_mut() else {
+            return false;
+        };
+        if editor.session_id != session
+            || !matches!(editor.frame_navigator.state(), FrameIndexState::Loading { request: current } if current == &request)
+        {
+            return false;
+        }
+        if editor.settle_index(session, request, result) {
+            self.advance_frame_step(now, wake);
+        } else if let FrameIndexState::Failed { error, .. } = editor.frame_navigator.state() {
+            editor.step_error = Some(error.clone());
+        }
+        true
+    }
+
     // U05.1 starts/settles the existing decoded preview owner; U05.2 presents its image.
     pub(crate) fn poll_frame_position(
         &mut self,
@@ -677,8 +822,18 @@ impl super::Application {
         if self.frame_context().is_none() || self.source.is_inspecting() {
             return false;
         }
+        let mut changed = false;
+        if let Some((session, completion)) = self.frame_work.poll_index() {
+            changed |= self.settle_frame_step(
+                session,
+                completion.request,
+                completion.result,
+                now,
+                wake.clone(),
+            );
+        }
         let Some((_, editor)) = self.source.frame_capture_mut() else {
-            return false;
+            return changed;
         };
         let was_due = matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if now >= *ready_at);
         if let Some(request) = editor.preview.take_due_request(now) {
@@ -696,7 +851,7 @@ impl super::Application {
                 );
             }
         }
-        let mut changed = was_due;
+        changed |= was_due;
         if let Some((session, completion)) = self.frame_work.poll_preview()
             && editor.accepts_preview(session, &completion.request)
         {

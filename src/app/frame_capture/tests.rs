@@ -184,3 +184,146 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
     // No tool discovery: the foreground notification cannot launch a preview.
     assert!(!app.poll_frame_position(now, || panic!("unexpected preview wake")));
 }
+
+#[test]
+fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek() {
+    use crate::{
+        app::{
+            Application, Operation,
+            discovery::{MediaToolsDiscovery, MediaToolsState},
+        },
+        frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition},
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let identity = SourceIdentity::read(&path).unwrap();
+    let media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "unused-ffmpeg",
+            "unused-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    app.source.restore(identity, media.clone());
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    let now = Instant::now();
+    let time_base = FrameTimeBase::new(1, 30_000).unwrap();
+    let exact = |ticks| FramePosition::from(ResolvedFramePosition::new(ticks, time_base).unwrap());
+    // Irregular timestamps, including positions that round to the same displayed millisecond.
+    let ticks = [
+        0, 1001, 1002, 1999, 3000, 3999, 4500, 6100, 7000, 9000, 10001, 10002,
+    ];
+    let frames = ticks
+        .iter()
+        .map(|timestamp| serde_json::json!({"best_effort_timestamp": timestamp}))
+        .collect::<Vec<_>>();
+    let bytes = serde_json::to_vec(
+        &serde_json::json!({"frames": frames, "streams": [{"time_base": "1/30000"}]}),
+    )
+    .unwrap();
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let index = editor.schedule_index(&media, exact(0)).unwrap().unwrap();
+    assert!(editor.settle_index(session, index, Ok(bytes)));
+    for (direction, step, expected) in [
+        (FrameDirection::Next, FrameStep::Ten, exact(10001)),
+        (FrameDirection::Next, FrameStep::One, exact(10002)),
+        (FrameDirection::Previous, FrameStep::One, exact(10001)),
+        (FrameDirection::Previous, FrameStep::Ten, exact(0)),
+    ] {
+        assert!(app.request_frame_step(session, direction, step, now, || {}));
+        let (_, editor) = app.frame_context().unwrap();
+        assert_eq!(editor.valid_position(&media), Some(expected));
+        assert!(editor.pending_step.is_none());
+        assert!(
+            matches!(editor.preview.state(), PreviewState::Debouncing { request, ready_at } if request.position == expected && *ready_at == now)
+        );
+        assert!(!app.frame_work.index_owned_by(session));
+    }
+    assert!(!app.request_frame_step(
+        session,
+        FrameDirection::Previous,
+        FrameStep::One,
+        now,
+        || {}
+    ));
+    assert!(!app.request_frame_step(
+        session + 1,
+        FrameDirection::Next,
+        FrameStep::One,
+        now,
+        || {}
+    ));
+
+    // Seed pending work at another position using controlled completion, not a real process.
+    app.edit_frame_position(session, None, Some(5000), PositionSettle::Debounced, now);
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    assert!(matches!(
+        editor.request_step(&media, FrameDirection::Next),
+        Some(FrameNavigation::NeedsNeighborhood(_))
+    ));
+    let pending_index = editor
+        .schedule_index(&media, FrameTimestamp::from_milliseconds(5000).into())
+        .unwrap()
+        .unwrap();
+    // Blurring the unchanged field must not cancel the pending step.
+    app.edit_frame_position(session, None, None, PositionSettle::Immediate, now);
+    assert!(app.frame_context().unwrap().1.pending_step.is_some());
+    assert!(!app.request_frame_step(session, FrameDirection::Next, FrameStep::One, now, || {}));
+    app.edit_frame_position(session, None, Some(6000), PositionSettle::Debounced, now);
+    assert!(!app.settle_frame_step(
+        session,
+        pending_index,
+        Err(FrameIndexError::Cancelled),
+        now,
+        || {}
+    ));
+    assert_eq!(
+        app.frame_context().unwrap().1.valid_position(&media),
+        Some(FrameTimestamp::from_milliseconds(6000).into())
+    );
+    assert!(app.frame_context().unwrap().1.pending_step.is_none());
+
+    // A current completion resolves exactly and a query failure leaves the timestamp intact.
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    editor.selection.set_step(FrameStep::One);
+    assert!(matches!(
+        editor.request_step(&media, FrameDirection::Next),
+        Some(FrameNavigation::NeedsNeighborhood(_))
+    ));
+    let index = editor
+        .schedule_index(&media, FrameTimestamp::from_milliseconds(6000).into())
+        .unwrap()
+        .unwrap();
+    assert!(app.settle_frame_step(session, index, Err(FrameIndexError::NoFrames), now, || {}));
+    let (_, editor) = app.frame_context().unwrap();
+    assert_eq!(editor.step_error, Some(FrameIndexError::NoFrames));
+    assert!(editor.pending_step.is_none());
+    assert_eq!(
+        editor.valid_position(&media),
+        Some(FrameTimestamp::from_milliseconds(6000).into())
+    );
+
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    assert!(matches!(
+        editor.request_step(&media, FrameDirection::Next),
+        Some(FrameNavigation::NeedsNeighborhood(_))
+    ));
+    let index = editor
+        .schedule_index(&media, FrameTimestamp::from_milliseconds(6000).into())
+        .unwrap()
+        .unwrap();
+    assert!(app.settle_frame_step(session, index, Ok(br#"{"frames":[{"best_effort_timestamp":180000},{"best_effort_timestamp":180001}],"streams":[{"time_base":"1/30000"}]}"#.to_vec()), now, || {}));
+    let (_, editor) = app.frame_context().unwrap();
+    assert_eq!(editor.valid_position(&media), Some(exact(180001)));
+    assert!(editor.step_error.is_none());
+    assert!(editor.pending_step.is_none());
+    assert!(
+        matches!(editor.preview.state(), PreviewState::Debouncing { request, ready_at } if request.position == exact(180001) && *ready_at == now)
+    );
+}

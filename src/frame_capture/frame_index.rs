@@ -24,7 +24,7 @@ const QUERY_RADIUS_NANOSECONDS: i64 = 1_500_000_000;
 const QUERY_DURATION_NANOSECONDS: i64 = QUERY_RADIUS_NANOSECONDS * 2;
 const QUERY_STDOUT_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_NEIGHBORHOOD_FRAMES: usize = 4_096;
-const NEIGHBORHOOD_CACHE_CAPACITY: usize = 4;
+pub(crate) const NEIGHBORHOOD_CACHE_CAPACITY: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameIndexGeneration(u64);
@@ -129,6 +129,7 @@ pub enum FrameIndexError {
     MissingTimeBase,
     TooManyFrames,
     NoFrames,
+    InsufficientCoverage,
 }
 
 impl fmt::Display for FrameIndexError {
@@ -145,6 +146,9 @@ impl fmt::Display for FrameIndexError {
             Self::MissingTimeBase => formatter.write_str("frame timing data has no time base"),
             Self::TooManyFrames => formatter.write_str("frame timing neighborhood is too large"),
             Self::NoFrames => formatter.write_str("no video frames were found near this position"),
+            Self::InsufficientCoverage => {
+                formatter.write_str("not enough nearby frames to complete this step")
+            }
         }
     }
 }

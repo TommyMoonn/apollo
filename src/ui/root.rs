@@ -1521,7 +1521,13 @@ impl ApolloRoot {
             frame_position::{Scrubbed, Scrubber},
             text_input::{Changed, Settled, TextInput},
         };
-        use crate::{app::frame_capture::PositionSettle, frame_capture::model::FramePosition};
+        use crate::{
+            app::frame_capture::PositionSettle,
+            frame_capture::{
+                frame_index::{FrameDirection, FrameStep},
+                model::FramePosition,
+            },
+        };
         let Some((media, editor)) = self.core.frame_context() else {
             return div();
         };
@@ -1565,6 +1571,59 @@ impl ApolloRoot {
             video.height.unwrap_or(360).max(1),
         );
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let stepping = editor.pending_step.is_some();
+        let step_error = editor.step_error.as_ref().map(ToString::to_string);
+        let step_buttons = [
+            (
+                "-10",
+                "Previous 10 frames",
+                FrameDirection::Previous,
+                FrameStep::Ten,
+            ),
+            (
+                "-1",
+                "Previous frame",
+                FrameDirection::Previous,
+                FrameStep::One,
+            ),
+            ("+1", "Next frame", FrameDirection::Next, FrameStep::One),
+            (
+                "+10",
+                "Next 10 frames",
+                FrameDirection::Next,
+                FrameStep::Ten,
+            ),
+        ]
+        .map(|(label, description, direction, step)| {
+            let mut button = Button::new(description, label, Tone::Standard);
+            if enabled
+                && self.core.discovery.ready().is_some()
+                && editor.can_step(media, direction, step)
+            {
+                button.state =
+                    ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                        if !root.can_navigate() {
+                            return;
+                        }
+                        let wake = root.wake.clone();
+                        if root.core.request_frame_step(
+                            session,
+                            direction,
+                            step,
+                            Instant::now(),
+                            move || background::notify(&wake),
+                        ) {
+                            background::notify(&root.wake);
+                            cx.notify();
+                        }
+                    })));
+            }
+            components::with_tooltip(
+                button.render(palette, window).aria_label(description),
+                description,
+                palette,
+            )
+        });
         if self
             .frame_controls
             .as_ref()
@@ -1675,28 +1734,79 @@ impl ApolloRoot {
                     .flex()
                     .flex_col()
                     .gap(px(M.compact))
-                    .child(components::section_header("Position", []))
+                    .child(components::section_header(
+                        "Position",
+                        stepping.then(|| {
+                            components::spinner(
+                                "frame-index-loading",
+                                "Finding frames",
+                                palette,
+                                !cx.reduce_motion(),
+                            )
+                        }),
+                    ))
                     .child(
                         div()
                             .flex()
+                            .flex_row()
                             .items_center()
+                            .justify_between()
                             .flex_wrap()
                             .gap(px(M.compact))
-                            .child(div().w(px(155.)).child(controls.input.clone()))
-                            .child(components::inline_message(
-                                duration.map_or_else(
-                                    || "Duration unknown".to_owned(),
-                                    |duration| format!("/ {}", format_duration(duration)),
-                                ),
-                                palette,
-                            )),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(M.compact))
+                                    .child(
+                                        div()
+                                            .w(px(155.))
+                                            .flex_shrink_0()
+                                            .child(controls.input.clone()),
+                                    )
+                                    .child(
+                                        TextRole::Body
+                                            .apply(div())
+                                            .text_color(rgba(palette.secondary()))
+                                            .whitespace_nowrap()
+                                            .child(duration.map_or_else(
+                                                || "Duration unknown".to_owned(),
+                                                |duration| {
+                                                    format!("/ {}", format_duration(duration))
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(M.compact))
+                                    .child(
+                                        TextRole::Secondary
+                                            .apply(div())
+                                            .text_color(rgba(palette.secondary()))
+                                            .child("Frames"),
+                                    )
+                                    .children(step_buttons),
+                            ),
                     )
                     .children((maximum > 0).then(|| controls.scrubber.clone()))
-                    .children(feedback.map(|message| components::inline_message(message, palette))),
+                    .children(feedback.map(|message| components::inline_message(message, palette)))
+                    .children(step_error.map(|error| {
+                        components::inline_message(
+                            format!(
+                                "Could not step: {error}. Try a smaller step or seek manually."
+                            ),
+                            palette,
+                        )
+                    })),
             )
             .child(components::separator(palette))
             .child(components::inline_message(
-                "Frame stepping, output and clipboard capture are not available yet.",
+                "Output and clipboard capture are not available yet.",
                 palette,
             ))
     }
