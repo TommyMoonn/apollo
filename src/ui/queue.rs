@@ -449,7 +449,7 @@ pub(crate) fn failure_details(job: &QueuedJob) -> Option<String> {
 mod view {
     use super::*;
     use crate::ui::{
-        components::{self, ActionIcon, ActionState, Button, Tone},
+        components::{self, ActionIcon, ActionState, Button, StatusIcon, Tone},
         design::{METRICS as M, Palette, TextRole},
         shell,
     };
@@ -563,10 +563,11 @@ mod view {
             + px(M.compact);
         let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
         let active_width = measure_actions(&["Cancel job"]);
-        let status_width = ["✓ Completed", "× Failed", "– Cancelled"]
+        let status_width = ["Completed", "Failed", "Cancelled"]
             .into_iter()
             .map(|label| components::text_width(window.text_system(), TextRole::Status, label))
-            .fold(px(0.), Pixels::max);
+            .fold(px(0.), Pixels::max)
+            + px(M.icon_size + M.tight);
         let finished_width = status_width
             + px(M.related)
             + (measure_actions(&["Open"]) + icon_width).max(measure_actions(&[
@@ -663,11 +664,13 @@ mod view {
                                                 &mut finished_action,
                                             )
                                         });
-                                        let displayed_status = match job.state() {
-                                            QueueJobState::Completed { .. } => "✓ Completed",
-                                            QueueJobState::Failed(_) => "× Failed",
-                                            QueueJobState::Cancelled => "– Cancelled",
-                                            _ => status(job, cancelling),
+                                        let status_icon = match job.state() {
+                                            QueueJobState::Completed { .. } => {
+                                                Some(StatusIcon::Completed)
+                                            }
+                                            QueueJobState::Failed(_) => Some(StatusIcon::Failed),
+                                            QueueJobState::Cancelled => Some(StatusIcon::Cancelled),
+                                            _ => None,
                                         };
                                         div()
                                             .flex()
@@ -676,7 +679,8 @@ mod view {
                                             .justify_end()
                                             .gap(px(M.related))
                                             .child(components::status(
-                                                displayed_status,
+                                                status_icon,
+                                                status(job, cancelling),
                                                 palette,
                                                 details,
                                             ))

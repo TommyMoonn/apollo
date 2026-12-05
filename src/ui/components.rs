@@ -475,7 +475,15 @@ pub fn separator(palette: Palette) -> Div {
         .bg(rgba(palette.separator()))
 }
 
+#[derive(Clone, Copy)]
+pub enum StatusIcon {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
 pub fn status(
+    icon: Option<StatusIcon>,
     label: impl Into<gpui::SharedString>,
     palette: Palette,
     details: Option<Stateful<Div>>,
@@ -487,7 +495,24 @@ pub fn status(
         .gap(px(M.compact))
         .whitespace_nowrap()
         .text_color(rgba(palette.foreground))
-        .child(TextRole::Status.apply(div()).child(label.into()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(M.tight))
+                .children(icon.map(|icon| {
+                    svg()
+                        .path(match icon {
+                            StatusIcon::Completed => "icons/check.svg",
+                            StatusIcon::Failed => "icons/x.svg",
+                            StatusIcon::Cancelled => "icons/minus.svg",
+                        })
+                        .size(px(M.icon_size))
+                        .flex_shrink_0()
+                        .text_color(rgba(palette.foreground))
+                }))
+                .child(TextRole::Status.apply(div()).child(label.into())),
+        )
         .children(details)
 }
 
@@ -574,9 +599,18 @@ pub fn centered_state(
 
 const SPINNER_PATH: &str = "icons/spinner.svg";
 
-/// Keep bundled glyphs in the executable, independent of the working directory.
+/// Embed the bundled Lucide SVGs (see THIRD_PARTY_NOTICES.md), independent of the working directory.
 pub struct Assets;
 const ICON_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "icons/check.svg",
+        include_bytes!("../../assets/icons/check.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
+    (
+        "icons/minus.svg",
+        include_bytes!("../../assets/icons/minus.svg"),
+    ),
     (
         "icons/list.svg",
         include_bytes!("../../assets/icons/list.svg"),
