@@ -88,6 +88,87 @@ pub(super) fn sizing_preview(
     (values, message)
 }
 
+/// The selected codec's effective encoder, without starting discovery or changing the draft.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum EncodingState {
+    Checking,
+    Unavailable(String),
+    Ready(crate::upscale::model::ResolvedVideoEncoder),
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn encoding_state(
+    media: &MediaFile,
+    draft: &UpscaleDraft,
+    capabilities: UpscaleEncoderCapabilities<'_>,
+) -> EncodingState {
+    match draft.request_for_capabilities(media, capabilities) {
+        None => EncodingState::Checking,
+        Some(request) => match request.resolve_video_encoder() {
+            Ok(encoder) => EncodingState::Ready(encoder),
+            Err(error) => EncodingState::Unavailable(error.reason),
+        },
+    }
+}
+
+/// Combine accepted domain validation with transient field errors.
+#[cfg(any(windows, test))]
+pub(super) fn configuration_ready(
+    media: &MediaFile,
+    draft: &UpscaleDraft,
+    capabilities: UpscaleEncoderCapabilities<'_>,
+    fields_valid: bool,
+) -> bool {
+    fields_valid && matches!(draft.ready_validation(media, capabilities), Some(Ok(())))
+}
+
+/// Check source compatibility separately from sizing so both errors remain actionable.
+#[cfg(any(windows, test))]
+pub(super) fn encoding_format_error(
+    media: &MediaFile,
+    codec: VideoCodec,
+    selection: VideoEncoderSelection,
+    state: &EncodingState,
+) -> Option<String> {
+    use crate::upscale::validation::resolve_output_pixel_format;
+    let format = &media.video_streams.first()?.format;
+    let check = |backend| resolve_output_pixel_format(format, codec, backend).err();
+    let error = match state {
+        EncodingState::Ready(encoder) => check(encoder.backend),
+        _ if selection == VideoEncoderSelection::NvidiaNvenc => {
+            check(VideoEncoderBackend::NvidiaNvenc)
+        }
+        _ => check(VideoEncoderBackend::Cpu)
+            .filter(|_| check(VideoEncoderBackend::NvidiaNvenc).is_some()),
+    };
+    error.map(|error| error.to_string())
+}
+
+/// Quality is an integer, not a percentage; invalid edits never overwrite the typed draft.
+#[cfg(any(windows, test))]
+pub(super) fn parse_quality(
+    backend: VideoEncoderBackend,
+    text: &str,
+) -> Option<crate::upscale::model::EncoderQuality> {
+    use crate::upscale::model::EncoderQuality;
+    let value = text.trim().parse::<u8>().ok()?;
+    match backend {
+        VideoEncoderBackend::Cpu => CpuQuality::new(value).map(EncoderQuality::Cpu),
+        VideoEncoderBackend::NvidiaNvenc => {
+            NvencQuality::new(value).map(EncoderQuality::NvidiaNvenc)
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn quality_range(backend: VideoEncoderBackend) -> (&'static str, u8, u8) {
+    match backend {
+        VideoEncoderBackend::Cpu => ("CRF", CpuQuality::MIN, CpuQuality::MAX),
+        VideoEncoderBackend::NvidiaNvenc => ("CQ", NvencQuality::MIN, NvencQuality::MAX),
+    }
+}
+
 const UPSCALE_TO_LABEL: &str = "Upscale to";
 const OUTPUT_LABEL: &str = "Output";
 const BROWSE_LABEL: &str = "Browse";
@@ -396,7 +477,7 @@ fn encoder_selection_label(
     }
 }
 
-fn encoder_option_label(selection: VideoEncoderSelection) -> &'static str {
+pub(super) fn encoder_option_label(selection: VideoEncoderSelection) -> &'static str {
     match selection {
         VideoEncoderSelection::Auto => "Auto",
         VideoEncoderSelection::Cpu => "CPU",
@@ -540,6 +621,99 @@ mod tests {
     };
 
     use crate::upscale::draft::tests::{capabilities, media};
+
+    #[test]
+    fn encoding_preview_resolves_selected_codec_without_fallback_for_explicit_nvenc() {
+        use super::{EncodingState, encoding_format_error, encoding_state, parse_quality};
+        use crate::upscale::model::{CpuQuality, EncoderQuality, NvencQuality};
+        let mut source = media(Some(1920), Some(1080));
+        let mut draft = UpscaleDraft::new(&source);
+        let checking = UpscaleEncoderCapabilities::Checking;
+        assert_eq!(
+            encoding_state(&source, &draft, checking),
+            EncodingState::Checking
+        );
+        draft.set_encoder_selection(VideoEncoderSelection::Cpu);
+        assert!(matches!(encoding_state(&source, &draft, checking),
+            EncodingState::Ready(encoder) if encoder.quality == EncoderQuality::Cpu(CpuQuality::H264_DEFAULT)));
+        let caps = capabilities(
+            VideoEncoderCapability::Available,
+            VideoEncoderCapability::RuntimeUnavailable {
+                reason: "driver missing".into(),
+            },
+        );
+        let ready = UpscaleEncoderCapabilities::Ready(&caps);
+        draft.set_encoder_selection(VideoEncoderSelection::Auto);
+        assert!(matches!(encoding_state(&source, &draft, ready),
+            EncodingState::Ready(encoder) if encoder.backend == VideoEncoderBackend::NvidiaNvenc));
+        draft.set_codec(VideoCodec::H265);
+        assert!(matches!(encoding_state(&source, &draft, ready),
+            EncodingState::Ready(encoder) if encoder.quality == EncoderQuality::Cpu(CpuQuality::H265_DEFAULT)));
+        draft.set_encoder_selection(VideoEncoderSelection::NvidiaNvenc);
+        assert_eq!(
+            encoding_state(&source, &draft, ready),
+            EncodingState::Unavailable("driver missing".into())
+        );
+        draft.set_codec(VideoCodec::H264);
+        source.video_streams[0].format.pixel_format = Some("yuv420p10le".into());
+        source.video_streams[0].format.bit_depth = Some(10);
+        assert!(
+            encoding_format_error(
+                &source,
+                draft.codec(),
+                draft.encoder_selection(),
+                &encoding_state(&source, &draft, checking)
+            )
+            .unwrap()
+            .contains("H.265")
+        );
+        draft.set_codec(VideoCodec::H265);
+        assert!(
+            encoding_format_error(
+                &source,
+                draft.codec(),
+                draft.encoder_selection(),
+                &encoding_state(&source, &draft, checking)
+            )
+            .is_none()
+        );
+        assert_eq!(
+            parse_quality(VideoEncoderBackend::Cpu, "0"),
+            Some(EncoderQuality::Cpu(CpuQuality::new(0).unwrap()))
+        );
+        assert_eq!(
+            parse_quality(VideoEncoderBackend::NvidiaNvenc, "51"),
+            Some(EncoderQuality::NvidiaNvenc(NvencQuality::new(51).unwrap()))
+        );
+        for invalid in ["", "-1", "52", "1.5"] {
+            assert!(parse_quality(VideoEncoderBackend::Cpu, invalid).is_none());
+            assert!(parse_quality(VideoEncoderBackend::NvidiaNvenc, invalid).is_none());
+        }
+        assert!(parse_quality(VideoEncoderBackend::NvidiaNvenc, "0").is_none());
+        assert_eq!(
+            super::quality_range(VideoEncoderBackend::Cpu),
+            ("CRF", 0, 51)
+        );
+        assert_eq!(
+            super::quality_range(VideoEncoderBackend::NvidiaNvenc),
+            ("CQ", 1, 51)
+        );
+    }
+
+    #[test]
+    fn configuration_readiness_requires_both_domain_validation_and_valid_field_text() {
+        use super::configuration_ready;
+        let source = media(Some(1920), Some(1080));
+        let mut draft = UpscaleDraft::new(&source);
+        let checking = UpscaleEncoderCapabilities::Checking;
+        assert!(!configuration_ready(&source, &draft, checking, true));
+        draft.set_encoder_selection(VideoEncoderSelection::Cpu);
+        assert!(configuration_ready(&source, &draft, checking, true));
+        assert!(!configuration_ready(&source, &draft, checking, false));
+        draft.set_custom_boundary(&source, 640, 480);
+        draft.select_custom_target(&source);
+        assert!(!configuration_ready(&source, &draft, checking, true));
+    }
 
     #[test]
     fn custom_pixel_text_does_not_round_or_clamp() {

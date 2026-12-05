@@ -108,4 +108,8 @@ Review actual reference and minimum windows, representative long labels, disable
 
 ### Upscale resolution (U04.2)
 
-Use the shared section header and selector for 1440p, 4K, 8K and Custom. Show source, orientation-aware target boundary and calculated actual output as distinct pixel values, stacking at narrow widths. Custom width and height use the shared text editor, retain invalid text across preset switches and show domain sizing errors without presenting stale output dimensions. Encoding, output and submission remain unavailable until their migration phases.
+Use the shared section header and selector for 1440p, 4K, 8K and Custom. Show source, orientation-aware target boundary and calculated actual output as distinct pixel values, stacking at narrow widths. Custom width and height use the shared text editor, retain invalid text across preset switches and show domain sizing errors without presenting stale output dimensions. Output and submission remain unavailable until U04.4.
+
+### Upscale encoding (U04.3)
+
+Use the shared selectors for H.264/H.265 and Auto/NVIDIA NVENC/CPU. Keep the selected encoder distinct from the effective encoder. A reserved capability row uses the shared spinner during discovery and shows the resolved backend or explicit NVENC failure afterward; long diagnostics use the shared tooltip. Keep CPU editable while discovery is pending. Quality uses the shared text input, showing CRF (0–51) or CQ (1–51) according to the resolved backend. Invalid integer text does not replace the accepted typed value. Show source compatibility errors without changing the user's selections. Output and submission remain unavailable.
