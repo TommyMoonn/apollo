@@ -378,3 +378,204 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
     );
     assert!(!app.settle_frame_step(session, index, Err(FrameIndexError::NoFrames), now, || {}));
 }
+
+#[test]
+fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
+    use crate::{
+        app::{
+            Application, NavigationState, Operation, QueueEditOrigin,
+            dialogs::{
+                DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest,
+                InputDialogOrigin, OutputDraft,
+            },
+            discovery::{MediaToolsDiscovery, MediaToolsState},
+            queue::QueueSubmission,
+        },
+        frame_capture::model::{FrameCaptureFormat, FrameTimeBase, ResolvedFramePosition},
+        queue::QueuedOperation,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("source.mkv");
+    std::fs::write(&path, b"source fixture").unwrap();
+    let media = crate::media::probe::parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            root.path().join("missing-ffmpeg"),
+            root.path().join("missing-ffprobe"),
+        ))),
+        ..Application::default()
+    };
+    app.source
+        .restore(SourceIdentity::read(&path).unwrap(), media.clone());
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    let now = Instant::now();
+    let exact = FramePosition::from(
+        ResolvedFramePosition::new(1001, FrameTimeBase::new(1, 30_000).unwrap()).unwrap(),
+    );
+    app.resume_frame_position(now);
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let old = editor.preview.take_due_request(now).unwrap();
+    assert!(editor.settle_preview(
+        session,
+        old,
+        Ok(PreviewImage::from_rgba([1, 1], vec![255; 4]).unwrap())
+    ));
+    editor.set_position(&media, exact);
+    app.edit_frame_position(session, None, None, PositionSettle::Immediate, now);
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let current = editor.preview.take_due_request(now).unwrap();
+    assert_eq!(current.position, exact);
+    assert!(editor.settle_preview(
+        session,
+        current,
+        Err(PreviewExtractionError::Decode("fixture failure".into()))
+    ));
+    assert_ne!(editor.preview.retained_image().unwrap().0, exact);
+    let draft = app.frame_draft_mut(session).unwrap();
+    assert!(
+        draft
+            .output_path()
+            .ends_with("source-frame-00-00-00-033.png")
+    );
+    draft.set_format(FrameCaptureFormat::Jpeg);
+    draft.set_output_filename_stem("".into());
+    let FileDialogRequest::SaveOutput { options, .. } =
+        OutputDraft::FrameCapture(draft).request(session)
+    else {
+        panic!("save output")
+    };
+    assert_eq!(options.initial_directory, Some(root.path().to_owned()));
+    let never_launch = || panic!("deferred capture must not launch");
+    assert!(!app.submit_operation(
+        Operation::FrameCapture,
+        session,
+        QueueSubmission::AddToQueue,
+        never_launch
+    ));
+    let origin = InputDialogOrigin::capture(&app);
+    let settle = |app: &mut Application, id, outcome| {
+        app.settle_native_dialog(
+            origin,
+            FileDialogCompletion {
+                target: DialogTarget::FrameCaptureOutput { session_id: id },
+                outcome,
+            },
+            || {},
+        )
+    };
+    settle(&mut app, session, DialogOutcome::Cancelled);
+    assert!(
+        app.frame_context()
+            .unwrap()
+            .1
+            .output_filename_stem()
+            .is_empty()
+    );
+    let output = root.path().join("chosen still.jpg");
+    settle(
+        &mut app,
+        session + 1,
+        DialogOutcome::Selected(output.clone()),
+    );
+    assert!(
+        app.frame_context()
+            .unwrap()
+            .1
+            .output_filename_stem()
+            .is_empty()
+    );
+    settle(&mut app, session, DialogOutcome::Selected(output.clone()));
+    assert!(app.submit_operation(
+        Operation::FrameCapture,
+        session,
+        QueueSubmission::AddToQueue,
+        never_launch
+    ));
+    let first = app.queue.scheduler().jobs()[0].operation().clone();
+    let id = app.queue.scheduler().jobs()[0].id();
+    let QueuedOperation::FrameCapture(request) = &first else {
+        panic!("frame request")
+    };
+    assert_eq!(request.position, exact);
+    assert_eq!(request.output, output);
+    assert_eq!(request.format, FrameCaptureFormat::Jpeg);
+    assert!(!app.submit_operation(
+        Operation::FrameCapture,
+        session,
+        QueueSubmission::ProcessNow,
+        never_launch
+    ));
+    let reserved = root.path().join("reserved.png");
+    let draft = app.frame_draft_mut(session).unwrap();
+    draft.set_format(FrameCaptureFormat::Png);
+    draft.set_custom_output_path(reserved.clone());
+    assert!(app.submit_operation(
+        Operation::FrameCapture,
+        session,
+        QueueSubmission::AddToQueue,
+        never_launch
+    ));
+    let second_id = app.queue.scheduler().jobs()[1].id();
+    assert!(app.enter_queue());
+    let edit_origin = QueueEditOrigin::Queue(app.queue_origin().unwrap());
+    let edit = app.prepare_queue_edit(id, edit_origin).unwrap();
+    app.activate_queue_edit(edit, edit_origin);
+    let edit_session = app.frame_context().unwrap().1.session_id;
+    assert_ne!(session, edit_session);
+    assert_eq!(
+        app.frame_context().unwrap().1.valid_position(&media),
+        Some(exact)
+    );
+    assert_eq!(app.resume_frame_position(now), Some(now));
+    assert!(app.frame_draft_mut(session).is_none());
+    settle(
+        &mut app,
+        edit_session,
+        DialogOutcome::Selected(root.path().join("late.jpg")),
+    );
+    assert_eq!(app.frame_context().unwrap().1.output_path(), output);
+    let draft = app.frame_draft_mut(edit_session).unwrap();
+    draft.set_format(FrameCaptureFormat::Png);
+    draft.set_custom_output_path(reserved);
+    assert!(!app.save_queue_edit());
+    assert_eq!(app.queue.scheduler().jobs()[0].operation(), &first);
+    let edited_output = root.path().join("edited.png");
+    let draft = app.frame_draft_mut(edit_session).unwrap();
+    draft.set_custom_output_path(edited_output.clone());
+    assert!(app.save_queue_edit());
+    let edited = app.queue.scheduler().jobs()[0].operation().clone();
+    let QueuedOperation::FrameCapture(request) = &edited else {
+        panic!("frame request")
+    };
+    assert_eq!(request.position, exact);
+    assert_eq!(request.output, edited_output);
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), id);
+    assert_eq!(app.queue.scheduler().jobs()[1].id(), second_id);
+    assert!(app.finish_queue_edit().is_some());
+    assert!(app.frame_draft_mut(edit_session).is_none());
+    let edit = app.prepare_queue_edit(id, edit_origin).unwrap();
+    app.activate_queue_edit(edit, edit_origin);
+    let next_session = app.frame_context().unwrap().1.session_id;
+    app.edit_frame_position(
+        next_session,
+        None,
+        Some(500),
+        PositionSettle::Debounced,
+        now,
+    );
+    assert!(app.finish_queue_edit().is_some());
+    assert_eq!(app.queue.scheduler().jobs()[0].operation(), &edited);
+    assert!(matches!(app.navigation(), NavigationState::Queue { .. }));
+    app.return_from_queue();
+    assert_eq!(
+        app.frame_context().unwrap().1.valid_position(&media),
+        Some(exact)
+    );
+    assert!(!edited_output.exists());
+    assert!(!output.exists());
+}

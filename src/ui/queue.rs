@@ -2,7 +2,7 @@
 
 #[cfg(any(windows, test))]
 use crate::{
-    app::{Application, Operation, QueueAction},
+    app::{Application, QueueAction},
     media::{
         error::{MediaError, MediaOutputContainer},
         progress::MediaProgress,
@@ -209,18 +209,6 @@ impl Controls {
     }
 }
 
-/// Only forms that implement the shared QueueEdit mode may be opened from Queue.
-#[cfg(any(windows, test))]
-pub(crate) const fn editor_migrated(operation: Operation) -> bool {
-    match operation {
-        Operation::Remux
-        | Operation::AudioMix
-        | Operation::AudioExtract
-        | Operation::VideoUpscale => true,
-        Operation::FrameCapture => false,
-    }
-}
-
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum WaitingAction {
@@ -263,7 +251,7 @@ pub(crate) struct WaitingControls {
 }
 
 #[cfg(any(windows, test))]
-fn edit_unavailable(queue: &MediaQueue, job: &QueuedJob) -> Option<&'static str> {
+fn edit_unavailable(queue: &MediaQueue) -> Option<&'static str> {
     if !queue.can_edit() {
         return Some(match queue.run_state() {
             QueueRunState::Running => {
@@ -274,14 +262,13 @@ fn edit_unavailable(queue: &MediaQueue, job: &QueuedJob) -> Option<&'static str>
             }
         });
     }
-    (!editor_migrated(Operation::from(job.operation())))
-        .then_some("Editing is unavailable for operations that have not been migrated.")
+    None
 }
 
 #[cfg(any(windows, test))]
 impl WaitingControls {
-    fn at(queue: &MediaQueue, job: &QueuedJob, index: usize, count: usize) -> Self {
-        let edit_blocked = edit_unavailable(queue, job);
+    fn at(queue: &MediaQueue, index: usize, count: usize) -> Self {
+        let edit_blocked = edit_unavailable(queue);
         Self {
             index,
             count,
@@ -291,8 +278,7 @@ impl WaitingControls {
 
     pub(crate) fn for_job(queue: &MediaQueue, id: JobId) -> Option<Self> {
         let index = queue.waiting_jobs().position(|job| job.id() == id)?;
-        let job = queue.waiting_jobs().nth(index)?;
-        Some(Self::at(queue, job, index, queue.waiting_jobs().count()))
+        Some(Self::at(queue, index, queue.waiting_jobs().count()))
     }
 
     pub(crate) fn allows(self, action: WaitingAction) -> bool {
@@ -609,11 +595,7 @@ mod view {
                             .child(components::section_header(section.title(), []))
                             .children(
                                 (section == Section::Waiting)
-                                    .then(|| {
-                                        section
-                                            .jobs(jobs)
-                                            .find_map(|job| edit_unavailable(queue, job))
-                                    })
+                                    .then(|| edit_unavailable(queue))
                                     .flatten()
                                     .map(|reason| {
                                         TextRole::Secondary
@@ -641,7 +623,7 @@ mod view {
                                     }
                                     Section::Waiting => waiting_actions(
                                         job,
-                                        WaitingControls::at(queue, job, index, count),
+                                        WaitingControls::at(queue, index, count),
                                         palette,
                                         window,
                                         &mut waiting_action,

@@ -99,6 +99,11 @@ fn queue_progress_state(
     }
 }
 
+const FRAME_FORMATS: [crate::frame_capture::model::FrameCaptureFormat; 2] = [
+    crate::frame_capture::model::FrameCaptureFormat::Png,
+    crate::frame_capture::model::FrameCaptureFormat::Jpeg,
+];
+
 const REMUX_FORMATS: [MediaContainer; 2] = [MediaContainer::Mp4, MediaContainer::Matroska];
 
 struct OutputControls {
@@ -151,7 +156,7 @@ struct FramePositionControls {
     input: gpui::Entity<super::text_input::TextInput>,
     scrubber: gpui::Entity<super::frame_position::Scrubber>,
     step: gpui::Entity<super::dropdown::Dropdown>,
-    _subscriptions: [gpui::Subscription; 4],
+    _subscriptions: [gpui::Subscription; 5],
 }
 struct ApolloRoot {
     core: Application,
@@ -393,6 +398,7 @@ impl ApolloRoot {
             QueueEffect::Edit(id, origin) => {
                 if let Some(edit) = self.core.prepare_queue_edit(id, origin) {
                     self.core.activate_queue_edit(edit, origin);
+                    self.resume_frame_position(cx);
                     self.invalidate_drag();
                     window.focus(&self.focus, cx);
                 } else {
@@ -513,13 +519,13 @@ impl ApolloRoot {
             return;
         };
         let id = edit.job_id;
-        if save && (!queue::editor_migrated(edit.active_operation) || !self.core.save_queue_edit())
-        {
+        if save && !self.core.save_queue_edit() {
             cx.notify();
             return;
         }
         if self.core.finish_queue_edit().is_some() {
             self.invalidate_drag();
+            self.resume_frame_position(cx);
             if let Some(controls) = WaitingControls::for_job(self.core.queue.scheduler(), id) {
                 self.focus_waiting_after(id, controls.index, WaitingAction::Edit, window, cx);
             } else {
@@ -970,7 +976,10 @@ impl ApolloRoot {
             Operation::AudioMix => self.core.audio_mix_context().map(|context| context.0),
             Operation::AudioExtract => self.core.audio_extract_context().map(|context| context.0),
             Operation::VideoUpscale => self.core.upscale_context().map(|context| context.0),
-            _ => None,
+            Operation::FrameCapture => self
+                .core
+                .frame_context()
+                .map(|(_, editor)| editor.session_id),
         }
     }
 
@@ -1751,12 +1760,13 @@ impl ApolloRoot {
                     cx.notify();
                 }
             });
+            let observation = cx.observe(&input, |_, _, cx| cx.notify());
             self.frame_controls = Some(FramePositionControls {
                 session,
                 input,
                 scrubber,
                 step,
-                _subscriptions: [changed, settled, scrubbed, step_changed],
+                _subscriptions: [changed, settled, scrubbed, step_changed, observation],
             });
         }
         let controls = self
@@ -1880,10 +1890,6 @@ impl ApolloRoot {
                     })),
             )
             .child(components::separator(palette))
-            .child(components::inline_message(
-                "Output and clipboard capture are not available yet.",
-                palette,
-            ))
     }
 
     fn operation_form(
@@ -1923,6 +1929,19 @@ impl ApolloRoot {
             (Some(body), ready)
         } else {
             (None, true)
+        };
+        let frame_sections = if operation == Operation::FrameCapture {
+            let has_video = self
+                .core
+                .frame_context()
+                .is_some_and(|(media, _)| !media.video_streams.is_empty());
+            let form = self.frame_form(palette, window, cx);
+            if !has_video && !editing {
+                return (form, div());
+            }
+            Some(form)
+        } else {
+            None
         };
         let mixer_validation = if operation == Operation::AudioMix {
             self.core.audio_mix_validation()
@@ -1993,7 +2012,21 @@ impl ApolloRoot {
                     feedback,
                 )
             }),
-            _ => None,
+            Operation::FrameCapture => self.core.frame_context().map(|(media, editor)| {
+                use crate::frame_capture::draft::FrameCaptureReadyError;
+                let feedback = editor.validation(media).err().map(|error| match error {
+                    FrameCaptureReadyError::Timestamp(error) => error.to_string(),
+                    FrameCaptureReadyError::Request(error) => error.to_string(),
+                });
+                (
+                    editor.session_id,
+                    usize::from(editor.format() == FRAME_FORMATS[1]),
+                    editor.output_directory().to_path_buf(),
+                    editor.output_filename_stem().to_string_lossy().into_owned(),
+                    editor.output_filename_stem().to_str().is_some(),
+                    feedback,
+                )
+            }),
         };
         let Some((session, format_index, directory, stem, editable_name, feedback)) = snapshot
         else {
@@ -2015,6 +2048,8 @@ impl ApolloRoot {
         let video_extensions = REMUX_FORMATS.map(MediaContainer::extension);
         let (labels, extensions): (&'static [&'static str], &[&str]) = if extract {
             (&super::audio_extract::FORMAT_OPTIONS, &extract_extensions)
+        } else if operation == Operation::FrameCapture {
+            (&["PNG", "JPEG"], &["png", "jpg"])
         } else if operation == Operation::VideoUpscale {
             (&["MP4"], &["mp4"])
         } else {
@@ -2055,7 +2090,11 @@ impl ApolloRoot {
                             draft.set_output_filename_stem(change.0.clone().into());
                         }
                     }
-                    _ => return,
+                    Operation::FrameCapture => {
+                        if let Some(draft) = root.core.frame_draft_mut(session) {
+                            draft.set_output_filename_stem(change.0.clone().into());
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -2071,6 +2110,15 @@ impl ApolloRoot {
                         if operation == Operation::AudioExtract {
                             if let Some(&format) = super::audio_extract::FORMATS.get(change.0)
                                 && let Some((_, draft)) = root.core.audio_extract_draft_mut(session)
+                            {
+                                draft.set_format(format);
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        if operation == Operation::FrameCapture {
+                            if let Some(&format) = FRAME_FORMATS.get(change.0)
+                                && let Some(draft) = root.core.frame_draft_mut(session)
                             {
                                 draft.set_format(format);
                                 cx.notify();
@@ -2168,7 +2216,13 @@ impl ApolloRoot {
                             .upscale_context()
                             .filter(|context| context.0 == session)
                             .map(|(id, _, draft)| OutputDraft::Upscale(draft).request(id)),
-                        _ => None,
+                        Operation::FrameCapture => root
+                            .core
+                            .frame_context()
+                            .filter(|(_, editor)| editor.session_id == session)
+                            .map(|(_, editor)| {
+                                OutputDraft::FrameCapture(&editor.selection).request(session)
+                            }),
                     };
                     let Some(request) = request else {
                         return;
@@ -2208,6 +2262,7 @@ impl ApolloRoot {
             .children(mixer_sections.into_iter().flatten())
             .children(extract_sections.into_iter().flatten())
             .children(upscale_sections)
+            .children(frame_sections)
             .child(
                 output::OutputRow {
                     format,
@@ -2225,7 +2280,16 @@ impl ApolloRoot {
                     palette,
                 )
             }))
-            .children(feedback.map(|text| components::inline_message(text, palette)))
+            .children(
+                feedback
+                    .filter(|_| {
+                        operation != Operation::FrameCapture
+                            || self.core.frame_context().is_some_and(|(media, editor)| {
+                                editor.valid_position(media).is_some()
+                            })
+                    })
+                    .map(|text| components::inline_message(text, palette)),
+            )
             .children(error.map(|error| {
                 components::inline_message(
                     format!(
@@ -2239,7 +2303,8 @@ impl ApolloRoot {
             }));
         let ready = actions_enabled
             && valid
-            && (operation != Operation::VideoUpscale || self.upscale_fields_valid(session, cx));
+            && (operation != Operation::VideoUpscale || self.upscale_fields_valid(session, cx))
+            && (operation != Operation::FrameCapture || self.frame_fields_ready(session, cx));
         let mut actions = Vec::new();
         if editing {
             let mut cancel = Button::new(
@@ -2263,6 +2328,8 @@ impl ApolloRoot {
                     ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                         if root.operation_session(operation) == Some(session)
                             && !root.output_composing(session, cx)
+                            && (operation != Operation::FrameCapture
+                                || root.frame_fields_ready(session, cx))
                             && (operation != Operation::VideoUpscale
                                 || root.upscale_fields_valid(session, cx))
                         {
@@ -2300,8 +2367,15 @@ impl ApolloRoot {
                     })));
             }
             if process_now {
-                let mut process =
-                    Button::new("process-now", super::PROCESS_NOW_LABEL, Tone::Primary);
+                let mut process = Button::new(
+                    "process-now",
+                    if operation == Operation::FrameCapture {
+                        "Capture frame"
+                    } else {
+                        super::PROCESS_NOW_LABEL
+                    },
+                    Tone::Primary,
+                );
                 if ready {
                     process.state =
                         ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
@@ -2360,6 +2434,16 @@ impl ApolloRoot {
         })
     }
 
+    fn frame_fields_ready(&self, session: u64, cx: &App) -> bool {
+        self.frame_controls.as_ref().is_some_and(|controls| {
+            controls.session == session && !controls.input.read(cx).composing()
+        }) && self.core.frame_context().is_some_and(|(media, editor)| {
+            editor.session_id == session
+                && editor.pending_step.is_none()
+                && editor.can_capture(media)
+        })
+    }
+
     fn output_composing(&self, session: u64, cx: &App) -> bool {
         self.output_controls
             .as_ref()
@@ -2377,6 +2461,7 @@ impl ApolloRoot {
         if !self.can_navigate()
             || self.output_composing(session, cx)
             || (operation == Operation::VideoUpscale && !self.upscale_fields_valid(session, cx))
+            || (operation == Operation::FrameCapture && !self.frame_fields_ready(session, cx))
         {
             return;
         }
@@ -2387,6 +2472,7 @@ impl ApolloRoot {
             && submission == crate::app::queue::QueueSubmission::ProcessNow
         {
             self.invalidate_drag();
+            self.resume_frame_position(cx);
             window.focus(&self.queue_back_focus, cx);
         }
         cx.notify();
@@ -2871,35 +2957,12 @@ impl Render for ApolloRoot {
                     })
                     .unwrap_or_else(div);
                 let header = shell::header(identity, Some(selector), palette);
-                if active_operation == Operation::FrameCapture
-                    && self.core.discovery.ready().is_some()
-                {
-                    let body = self.frame_form(palette, window, cx);
-                    (header, body, div())
-                } else if matches!(
-                    active_operation,
-                    Operation::Remux
-                        | Operation::AudioMix
-                        | Operation::AudioExtract
-                        | Operation::VideoUpscale
-                ) && self.core.discovery.ready().is_some()
-                {
+                if self.core.discovery.ready().is_some() {
                     let (body, actions) =
                         self.operation_form(active_operation, palette, window, cx);
                     (header, body, actions)
                 } else {
-                    let surface = if self.core.discovery.ready().is_none() {
-                        self.discovery_view(palette, window, cx)
-                    } else {
-                        components::centered_state(
-                            components::StateIcon::Unavailable,
-                            active_operation.label(),
-                            "This operation is not available in the new interface yet.",
-                            None,
-                            palette,
-                        )
-                    };
-                    (header, surface, div())
+                    (header, self.discovery_view(palette, window, cx), div())
                 }
             }
             NavigationState::BatchSetup => {
@@ -3172,17 +3235,7 @@ impl Render for ApolloRoot {
                     }),
                     palette,
                 );
-                if let Some(operation) =
-                    edit.map(|edit| edit.active_operation).filter(|operation| {
-                        matches!(
-                            operation,
-                            Operation::Remux
-                                | Operation::AudioMix
-                                | Operation::AudioExtract
-                                | Operation::VideoUpscale
-                        )
-                    })
-                {
+                if let Some(operation) = edit.map(|edit| edit.active_operation) {
                     let (body, actions) = self.operation_form(operation, palette, window, cx);
                     (header, body, actions)
                 } else {
@@ -3201,8 +3254,8 @@ impl Render for ApolloRoot {
                         header,
                         components::centered_state(
                             components::StateIcon::Unavailable,
-                            "Operation editor unavailable",
-                            "This operation cannot be edited in the new interface yet.",
+                            "Job editor unavailable",
+                            "Return to Queue and choose a waiting job.",
                             None,
                             palette,
                         ),

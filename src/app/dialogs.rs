@@ -165,7 +165,7 @@ impl OutputDraft<'_> {
             Self::AudioMix(draft) => Some(draft.output_directory().to_path_buf()),
             Self::AudioExtract(draft) => Some(draft.output_directory().to_path_buf()),
             Self::Upscale(draft) => Some(draft.output_directory().to_path_buf()),
-            _ => None,
+            Self::FrameCapture(draft) => Some(draft.output_directory().to_path_buf()),
         };
         let (target, output, format): (DialogTarget, PathBuf, OutputFormat) = match self {
             Self::AudioMix(draft) => (
@@ -248,6 +248,28 @@ impl Application {
             if (if matches!(self.navigation(), NavigationState::SourceWorkspace { .. }) {
                 match operation {
                     Operation::Remux => self.settle_source_remux_output(session_id, &outcome),
+                    Operation::FrameCapture
+                        if self
+                            .frame_context()
+                            .is_some_and(|(_, editor)| editor.session_id == session_id) =>
+                    {
+                        match &outcome {
+                            DialogOutcome::Selected(path) => {
+                                self.frame_draft_mut(session_id).is_some_and(|draft| {
+                                    draft.set_custom_output_path(path.clone());
+                                    true
+                                })
+                            }
+                            DialogOutcome::Failed(diagnostic) => {
+                                self.operation_action_error = Some((
+                                    operation,
+                                    MediaError::output_picker_unavailable(diagnostic.clone()),
+                                ));
+                                false
+                            }
+                            _ => false,
+                        }
+                    }
                     Operation::VideoUpscale
                         if self.upscale_context().map(|context| context.0) == Some(session_id) =>
                     {

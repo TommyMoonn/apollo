@@ -615,10 +615,67 @@ impl FrameCaptureWork {
 #[cfg(any(windows, test))]
 impl super::Application {
     pub(crate) fn frame_context(&self) -> Option<(&MediaFile, &FrameCaptureEditorState)> {
-        if self.active_operation() != Some(super::Operation::FrameCapture) {
+        match self.navigation() {
+            super::NavigationState::SourceWorkspace {
+                active_operation: super::Operation::FrameCapture,
+            } => Some((self.source.current()?, self.source.frame_capture.as_ref()?)),
+            super::NavigationState::QueueEdit { .. } => {
+                let edit = self.queue_edit()?;
+                (edit.active_operation == super::Operation::FrameCapture)
+                    .then_some((&edit.media, &edit.frame_capture))
+            }
+            _ => None,
+        }
+    }
+
+    fn frame_parts_mut(
+        &mut self,
+    ) -> Option<(
+        &MediaFile,
+        &mut FrameCaptureEditorState,
+        &mut FrameCaptureWork,
+    )> {
+        match self.navigation() {
+            super::NavigationState::SourceWorkspace {
+                active_operation: super::Operation::FrameCapture,
+            } => {
+                let (media, editor) = self.source.frame_capture_mut()?;
+                Some((media, editor, &mut self.frame_work))
+            }
+            super::NavigationState::QueueEdit { .. } => {
+                let edit = self.queue_edit.as_mut()?;
+                (edit.active_operation == super::Operation::FrameCapture).then_some((
+                    &edit.editor.media,
+                    &mut edit.editor.frame_capture,
+                    &mut self.frame_work,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn clear_frame_action_feedback(&mut self) {
+        if matches!(self.navigation(), super::NavigationState::QueueEdit { .. }) {
+            if let Some(edit) = self.queue_edit_mut() {
+                edit.error = None;
+                edit.error_details_open = false;
+            }
+        } else {
+            self.queue_confirmation = None;
+            self.operation_action_error = None;
+        }
+    }
+
+    pub(crate) fn frame_draft_mut(&mut self, session: u64) -> Option<&mut FrameCaptureDraft> {
+        if self.is_closing()
+            || self.source.is_inspecting()
+            || self.frame_context()?.1.session_id != session
+        {
             return None;
         }
-        Some((self.source.current()?, self.source.frame_capture.as_ref()?))
+        self.clear_frame_action_feedback();
+        let (_, editor, _) = self.frame_parts_mut()?;
+        Some(&mut editor.selection)
     }
 
     pub(crate) fn edit_frame_position(
@@ -635,7 +692,10 @@ impl super::Application {
         {
             return None;
         }
-        let (media, editor) = self.source.frame_capture_mut()?;
+        if text.is_some() || scrub.is_some() {
+            self.clear_frame_action_feedback();
+        }
+        let (media, editor, work) = self.frame_parts_mut()?;
         if media.video_streams.is_empty() {
             return None;
         }
@@ -662,7 +722,7 @@ impl super::Application {
         }
         let position = editor.valid_position(media);
         if previous != position {
-            self.frame_work.cancel_index();
+            work.cancel_index();
             editor.retire_index();
         }
         // Settling an unchanged ready/loading position must not restart its extraction.
@@ -677,7 +737,7 @@ impl super::Application {
                 _ => {}
             }
         }
-        self.frame_work.cancel_preview();
+        work.cancel_preview();
         editor.schedule_preview(media, position, settle, now)
     }
 
@@ -712,7 +772,7 @@ impl super::Application {
         {
             return false;
         }
-        let Some((_, editor)) = self.source.frame_capture_mut() else {
+        let Some((_, editor, _)) = self.frame_parts_mut() else {
             return false;
         };
         editor.selection.set_step(step);
@@ -737,7 +797,8 @@ impl super::Application {
         {
             return false;
         }
-        let Some((media, editor)) = self.source.frame_capture_mut() else {
+        self.clear_frame_action_feedback();
+        let Some((media, editor, _)) = self.frame_parts_mut() else {
             return false;
         };
         editor.request_step_by(media, direction, step);
@@ -753,14 +814,14 @@ impl super::Application {
         let Some(tools) = self.discovery.ready().cloned() else {
             return;
         };
-        let Some((media, editor)) = self.source.frame_capture_mut() else {
+        let Some((media, editor, work)) = self.frame_parts_mut() else {
             return;
         };
         while let Some(outcome) = editor.pending_outcome() {
             match outcome {
                 FrameNavigation::Resolved(position) => {
                     if editor.apply_resolved_step(media, position.into()) {
-                        self.frame_work.cancel_preview();
+                        work.cancel_preview();
                         editor.schedule_preview(
                             media,
                             Some(position.into()),
@@ -789,7 +850,7 @@ impl super::Application {
                     match editor.schedule_index(media, anchor) {
                         Ok(Some(request)) => {
                             let sender = wake.clone();
-                            if let Err(error) = self.frame_work.start_index(
+                            if let Err(error) = work.start_index(
                                 editor.session_id,
                                 &tools,
                                 request.clone(),
@@ -820,7 +881,7 @@ impl super::Application {
         now: Instant,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> bool {
-        let Some((_, editor)) = self.source.frame_capture_mut() else {
+        let Some((_, editor, _)) = self.frame_parts_mut() else {
             return false;
         };
         if editor.session_id != session
@@ -858,13 +919,13 @@ impl super::Application {
                 wake.clone(),
             );
         }
-        let Some((_, editor)) = self.source.frame_capture_mut() else {
+        let Some((_, editor, work)) = self.frame_parts_mut() else {
             return changed;
         };
         let was_due = matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if now >= *ready_at);
         if let Some(request) = editor.preview.take_due_request(now) {
             let sender = wake.clone();
-            if let Err(error) = self.frame_work.start_preview(
+            if let Err(error) = work.start_preview(
                 editor.session_id,
                 &tools,
                 request.clone(),
@@ -878,21 +939,19 @@ impl super::Application {
             }
         }
         changed |= was_due;
-        if let Some((session, completion)) = self.frame_work.poll_preview()
+        if let Some((session, completion)) = work.poll_preview()
             && editor.accepts_preview(session, &completion.request)
         {
             let request = completion.request;
             let result = match completion.result {
-                Ok(bytes) => self
-                    .frame_work
-                    .start_decode(session, request.clone(), bytes, wake),
+                Ok(bytes) => work.start_decode(session, request.clone(), bytes, wake),
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
                 changed |= editor.settle_preview(session, request, Err(error));
             }
         }
-        if let Some((session, request, result)) = self.frame_work.poll_decode() {
+        if let Some((session, request, result)) = work.poll_decode() {
             changed |= editor.settle_preview(session, request, result);
         }
         changed

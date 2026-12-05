@@ -245,7 +245,13 @@ impl Application {
                     draft.request_for_capabilities(media, self.discovery.upscale_capabilities()?)
                 })
                 .map(QueuedOperation::Upscale),
-            _ => None,
+            Operation::FrameCapture => self
+                .source
+                .frame_capture
+                .as_ref()
+                .filter(|editor| editor.pending_step.is_none())
+                .and_then(|editor| editor.validated_request(media).ok())
+                .map(QueuedOperation::FrameCapture),
         };
         let Some(request) = request else {
             return false;
@@ -509,6 +515,14 @@ impl Application {
         let NavigationState::QueueEdit { origin } = self.navigation() else {
             return None;
         };
+        if self
+            .queue_edit
+            .as_ref()
+            .is_some_and(|edit| edit.active_operation == Operation::FrameCapture)
+        {
+            self.frame_work.cancel_preview();
+            self.frame_work.cancel_index();
+        }
         match origin {
             QueueEditOrigin::Queue(origin) => {
                 self.queue_edit = None;
@@ -588,6 +602,11 @@ impl Application {
                 "Queue edits cannot change the retained operation.",
             ));
             edit.error_details_open = true;
+            return false;
+        }
+        if edit.active_operation == Operation::FrameCapture
+            && edit.frame_capture.pending_step.is_some()
+        {
             return false;
         }
         let Some(operation) = edit.validated_request(capabilities) else {
