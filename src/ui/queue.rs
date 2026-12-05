@@ -240,7 +240,7 @@ impl WaitingAction {
             Self::Earlier => "Move up",
             Self::Later => "Move down",
             Self::Edit => "Edit settings",
-            Self::Remove => "Remove",
+            Self::Remove => "Remove from queue",
         }
     }
 
@@ -449,7 +449,7 @@ pub(crate) fn failure_details(job: &QueuedJob) -> Option<String> {
 mod view {
     use super::*;
     use crate::ui::{
-        components::{self, ActionState, Button, Tone},
+        components::{self, ActionIcon, ActionState, Button, Tone},
         design::{METRICS as M, Palette, TextRole},
         shell,
     };
@@ -557,7 +557,11 @@ mod view {
                     + px(M.compact)
             })
         };
-        let waiting_width = measure_actions(&WaitingAction::ALL.map(WaitingAction::label));
+        // Icon-only actions are square and share the standard button height.
+        let icon_width = Button::new("measure-queue-icon", "Move up", Tone::Standard)
+            .minimum_height()
+            + px(M.compact);
+        let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
         let active_width = measure_actions(&["Cancel job"]);
         let status_width = ["✓ Completed", "× Failed", "– Cancelled"]
             .into_iter()
@@ -565,12 +569,10 @@ mod view {
             .fold(px(0.), Pixels::max);
         let finished_width = status_width
             + px(M.related)
-            + measure_actions(&[FinishedAction::Open.label(), FinishedAction::Reveal.label()]).max(
-                measure_actions(&[
-                    FinishedAction::Details.label(),
-                    FinishedAction::Retry.label(),
-                ]),
-            );
+            + (measure_actions(&["Open"]) + icon_width).max(measure_actions(&[
+                FinishedAction::Details.label(),
+                FinishedAction::Retry.label(),
+            ]));
         let stacked = |section| {
             let actions = match section {
                 Section::Processing => active_width,
@@ -760,12 +762,20 @@ mod view {
             } else {
                 None
             };
-            let mut element = button.render(palette, window).aria_label(format!(
-                "{} for {} ({})",
-                action.label(),
-                name,
-                job.operation().display_name()
-            ));
+            let icon = match action {
+                WaitingAction::Earlier => ActionIcon::ArrowUp,
+                WaitingAction::Later => ActionIcon::ArrowDown,
+                WaitingAction::Edit => ActionIcon::Pencil,
+                WaitingAction::Remove => ActionIcon::Trash,
+            };
+            let mut element = button
+                .render_icon(icon, palette, window)
+                .aria_label(format!(
+                    "{} for {} ({})",
+                    action.label(),
+                    name,
+                    job.operation().display_name()
+                ));
             let description = if action == WaitingAction::Edit {
                 controls
                     .edit_blocked
@@ -794,7 +804,11 @@ mod view {
         let (state, focus) = action_state(job.id(), action);
         let mut button = Button::new(
             (action.label(), job.id().get()),
-            action.label(),
+            if action == FinishedAction::Open {
+                "Open"
+            } else {
+                action.label()
+            },
             Tone::Standard,
         );
         button.state = match state {
@@ -805,7 +819,12 @@ mod view {
             }
             state => state,
         };
-        let mut element = button.render(palette, window).aria_label(format!(
+        let element = if action == FinishedAction::Reveal {
+            button.render_icon(ActionIcon::Folder, palette, window)
+        } else {
+            button.render(palette, window)
+        };
+        let mut element = element.aria_label(format!(
             "{} for {} ({})",
             action.label(),
             file_name(job.operation().input()),

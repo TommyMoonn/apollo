@@ -23,6 +23,11 @@ pub enum ActionIcon {
     Back,
     Settings,
     ChevronDown,
+    ArrowUp,
+    ArrowDown,
+    Pencil,
+    Trash,
+    Folder,
 }
 
 impl ActionIcon {
@@ -31,6 +36,11 @@ impl ActionIcon {
             Self::Back => "icons/arrow-left.svg",
             Self::Settings => "icons/settings.svg",
             Self::ChevronDown => "icons/chevron-down.svg",
+            Self::ArrowUp => "icons/arrow-up.svg",
+            Self::ArrowDown => "icons/arrow-down.svg",
+            Self::Pencil => "icons/pencil.svg",
+            Self::Trash => "icons/trash.svg",
+            Self::Folder => "icons/folder.svg",
         }
     }
 }
@@ -79,7 +89,8 @@ impl<'a> Button<'a> {
         }
     }
 
-    fn minimum_height(&self) -> Pixels {
+    /// Icon-only buttons are square; use this height when measuring their width.
+    pub(super) fn minimum_height(&self) -> Pixels {
         let minimum = if self.tone == Tone::Primary {
             M.primary_height
         } else {
@@ -593,6 +604,26 @@ const ICON_ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/chevron-down.svg",
         include_bytes!("../../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/folder.svg",
+        include_bytes!("../../assets/icons/folder.svg"),
+    ),
+    (
+        "icons/trash.svg",
+        include_bytes!("../../assets/icons/trash.svg"),
+    ),
+    (
+        "icons/pencil.svg",
+        include_bytes!("../../assets/icons/pencil.svg"),
+    ),
+    (
+        "icons/arrow-down.svg",
+        include_bytes!("../../assets/icons/arrow-down.svg"),
+    ),
+    (
+        "icons/arrow-up.svg",
+        include_bytes!("../../assets/icons/arrow-up.svg"),
     ),
 ];
 impl AssetSource for Assets {
