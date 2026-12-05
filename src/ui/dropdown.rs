@@ -15,6 +15,7 @@ use super::{
 pub(super) struct Selected(pub usize);
 
 pub(super) struct Dropdown {
+    name: &'static str,
     labels: &'static [&'static str],
     selected: usize,
     enabled: bool,
@@ -28,9 +29,15 @@ pub(super) struct Dropdown {
 impl EventEmitter<Selected> for Dropdown {}
 
 impl Dropdown {
-    pub fn new(labels: &'static [&'static str], selected: usize, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        name: &'static str,
+        labels: &'static [&'static str],
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
         assert!(selected < labels.len());
         Self {
+            name,
             labels,
             selected,
             enabled: true,
@@ -142,7 +149,11 @@ impl Render for Dropdown {
         let palette = self.palette;
         let open = self.open;
         let bounds = Rc::clone(&self.bounds);
-        let mut trigger = Button::new("format-trigger", self.labels[self.selected], Tone::Standard);
+        let mut trigger = Button::new(
+            "dropdown-trigger",
+            self.labels[self.selected],
+            Tone::Standard,
+        );
         trigger.alternate_labels = self.labels;
         if self.enabled {
             trigger.state = ActionState::Enabled(Box::new(
@@ -151,7 +162,7 @@ impl Render for Dropdown {
         }
         let trigger = components::icon_action(trigger, ActionIcon::ChevronDown, palette, window)
             .role(Role::ComboBox)
-            .aria_label(format!("Output format: {}", self.labels[self.selected]))
+            .aria_label(format!("{}: {}", self.name, self.labels[self.selected]))
             .aria_expanded(open)
             .when(self.enabled, |trigger| trigger.track_focus(&self.focus));
         let selector = div()
@@ -169,15 +180,15 @@ impl Render for Dropdown {
                     }
                 }
             })
-            .id("format-selector")
+            .id("dropdown-selector")
             .on_key_down(cx.listener(Self::key_down));
         let Some(target) = bounds.get().filter(|_| open) else {
             return selector;
         };
         let menu = div()
-            .id("format-menu")
+            .id("dropdown-menu")
             .role(Role::ListBox)
-            .aria_label("Output formats")
+            .aria_label(self.name)
             // The trigger already reserves enough space for the widest label and chevron.
             .w(target.size.width)
             .flex()
@@ -211,7 +222,7 @@ impl Render for Dropdown {
                     };
                     TextRole::Control.apply(
                         div()
-                            .id(("format-option", index))
+                            .id(("dropdown-option", index))
                             .role(Role::ListBoxOption)
                             .aria_label(label)
                             .aria_selected(selected)

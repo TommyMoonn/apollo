@@ -145,6 +145,25 @@ pub(super) fn encoding_format_error(
     error.map(|error| error.to_string())
 }
 
+/// Recommend the backend Auto would resolve for this codec, only if it can
+/// preserve the source format. Pending discovery does not imply CPU fallback.
+#[cfg(any(windows, test))]
+pub(super) fn recommended_encoder(
+    media: &MediaFile,
+    codec: VideoCodec,
+    capabilities: UpscaleEncoderCapabilities<'_>,
+) -> Option<&'static str> {
+    use crate::upscale::validation::resolve_output_pixel_format;
+
+    let backend = quality_backend(VideoEncoderSelection::Auto, codec, capabilities)?;
+    let format = &media.video_streams.first()?.format;
+    resolve_output_pixel_format(format, codec, backend).ok()?;
+    Some(match backend {
+        VideoEncoderBackend::Cpu => "CPU",
+        VideoEncoderBackend::NvidiaNvenc => "NVIDIA NVENC",
+    })
+}
+
 /// Quality is an integer, not a percentage; invalid edits never overwrite the typed draft.
 #[cfg(any(windows, test))]
 pub(super) fn parse_quality(
@@ -172,8 +191,8 @@ pub(super) fn quality_range(backend: VideoEncoderBackend) -> (&'static str, u8, 
 const UPSCALE_TO_LABEL: &str = "Upscale to";
 const OUTPUT_LABEL: &str = "Output";
 const BROWSE_LABEL: &str = "Browse";
-const CODEC_OPTIONS: [&str; 2] = ["H.264", "H.265"];
-const ENCODER_OPTIONS: [&str; 3] = ["Auto", "NVIDIA NVENC", "CPU"];
+pub(super) const CODEC_OPTIONS: [&str; 2] = ["H.264", "H.265"];
+pub(super) const ENCODER_OPTIONS: [&str; 3] = ["Auto", "NVIDIA NVENC", "CPU"];
 const ENCODING_LABEL: &str = "Encoding";
 const CODEC_LABEL: &str = "Codec";
 const QUALITY_GUIDANCE: &str = "Lower value = better quality / larger file";
@@ -697,6 +716,41 @@ mod tests {
         assert_eq!(
             super::quality_range(VideoEncoderBackend::NvidiaNvenc),
             ("CQ", 1, 51)
+        );
+    }
+
+    #[test]
+    fn encoder_recommendation_requires_discovered_compatible_backend() {
+        use super::recommended_encoder;
+
+        let mut source = media(Some(1920), Some(1080));
+        let caps = capabilities(
+            VideoEncoderCapability::Available,
+            VideoEncoderCapability::EncoderNotCompiled,
+        );
+        let ready = UpscaleEncoderCapabilities::Ready(&caps);
+        assert_eq!(
+            recommended_encoder(
+                &source,
+                VideoCodec::H264,
+                UpscaleEncoderCapabilities::Checking
+            ),
+            None
+        );
+        assert_eq!(
+            recommended_encoder(&source, VideoCodec::H264, ready),
+            Some("NVIDIA NVENC")
+        );
+        assert_eq!(
+            recommended_encoder(&source, VideoCodec::H265, ready),
+            Some("CPU")
+        );
+        source.video_streams[0].format.pixel_format = Some("yuv420p10le".into());
+        source.video_streams[0].format.bit_depth = Some(10);
+        assert_eq!(recommended_encoder(&source, VideoCodec::H264, ready), None);
+        assert_eq!(
+            recommended_encoder(&source, VideoCodec::H265, ready),
+            Some("CPU")
         );
     }
 

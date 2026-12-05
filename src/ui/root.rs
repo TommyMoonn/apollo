@@ -130,6 +130,12 @@ struct UpscaleControls {
     inputs: [gpui::Entity<super::text_input::TextInput>; 2],
     _subscriptions: [gpui::Subscription; 2],
 }
+struct UpscaleEncodingControls {
+    session: u64,
+    codec: gpui::Entity<super::dropdown::Dropdown>,
+    encoder: gpui::Entity<super::dropdown::Dropdown>,
+    _subscriptions: [gpui::Subscription; 2],
+}
 struct UpscaleQualityControl {
     session: u64,
     codec: crate::upscale::model::VideoCodec,
@@ -158,6 +164,7 @@ struct ApolloRoot {
     output_controls: Option<OutputControls>,
     mixer_controls: Option<MixerControls>,
     upscale_controls: Option<UpscaleControls>,
+    upscale_encoding_controls: Option<UpscaleEncodingControls>,
     upscale_quality: Option<UpscaleQualityControl>,
     browse_focus: FocusHandle,
     browse_pending: bool,
@@ -210,6 +217,7 @@ impl ApolloRoot {
             output_controls: None,
             mixer_controls: None,
             upscale_controls: None,
+            upscale_encoding_controls: None,
             upscale_quality: None,
             browse_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             browse_pending: false,
@@ -1181,8 +1189,7 @@ impl ApolloRoot {
             );
         }
         let ([source, boundary, output], message) = sizing_preview(media, target, text_error);
-        let (encoding, ready) =
-            self.upscale_encoding(palette, window, cx, narrow, message.is_none());
+        let (encoding, ready) = self.upscale_encoding(palette, cx, narrow, message.is_none());
         body.child(
             div()
                 .flex()
@@ -1230,16 +1237,17 @@ impl ApolloRoot {
     fn upscale_encoding(
         &mut self,
         palette: Palette,
-        window: &mut Window,
         cx: &mut Context<Self>,
         narrow: bool,
         sizing_valid: bool,
     ) -> (gpui::Div, bool) {
         use super::{
+            dropdown::{Dropdown, Selected},
             text_input::{Changed, TextInput},
             upscale::{
-                EncodingState, codec_label, configuration_ready, encoder_option_label,
+                CODEC_OPTIONS, ENCODER_OPTIONS, EncodingState, configuration_ready,
                 encoding_format_error, encoding_state, parse_quality, quality_range,
+                recommended_encoder,
             },
         };
         use crate::upscale::model::{EncoderQuality, VideoCodec, VideoEncoderSelection};
@@ -1249,6 +1257,12 @@ impl ApolloRoot {
         let Some(capabilities) = self.core.discovery.upscale_capabilities() else {
             return (div(), false);
         };
+        const CODECS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::H265];
+        const ENCODERS: [VideoEncoderSelection; 3] = [
+            VideoEncoderSelection::Auto,
+            VideoEncoderSelection::NvidiaNvenc,
+            VideoEncoderSelection::Cpu,
+        ];
         let codec = draft.codec();
         let selection = draft.encoder_selection();
         let domain_ready = configuration_ready(media, draft, capabilities, sizing_valid);
@@ -1256,54 +1270,69 @@ impl ApolloRoot {
         let format_error = encoding_format_error(media, codec, selection, &state);
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
 
-        let codecs = components::selector([VideoCodec::H264, VideoCodec::H265].map(|choice| {
-            let label = codec_label(choice);
-            let mut button = Button::new(label, label, Tone::Standard);
-            if enabled {
-                let action = Box::new(cx.listener(move |root, _, _, cx| {
-                    if root.can_navigate() && root.core.select_upscale_codec(session, choice) {
+        let recommendation = recommended_encoder(media, codec, capabilities);
+        let codec_index = usize::from(codec == VideoCodec::H265);
+        let encoder_index = match selection {
+            VideoEncoderSelection::Auto => 0,
+            VideoEncoderSelection::NvidiaNvenc => 1,
+            VideoEncoderSelection::Cpu => 2,
+        };
+        if self
+            .upscale_encoding_controls
+            .as_ref()
+            .is_none_or(|controls| controls.session != session)
+        {
+            let codec = cx.new(|cx| Dropdown::new("Codec", &CODEC_OPTIONS, codec_index, cx));
+            let encoder =
+                cx.new(|cx| Dropdown::new("Encoder", &ENCODER_OPTIONS, encoder_index, cx));
+            let codec_subscription = cx.subscribe(&codec, move |root, _, choice: &Selected, cx| {
+                if let Some(&codec) = CODECS.get(choice.0)
+                    && root.can_navigate()
+                    && root.core.select_upscale_codec(session, codec)
+                {
+                    cx.notify();
+                }
+            });
+            let encoder_subscription =
+                cx.subscribe(&encoder, move |root, _, choice: &Selected, cx| {
+                    if let Some(&encoder) = ENCODERS.get(choice.0)
+                        && root.can_navigate()
+                        && root.core.select_upscale_encoder(session, encoder)
+                    {
                         cx.notify();
                     }
-                }));
-                button.state = if codec == choice {
-                    ActionState::Selected(action)
-                } else {
-                    ActionState::Enabled(action)
-                };
-            }
-            button.render(palette, window)
-        }));
-        let encoders = components::selector(
-            [
-                VideoEncoderSelection::Auto,
-                VideoEncoderSelection::NvidiaNvenc,
-                VideoEncoderSelection::Cpu,
-            ]
-            .map(|choice| {
-                let label = encoder_option_label(choice);
-                let mut button = Button::new(label, label, Tone::Standard);
-                if enabled {
-                    let action = Box::new(cx.listener(move |root, _, _, cx| {
-                        if root.can_navigate() && root.core.select_upscale_encoder(session, choice)
-                        {
-                            cx.notify();
-                        }
-                    }));
-                    button.state = if selection == choice {
-                        ActionState::Selected(action)
-                    } else {
-                        ActionState::Enabled(action)
-                    };
-                }
-                button.render(palette, window)
-            }),
-        );
+                });
+            self.upscale_encoding_controls = Some(UpscaleEncodingControls {
+                session,
+                codec,
+                encoder,
+                _subscriptions: [codec_subscription, encoder_subscription],
+            });
+        }
+        let controls = self
+            .upscale_encoding_controls
+            .as_ref()
+            .expect("encoding controls initialized");
+        let codec_dropdown = controls.codec.clone();
+        let encoder_dropdown = controls.encoder.clone();
+        codec_dropdown.update(cx, |dropdown, cx| {
+            dropdown.sync(codec_index, enabled, palette, cx)
+        });
+        encoder_dropdown.update(cx, |dropdown, cx| {
+            dropdown.sync(encoder_index, enabled, palette, cx)
+        });
+
         let mut quality = div()
             .flex()
             .items_center()
             .gap(px(M.compact))
             .min_h(px(M.compact_height));
         let mut quality_error = None;
+        let mut quality_label = div()
+            .flex()
+            .items_center()
+            .gap(px(M.compact))
+            .child(TextRole::Control.apply(div()).child("Quality"));
         if let EncodingState::Ready(encoder) = &state {
             let backend = encoder.backend;
             let (unit, min, max) = quality_range(backend);
@@ -1357,19 +1386,19 @@ impl ApolloRoot {
             field
                 .input
                 .update(cx, |input, _| input.sync(&field.value, enabled, palette));
+            quality_label = quality_label.child(components::with_tooltip(
+                div().id("upscale-quality-range").child(
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .child(format!("({min}–{max})")),
+                ),
+                "Lower values favor quality and generally produce larger files.",
+                palette,
+            ));
             quality = quality
                 .child(div().w(px(70.)).child(field.input.clone()))
-                .child(TextRole::Control.apply(div()).child(unit))
-                .child(components::with_tooltip(
-                    div().id("upscale-quality-range").child(
-                        TextRole::Secondary
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .child(format!("{min}–{max}")),
-                    ),
-                    "Lower values favor quality and generally produce larger files.",
-                    palette,
-                ));
+                .child(TextRole::Control.apply(div()).w(px(30.)).child(unit));
         } else {
             self.upscale_quality = None;
             quality = quality.child(
@@ -1379,43 +1408,21 @@ impl ApolloRoot {
                     .child("Unavailable"),
             );
         }
-        let effective = match &state {
-            EncodingState::Ready(encoder) => {
-                let backend = match encoder.backend {
-                    crate::upscale::model::VideoEncoderBackend::Cpu => "CPU",
-                    crate::upscale::model::VideoEncoderBackend::NvidiaNvenc => "NVIDIA NVENC",
-                };
-                Some(format!("Effective encoder: {backend}"))
-            }
-            EncodingState::Unavailable(reason) => {
-                Some(format!("NVIDIA NVENC is unavailable: {reason}"))
-            }
-            EncodingState::Checking => None,
-        };
-        // Keep one stable capability row while discovery settles. Long diagnostics remain
-        // available through the existing tooltip instead of displacing the quality field.
-        let status = div()
+        let encoder_label = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(M.compact))
-            .h(px(M.compact_height))
-            .w_full()
             .min_w_0()
-            .children(effective.map(|message| {
-                components::with_tooltip(
-                    div().id("upscale-encoder-status").flex_1().min_w_0().child(
-                        TextRole::Secondary
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .truncate()
-                            .child(message.clone()),
-                    ),
-                    message,
-                    palette,
-                )
+            .child(TextRole::Control.apply(div()).child("Encoder"))
+            .children(recommendation.map(|backend| {
+                TextRole::Secondary
+                    .apply(div())
+                    .text_color(rgba(palette.secondary()))
+                    .child(format!("Recommended: {backend}"))
             }))
-            .when(self.core.discovery.is_pending(), |row| {
-                row.child(
+            .when(self.core.discovery.is_pending(), |label| {
+                label.child(
                     components::spinner(
                         "upscale-encoder-check",
                         "Checking encoders",
@@ -1425,6 +1432,15 @@ impl ApolloRoot {
                     .flex_shrink_0(),
                 )
             });
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(M.compact))
+                .min_h(px(M.compact_height))
+                .when(narrow, |row| row.flex_wrap())
+        };
         let ready = domain_ready && quality_error.is_none();
         let body = div()
             .flex()
@@ -1434,37 +1450,19 @@ impl ApolloRoot {
             .min_w_0()
             .child(components::section_header("Encoding", []))
             .child(
-                div()
-                    .flex()
-                    .gap(px(M.related))
-                    .when(narrow, |row| row.flex_col())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(M.tight))
-                            .child(TextRole::Control.apply(div()).child("Codec"))
-                            .child(codecs),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(M.tight))
-                            .child(TextRole::Control.apply(div()).child("Encoder"))
-                            .child(encoders),
-                    ),
+                row()
+                    .child(TextRole::Control.apply(div()).child("Codec"))
+                    .child(codec_dropdown),
             )
-            .child(status)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(M.compact))
-                    .child(TextRole::Control.apply(div()).child("Quality"))
-                    .child(quality),
-            )
+            .child(row().child(encoder_label).child(encoder_dropdown))
+            .children(match state {
+                EncodingState::Unavailable(reason) => Some(components::inline_message(
+                    format!("NVIDIA NVENC is unavailable: {reason}"),
+                    palette,
+                )),
+                _ => None,
+            })
+            .child(row().child(quality_label).child(quality))
             .children(quality_error.map(|message| components::inline_message(message, palette)))
             .children(format_error.map(|message| components::inline_message(message, palette)));
         (body, ready)
@@ -1611,7 +1609,7 @@ impl ApolloRoot {
             });
             // Composition can change action readiness even before the typed value changes.
             let observation = cx.observe(&input, |_, _, cx| cx.notify());
-            let format = cx.new(|cx| Dropdown::new(labels, format_index, cx));
+            let format = cx.new(|cx| Dropdown::new("Output format", labels, format_index, cx));
             let format_subscription =
                 cx.subscribe(&format, move |root, _, change: &Selected, cx| {
                     if !root.can_navigate() || root.output_composing(session, cx) {
@@ -2197,6 +2195,15 @@ impl Render for ApolloRoot {
             .is_some_and(|controls| self.core.source.session_id() != Some(controls.session))
         {
             self.upscale_controls = None;
+        }
+        if self
+            .upscale_encoding_controls
+            .as_ref()
+            .is_some_and(|controls| {
+                self.core.upscale_context().map(|context| context.0) != Some(controls.session)
+            })
+        {
+            self.upscale_encoding_controls = None;
         }
         if self
             .upscale_quality
