@@ -35,11 +35,11 @@ impl Section {
     fn jobs(self, jobs: &[QueuedJob]) -> impl Iterator<Item = &QueuedJob> {
         jobs.iter().filter(move |job| Self::of(job) == self)
     }
-    fn title(self, count: usize) -> String {
+    fn title(self) -> &'static str {
         match self {
-            Self::Processing => "Processing".to_owned(),
-            Self::Waiting => format!("Waiting ({count})"),
-            Self::Finished => format!("Finished ({count})"),
+            Self::Processing => "Active job",
+            Self::Waiting => "Waiting",
+            Self::Finished => "Finished",
         }
     }
 }
@@ -144,7 +144,15 @@ impl Controls {
         let waiting = queue.waiting_jobs().next().is_some();
         let ready = queue.next_job_ready(capabilities_ready);
         let (primary_label, primary, status) = if cancelling {
-            ("Cancelling", None, SchedulerStatus::Cancelling)
+            (
+                if queue.run_state() == QueueRunState::Stopped {
+                    "Start queue"
+                } else {
+                    "Stop after current"
+                },
+                None,
+                SchedulerStatus::Cancelling,
+            )
         } else {
             match queue.run_state() {
                 QueueRunState::Running => (
@@ -161,10 +169,10 @@ impl Controls {
                     },
                 ),
                 QueueRunState::StoppingAfterCurrent => {
-                    ("Stopping after current", None, SchedulerStatus::Finishing)
+                    ("Stop after current", None, SchedulerStatus::Finishing)
                 }
                 QueueRunState::Stopped if active.is_some() => {
-                    ("Finishing", None, SchedulerStatus::Finishing)
+                    ("Start queue", None, SchedulerStatus::Finishing)
                 }
                 QueueRunState::Stopped => (
                     "Start queue",
@@ -468,12 +476,6 @@ mod view {
                     .child(add.flex_shrink_0()),
             )
             .child(
-                TextRole::Secondary
-                    .apply(div())
-                    .text_color(rgba(palette.secondary()))
-                    .child(summary(queue.jobs())),
-            )
-            .child(
                 div()
                     .flex()
                     .items_center()
@@ -481,23 +483,35 @@ mod view {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(M.compact))
+                            .gap(px(M.related))
                             .flex_1()
                             .min_w_0()
                             .child(
                                 div()
-                                    .size(px(8.))
-                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(M.compact))
                                     .flex_shrink_0()
-                                    .bg(rgba(controls.status.color(palette))),
+                                    .child(
+                                        div()
+                                            .size(px(8.))
+                                            .rounded_full()
+                                            .flex_shrink_0()
+                                            .bg(rgba(controls.status.color(palette))),
+                                    )
+                                    .child(
+                                        TextRole::Status
+                                            .apply(div())
+                                            .child(controls.status.label()),
+                                    ),
                             )
                             .child(
-                                TextRole::Status
+                                TextRole::Secondary
                                     .apply(div())
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(controls.status.label()),
+                                    .text_color(rgba(palette.secondary()))
+                                    .child(summary(queue.jobs())),
                             ),
                     )
                     .child(primary),
@@ -509,12 +523,6 @@ mod view {
         pub action_error: Option<&'a str>,
         pub expanded: Option<JobId>,
         pub row_error: Option<(JobId, &'a str)>,
-    }
-
-    struct RowWidths {
-        operation: Pixels,
-        status: Pixels,
-        stacked: bool,
     }
 
     pub(crate) fn body(
@@ -546,32 +554,35 @@ mod view {
                     palette,
                 ));
         }
-        let text = window.text_system();
-        let operation_width = Operation::ALL
+        let measure_actions = |labels: &[&str]| {
+            labels.iter().fold(px(0.), |width, label| {
+                width
+                    + Button::new("measure-queue-action", label, Tone::Standard)
+                        .measured_width(window)
+                    + px(M.compact)
+            })
+        };
+        let waiting_width = measure_actions(&WaitingAction::ALL.map(WaitingAction::label));
+        let active_width = measure_actions(&["Cancel job"]);
+        let status_width = ["✓ Completed", "× Failed", "– Cancelled"]
             .into_iter()
-            .map(|operation| components::text_width(text, TextRole::Secondary, operation.label()))
+            .map(|label| components::text_width(window.text_system(), TextRole::Status, label))
             .fold(px(0.), Pixels::max);
-        let status_width = [
-            "Processing",
-            "Cancelling",
-            "Waiting",
-            "✓ Completed",
-            "× Failed",
-            "– Cancelled",
-        ]
-        .into_iter()
-        .map(|label| components::text_width(text, TextRole::Status, label))
-        .fold(px(0.), Pixels::max);
-        let status_width = status_width.max(
-            components::text_width(text, TextRole::Status, "× Failed")
-                + px(M.compact)
-                + Button::new("measure-details", "Details", Tone::Standard).measured_width(window),
-        );
-        let widths = RowWidths {
-            operation: operation_width,
-            status: status_width,
-            stacked: window.viewport_size().width
-                < operation_width + status_width + px(2. * M.inset + 3. * M.related + 140.),
+        let finished_width = status_width
+            + px(M.related)
+            + measure_actions(&[FinishedAction::Open.label(), FinishedAction::Reveal.label()]).max(
+                measure_actions(&[
+                    FinishedAction::Details.label(),
+                    FinishedAction::Retry.label(),
+                ]),
+            );
+        let stacked = |section| {
+            let actions = match section {
+                Section::Processing => active_width,
+                Section::Waiting => waiting_width,
+                Section::Finished => finished_width,
+            };
+            window.viewport_size().width < actions + px(2. * (M.inset + M.rule) + M.related + 140.)
         };
         let mut active_cancel = active_cancel;
         div()
@@ -579,170 +590,160 @@ mod view {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(M.section))
+            .gap(px(M.related))
             .children(
                 action_error.map(|error| components::inline_message(error.to_owned(), palette)),
             )
-            .children(Section::ALL.into_iter().filter_map(|section| {
-                let count = section.jobs(jobs).count();
-                if count == 0 {
-                    return None;
-                }
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(M.compact))
-                        .child(components::heading(section.title(count)))
-                        .children(
-                            (section == Section::Waiting)
-                                .then(|| {
-                                    section
-                                        .jobs(jobs)
-                                        .find_map(|job| edit_unavailable(queue, job))
-                                })
-                                .flatten()
-                                .map(|reason| {
-                                    TextRole::Secondary
-                                        .apply(div())
-                                        .text_color(rgba(palette.secondary()))
-                                        .child(reason)
-                                }),
-                        )
-                        .children(section.jobs(jobs).enumerate().map(|(index, job)| {
-                            let active = queue.active_job() == Some(job.id());
-                            let cancelling = active && queue.cancellation_pending();
-                            let details = FinishedAction::Details.allows(job).then(|| {
-                                finished_button(
-                                    job,
-                                    FinishedAction::Details,
-                                    expanded,
-                                    palette,
-                                    window,
-                                    &mut finished_action,
-                                )
-                            });
-                            let details = row(job, cancelling, palette, &widths, details);
-                            let mut content =
-                                div().flex().flex_col().gap(px(M.compact)).child(details);
-                            if active {
-                                let progress = job_progress(queue, job.id());
-                                let fraction = progress.and_then(|p| p.fraction);
-                                let label = if cancelling {
-                                    "Cancelling"
-                                } else if fraction.is_some_and(|f| f.is_finite() && f >= 1.) {
-                                    "Finalizing output"
-                                } else {
-                                    "Processing"
-                                };
-                                let timing = progress.and_then(|p| {
-                                    p.processed.map(|processed| {
-                                        let processed =
-                                            super::super::media_lifecycle::format_duration(
-                                                processed,
-                                            );
-                                        match p.total {
-                                            Some(total) => format!(
-                                                "Processed {processed} / {}",
-                                                super::super::media_lifecycle::format_duration(
-                                                    total
-                                                )
-                                            ),
-                                            None => format!("Processed {processed}"),
-                                        }
+            .children(
+                Section::ALL
+                    .into_iter()
+                    .filter(|section| section.jobs(jobs).next().is_some())
+                    .enumerate()
+                    .map(|(section_index, section)| {
+                        let count = section.jobs(jobs).count();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(M.related))
+                            .when(section_index > 0, |group| {
+                                group.child(components::separator(palette))
+                            })
+                            .child(components::heading(section.title()))
+                            .children(
+                                (section == Section::Waiting)
+                                    .then(|| {
+                                        section
+                                            .jobs(jobs)
+                                            .find_map(|job| edit_unavailable(queue, job))
                                     })
-                                });
-                                content = content.child(
-                                    div()
-                                        .id(("queue-active", job.id().get()))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(M.tight))
-                                        .child(components::progress(
-                                            "job-progress",
-                                            components::ProgressState::Active {
-                                                label,
-                                                fraction: unsettled_fraction(fraction),
-                                            },
-                                            palette,
-                                            animate,
-                                        ))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(M.related))
-                                                .child(
-                                                    TextRole::Secondary
-                                                        .apply(div())
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .child(timing.unwrap_or_default()),
-                                                )
-                                                .children(active_cancel.take()),
-                                        ),
-                                );
-                            }
-                            if section == Section::Waiting {
-                                content = content.child(waiting_actions(
-                                    job,
-                                    WaitingControls::at(queue, job, index, count),
-                                    palette,
-                                    window,
-                                    &mut waiting_action,
-                                ));
-                            }
-                            if section == Section::Finished {
-                                let buttons = [
-                                    FinishedAction::Open,
-                                    FinishedAction::Reveal,
-                                    FinishedAction::Retry,
-                                ]
-                                .into_iter()
-                                .filter(|action| action.allows(job))
-                                .map(|action| {
+                                    .flatten()
+                                    .map(|reason| {
+                                        TextRole::Secondary
+                                            .apply(div())
+                                            .text_color(rgba(palette.secondary()))
+                                            .child(reason)
+                                    }),
+                            )
+                            .children(section.jobs(jobs).enumerate().map(|(index, job)| {
+                                let active = queue.active_job() == Some(job.id());
+                                let cancelling = active && queue.cancellation_pending();
+                                let details = FinishedAction::Details.allows(job).then(|| {
                                     finished_button(
                                         job,
-                                        action,
+                                        FinishedAction::Details,
                                         expanded,
                                         palette,
                                         window,
                                         &mut finished_action,
                                     )
                                 });
-                                content =
-                                    content.child(components::selector(buttons).justify_end());
-                                if expanded == Some(job.id())
-                                    && let Some(error) = failure_error(job)
-                                {
-                                    content = content.child(failure_panel(
+                                let actions = match section {
+                                    Section::Processing => {
+                                        components::selector(active_cancel.take()).justify_end()
+                                    }
+                                    Section::Waiting => waiting_actions(
                                         job,
-                                        &error,
+                                        WaitingControls::at(queue, job, index, count),
                                         palette,
-                                        finished_button(
+                                        window,
+                                        &mut waiting_action,
+                                    ),
+                                    Section::Finished => {
+                                        let buttons = [
+                                            FinishedAction::Open,
+                                            FinishedAction::Reveal,
+                                            FinishedAction::Retry,
+                                        ]
+                                        .into_iter()
+                                        .filter(|action| action.allows(job))
+                                        .map(|action| {
+                                            finished_button(
+                                                job,
+                                                action,
+                                                expanded,
+                                                palette,
+                                                window,
+                                                &mut finished_action,
+                                            )
+                                        });
+                                        let displayed_status = match job.state() {
+                                            QueueJobState::Completed { .. } => "✓ Completed",
+                                            QueueJobState::Failed(_) => "× Failed",
+                                            QueueJobState::Cancelled => "– Cancelled",
+                                            _ => status(job, cancelling),
+                                        };
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap(px(M.related))
+                                            .child(components::status(
+                                                displayed_status,
+                                                palette,
+                                                details,
+                                            ))
+                                            .child(
+                                                components::selector(buttons)
+                                                    .justify_end()
+                                                    .max_w_full(),
+                                            )
+                                    }
+                                };
+                                let mut content = div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(M.compact))
+                                    .when(index > 0, |row| {
+                                        row.child(components::separator(palette))
+                                    })
+                                    .child(row(
+                                        job,
+                                        cancelling,
+                                        palette,
+                                        stacked(section),
+                                        actions,
+                                    ));
+                                if active {
+                                    content = content.child(active_progress(
+                                        job,
+                                        job_progress(queue, job.id()),
+                                        cancelling,
+                                        palette,
+                                        animate,
+                                    ));
+                                }
+                                if section == Section::Finished {
+                                    if expanded == Some(job.id())
+                                        && let Some(error) = failure_error(job)
+                                    {
+                                        content = content.child(failure_panel(
                                             job,
-                                            FinishedAction::CopyDetails,
-                                            expanded,
+                                            &error,
                                             palette,
-                                            window,
-                                            &mut finished_action,
-                                        ),
-                                    ));
+                                            finished_button(
+                                                job,
+                                                FinishedAction::CopyDetails,
+                                                expanded,
+                                                palette,
+                                                window,
+                                                &mut finished_action,
+                                            ),
+                                        ));
+                                    }
+                                    if let Some((id, error)) = row_error
+                                        && id == job.id()
+                                    {
+                                        content = content.child(components::inline_message(
+                                            error.to_owned(),
+                                            palette,
+                                        ));
+                                    }
                                 }
-                                if let Some((id, error)) = row_error
-                                    && id == job.id()
-                                {
-                                    content = content.child(components::inline_message(
-                                        error.to_owned(),
-                                        palette,
-                                    ));
-                                }
-                            }
-                            content.child(components::separator(palette))
-                        })),
-                )
-            }))
+                                content
+                            }))
+                    }),
+            )
     }
     fn waiting_actions(
         job: &QueuedJob,
@@ -865,51 +866,135 @@ mod view {
             .child(components::selector([copy]).justify_end())
     }
 
+    fn active_progress(
+        job: &QueuedJob,
+        progress: Option<&MediaProgress>,
+        cancelling: bool,
+        palette: Palette,
+        animate: bool,
+    ) -> Stateful<Div> {
+        let fraction = progress.and_then(|progress| progress.fraction);
+        let timing = progress.and_then(|progress| {
+            progress.processed.map(|processed| {
+                let processed = super::super::media_lifecycle::format_duration(processed);
+                match progress.total {
+                    Some(total) => format!(
+                        "{processed} / {}",
+                        super::super::media_lifecycle::format_duration(total)
+                    ),
+                    None => format!("{processed} processed"),
+                }
+            })
+        });
+        let region = div()
+            .id(("queue-active", job.id().get()))
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_h(px(M.progress_height))
+            .justify_center();
+        if !cancelling && let Some(fraction) = unsettled_fraction(fraction) {
+            return region
+                .gap(px(M.tight))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(M.compact))
+                        .child(
+                            TextRole::Secondary
+                                .apply(div())
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgba(palette.secondary()))
+                                .child(timing.unwrap_or_default()),
+                        )
+                        .child(
+                            TextRole::Status
+                                .apply(div())
+                                .flex_shrink_0()
+                                .child(format!("{}%", (fraction * 100.).floor() as u32)),
+                        ),
+                )
+                .child(components::progress_track(
+                    "job-progress",
+                    "Job progress",
+                    fraction,
+                    palette,
+                ));
+        }
+        let label = if cancelling {
+            "Cancelling job"
+        } else if fraction.is_some_and(|value| value.is_finite() && value >= 1.) {
+            "Finalizing output"
+        } else {
+            "Processing"
+        };
+        region.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(M.related))
+                .child(
+                    components::spinner("job-progress", label, palette, animate)
+                        .justify_start()
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .children(timing.map(|timing| {
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .child(timing)
+                })),
+        )
+    }
+
     fn row(
         job: &QueuedJob,
         cancelling: bool,
         palette: Palette,
-        widths: &RowWidths,
-        details: Option<Stateful<Div>>,
+        stacked: bool,
+        actions: Div,
     ) -> Stateful<Div> {
-        let source = job.operation().input();
+        let source_name = file_name(job.operation().input());
         let output = destination(job);
-        let source_name = file_name(source);
+        let output_name = file_name(output);
         let operation = job.operation().display_name();
         let state = status(job, cancelling);
-        let displayed_status = match job.state() {
-            QueueJobState::Completed { .. } => "✓ Completed",
-            QueueJobState::Failed(_) => "× Failed",
-            QueueJobState::Cancelled => "– Cancelled",
-            _ => state,
-        };
         let output_path = output.to_string_lossy().into_owned();
-        let destination_label = if matches!(
+        let requested = matches!(
             job.state(),
             QueueJobState::Failed(_) | QueueJobState::Cancelled
-        ) {
-            format!("Requested: {output_path}")
+        );
+        let destination_label = if requested {
+            format!("Requested: {output_name}")
         } else {
-            format!("→ {output_path}")
+            format!("→ {output_name}")
+        };
+        let destination_description = if requested {
+            format!("Requested destination: {output_path}")
+        } else {
+            format!("Destination: {output_path}")
         };
         div()
             .id(("queue-job", job.id().get()))
             .role(Role::Group)
             .aria_label(format!("{source_name}, {operation}, {state}"))
-            .aria_description(destination_label.clone())
+            .aria_description(destination_description)
             .flex()
             .items_center()
             .gap(px(M.related))
             .min_w_0()
-            .when(widths.stacked, |row| row.flex_col().items_start().w_full())
+            .when(stacked, |row| row.flex_col().items_start().w_full())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .min_w_0()
                     .gap(px(M.tight))
-                    .when(widths.stacked, |identity| identity.w_full())
-                    .when(!widths.stacked, |identity| identity.flex_1())
+                    .when(stacked, |identity| identity.w_full())
+                    .when(!stacked, |identity| identity.flex_1())
                     .child(components::with_tooltip(
                         TextRole::Body
                             .apply(div())
@@ -927,30 +1012,15 @@ mod view {
                             .text_ellipsis_middle()
                             .whitespace_nowrap()
                             .overflow_hidden()
-                            .child(destination_label),
+                            .child(format!("{operation} · {destination_label}")),
                         output_path,
                         palette,
                     )),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(M.related))
-                    .flex_shrink_0()
-                    .when(widths.stacked, |metadata| {
-                        metadata.w_full().justify_between()
-                    })
-                    .child(
-                        TextRole::Secondary
-                            .apply(div())
-                            .w(widths.operation)
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .text_color(rgba(palette.secondary()))
-                            .child(operation),
-                    )
-                    .child(components::status(displayed_status, palette, details).w(widths.status)),
+                actions
+                    .when(stacked, |actions| actions.w_full())
+                    .when(!stacked, |actions| actions.flex_shrink_0()),
             )
     }
 }
@@ -1128,7 +1198,7 @@ mod tests {
             summary(&jobs[2..3]),
             "1 processing · 0 waiting · 0 finished"
         );
-        assert_eq!(Section::Waiting.title(2), "Waiting (2)");
+        assert_eq!(Section::Waiting.title(), "Waiting");
         assert_eq!(destination(&jobs[0]), actual);
         assert_eq!(destination(&jobs[2]), actual);
         assert_eq!(destination(&jobs[1]), requested);

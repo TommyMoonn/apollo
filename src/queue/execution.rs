@@ -1863,7 +1863,7 @@ mod tests {
         );
         assert!(job_progress(&queue, second_id).is_none());
         assert!(queue.stop_after_current());
-        assert_eq!(controls(&queue).primary_label, "Stopping after current");
+        assert_eq!(controls(&queue).primary_label, "Stop after current");
         assert_eq!(controls(&queue).status, SchedulerStatus::Finishing);
         assert!(queue.cancel_current());
         assert_eq!(controls(&queue).status, SchedulerStatus::Cancelling);
@@ -1886,7 +1886,7 @@ mod tests {
         assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
         assert!(controls(&queue).allows(QueueAction::CancelCurrent, Some(second_id)));
         assert!(queue.cancel_queue());
-        assert_eq!(controls(&queue).primary_label, "Cancelling");
+        assert_eq!(controls(&queue).primary_label, "Start queue");
         assert_eq!(controls(&queue).status, SchedulerStatus::Cancelling);
         assert_eq!(queue.run_state(), QueueRunState::Stopped);
         assert!(!controls(&queue).allows(QueueAction::Start, None));

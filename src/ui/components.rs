@@ -620,6 +620,31 @@ fn determinate_fraction(fraction: Option<f32>) -> Option<f32> {
         .map(|value| value.clamp(0., 1.))
 }
 
+/// Shared measured track. The owner supplies adjacent visible progress text.
+pub(super) fn progress_track(
+    id: impl Into<ElementId>,
+    label: &str,
+    fraction: f32,
+    palette: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::ProgressIndicator)
+        .aria_label(label.to_owned())
+        .aria_numeric_value(f64::from(fraction) * 100.)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .w_full()
+        .h(px(M.tight))
+        .bg(rgba(palette.separator()))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(fraction))
+                .bg(rgba(palette.foreground)),
+        )
+}
+
 /// Allocate the same footprint for idle, waiting, indeterminate and determinate progress.
 pub fn progress(
     id: impl Into<ElementId>,
@@ -646,12 +671,6 @@ pub fn progress(
             None => region.child(spinner(id, label, palette, animate)),
             Some(fraction) => region.child(
                 div()
-                    .id(id)
-                    .role(Role::ProgressIndicator)
-                    .aria_label(label.to_owned())
-                    .aria_numeric_value(f64::from(fraction) * 100.)
-                    .aria_min_numeric_value(0.)
-                    .aria_max_numeric_value(100.)
                     .flex()
                     .flex_col()
                     .gap(px(M.tight))
@@ -662,18 +681,7 @@ pub fn progress(
                             .text_center()
                             .child(format!("{label} · {}%", (fraction * 100.).floor() as u32)),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(M.tight))
-                            .bg(rgba(palette.separator()))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(fraction))
-                                    .bg(rgba(palette.foreground)),
-                            ),
-                    ),
+                    .child(progress_track(id, label, fraction, palette)),
             ),
         },
     }

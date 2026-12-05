@@ -2544,14 +2544,7 @@ impl Render for ApolloRoot {
                 let controls = self.queue_controls();
                 let mut primary =
                     Button::new("queue-primary", controls.primary_label, Tone::Primary);
-                primary.alternate_labels = &[
-                    "Start queue",
-                    "Stop queue",
-                    "Stop after current",
-                    "Stopping after current",
-                    "Finishing",
-                    "Cancelling",
-                ];
+                primary.alternate_labels = &["Start queue", "Stop queue", "Stop after current"];
                 if let Some(action) = controls.primary.filter(|_| self.can_navigate()) {
                     primary.state =
                         ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
@@ -2559,17 +2552,8 @@ impl Render for ApolloRoot {
                         })));
                 }
                 let active_cancel = scheduler.active_job().map(|id| {
-                    let cancelling = scheduler.cancellation_pending();
-                    let mut cancel = Button::new(
-                        ("cancel-active", id.get()),
-                        if cancelling {
-                            "Cancelling"
-                        } else {
-                            "Cancel job"
-                        },
-                        Tone::Standard,
-                    );
-                    cancel.alternate_labels = &["Cancel job", "Cancelling"];
+                    let mut cancel =
+                        Button::new(("cancel-active", id.get()), "Cancel job", Tone::Standard);
                     if controls.cancel_job == Some(id) && self.can_navigate() {
                         cancel.state =
                             ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
