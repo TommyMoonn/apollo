@@ -470,7 +470,7 @@ fn step_label(step: FrameStep) -> &'static str {
     }
 }
 
-fn scrubber_maximum(duration: Duration) -> Option<i64> {
+pub(super) fn scrubber_maximum(duration: Duration) -> Option<i64> {
     let last_nanosecond = duration.as_nanos().checked_sub(1)?;
     i64::try_from(last_nanosecond / 1_000_000).ok()
 }
@@ -575,7 +575,7 @@ fn paint_technical_context(ui: &Ui, rect: egui::Rect, text: &str) {
     );
 }
 
-fn format_duration(duration: Duration) -> String {
+pub(super) fn format_duration(duration: Duration) -> String {
     let total_milliseconds = duration.as_millis();
     let hours = total_milliseconds / 3_600_000;
     let minutes = total_milliseconds % 3_600_000 / 60_000;

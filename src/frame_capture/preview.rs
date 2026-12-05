@@ -341,6 +341,12 @@ impl<Image: Clone> FramePreview<Image> {
         &self.state
     }
 
+    /// The newest accepted same-source image, including a cache hit. Retained across
+    /// invalid input and in-flight requests without adding a second image cache.
+    pub fn retained_image(&self) -> Option<(FramePosition, &Image)> {
+        self.cache.back().map(|(key, image)| (key.position, image))
+    }
+
     pub fn schedule(
         &mut self,
         source_identity: &SourceIdentity,

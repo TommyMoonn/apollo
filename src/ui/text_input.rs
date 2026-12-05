@@ -14,12 +14,14 @@ use gpui::{
 use std::ops::Range;
 
 pub(super) struct Changed(pub String);
+pub(super) struct Settled;
 
 pub(super) struct TextInput {
     focus: FocusHandle,
     label: String,
     number: Option<(i16, NumberSpec)>,
-    _number_blur: Option<gpui::Subscription>,
+    _blur_subscription: Option<gpui::Subscription>,
+    settle_on_commit: bool,
     content: SharedString,
     committed: SharedString,
     anchor: usize,
@@ -32,6 +34,7 @@ pub(super) struct TextInput {
     palette: Palette,
 }
 impl EventEmitter<Changed> for TextInput {}
+impl EventEmitter<Settled> for TextInput {}
 
 impl TextInput {
     pub(super) fn new(value: String, cx: &mut Context<Self>) -> Self {
@@ -41,7 +44,8 @@ impl TextInput {
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
             label: "Filename stem".to_owned(),
             number: None,
-            _number_blur: None,
+            _blur_subscription: None,
+            settle_on_commit: false,
             committed: content.clone(),
             content,
             anchor: end,
@@ -57,6 +61,20 @@ impl TextInput {
     pub(super) fn new_labeled(value: String, label: &str, cx: &mut Context<Self>) -> Self {
         let mut input = Self::new(value, cx);
         input.label = label.to_owned();
+        input
+    }
+    pub(super) fn new_timestamp(
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new_labeled(value, "Current timestamp", cx);
+        input.settle_on_commit = true;
+        input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, _, cx| {
+            if input.enabled && !input.composing() {
+                cx.emit(Settled);
+            }
+        }));
         input
     }
     pub(super) fn new_gain(
@@ -77,7 +95,7 @@ impl TextInput {
         let mut input = Self::new(number_text(value), cx);
         input.label = label;
         input.number = Some((value, spec));
-        input._number_blur = Some(cx.on_blur(&input.focus, window, |input, window, cx| {
+        input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, window, cx| {
             input.selecting = false;
             input.restore_number();
             window.notify_text_input_changed(&input.focus);
@@ -265,6 +283,7 @@ impl TextInput {
                     window.notify_text_input_changed(&self.focus);
                     cx.notify();
                 }
+                "enter" if self.settle_on_commit => cx.emit(Settled),
                 "enter" | "escape" if self.number.is_some() => {
                     self.restore_number();
                     window.notify_text_input_changed(&self.focus);

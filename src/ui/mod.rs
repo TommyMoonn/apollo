@@ -10,6 +10,8 @@ mod dropdown;
 pub mod file_intake;
 pub mod fonts;
 pub mod frame_capture;
+#[cfg(windows)]
+mod frame_position;
 pub mod layout;
 pub mod legacy;
 pub mod media_error;

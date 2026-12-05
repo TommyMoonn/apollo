@@ -124,3 +124,7 @@ Use separate Codec, Encoder and Quality rows with left-aligned labels and right-
 ### Upscale output (U04.4)
 
 Use the shared filename and Browse row without a format dropdown for the single MP4 format. Use the common operation action bar and stopped-only queue editor. Invalid sizing, quality or filename input disables submission without discarding the draft; use inline admission feedback for rejected requests.
+
+### Frame Capture position (U05.1)
+
+Within the shared source workspace, reserve the aspect-correct preview area using the existing preview geometry. Until U05.2 renders images, identify the region explicitly as unavailable. Position uses the shared timestamp input and a compact, palette-based scrubber with visible keyboard focus; display known duration beside the timestamp, or indicate that duration is unknown. Omit the scrubber when there is no usable duration range. Keep invalid text editable and feedback inline. Use a centered no-video state when capture is inapplicable. Stepping, file output, queue editing and clipboard capture remain migration gaps until their owning phases; do not expose inert actions.

@@ -579,5 +579,144 @@ impl FrameCaptureWork {
     }
 }
 
+#[cfg(any(windows, test))]
+impl super::Application {
+    pub(crate) fn frame_context(&self) -> Option<(&MediaFile, &FrameCaptureEditorState)> {
+        if self.active_operation() != Some(super::Operation::FrameCapture) {
+            return None;
+        }
+        Some((self.source.current()?, self.source.frame_capture.as_ref()?))
+    }
+
+    pub(crate) fn edit_frame_position(
+        &mut self,
+        session: u64,
+        text: Option<String>,
+        scrub: Option<i64>,
+        settle: PositionSettle,
+        now: Instant,
+    ) -> Option<Instant> {
+        if self.is_closing()
+            || self.source.is_inspecting()
+            || self.frame_context()?.1.session_id != session
+        {
+            return None;
+        }
+        let (media, editor) = self.source.frame_capture_mut()?;
+        if media.video_streams.is_empty() {
+            return None;
+        }
+        if let Some(milliseconds) = scrub {
+            let position =
+                crate::frame_capture::model::FrameTimestamp::from_milliseconds(milliseconds).into();
+            if media.duration.is_none()
+                || crate::frame_capture::validation::validate_frame_position(
+                    position,
+                    media.duration,
+                )
+                .is_err()
+            {
+                return None;
+            }
+            if editor.valid_position(media).is_none()
+                || editor.displayed_position().display_timestamp() != position.display_timestamp()
+            {
+                editor.set_position(media, position);
+            }
+        } else if let Some(text) = text {
+            editor.set_timestamp_text(media, text);
+        }
+        let position = editor.valid_position(media);
+        // Settling an unchanged ready/loading position must not restart its extraction.
+        use crate::frame_capture::preview::PreviewState;
+        if let Some(position) = position {
+            match editor.preview.state() {
+                PreviewState::Ready { request, .. } | PreviewState::Loading { request }
+                    if request.position == position =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        self.frame_work.cancel_preview();
+        self.frame_work.cancel_index();
+        editor.retire_index();
+        editor.schedule_preview(media, position, settle, now)
+    }
+
+    pub(crate) fn resume_frame_position(&mut self, now: Instant) -> Option<Instant> {
+        let (media, editor) = self.frame_context()?;
+        if media.video_streams.is_empty()
+            || editor.valid_position(media).is_none()
+            || !matches!(
+                editor.preview.state(),
+                crate::frame_capture::preview::PreviewState::Idle
+            )
+        {
+            return None;
+        }
+        self.edit_frame_position(
+            editor.session_id,
+            None,
+            None,
+            PositionSettle::Immediate,
+            now,
+        )
+    }
+
+    // U05.1 starts/settles the existing decoded preview owner; U05.2 presents its image.
+    pub(crate) fn poll_frame_position(
+        &mut self,
+        now: Instant,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) -> bool {
+        let Some(tools) = self.discovery.ready().cloned() else {
+            return false;
+        };
+        if self.frame_context().is_none() || self.source.is_inspecting() {
+            return false;
+        }
+        let Some((_, editor)) = self.source.frame_capture_mut() else {
+            return false;
+        };
+        let was_due = matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if now >= *ready_at);
+        if let Some(request) = editor.preview.take_due_request(now) {
+            let sender = wake.clone();
+            if let Err(error) = self.frame_work.start_preview(
+                editor.session_id,
+                &tools,
+                request.clone(),
+                MediaProcessWake::new(move |_| sender()),
+            ) {
+                editor.settle_preview(
+                    editor.session_id,
+                    request,
+                    Err(PreviewExtractionError::Start(error)),
+                );
+            }
+        }
+        let mut changed = was_due;
+        if let Some((session, completion)) = self.frame_work.poll_preview()
+            && editor.accepts_preview(session, &completion.request)
+        {
+            let request = completion.request;
+            let result = match completion.result {
+                Ok(bytes) => self
+                    .frame_work
+                    .start_decode(session, request.clone(), bytes, wake),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                changed |= editor.settle_preview(session, request, Err(error));
+            }
+        }
+        if let Some((session, request, result)) = self.frame_work.poll_decode() {
+            changed |= editor.settle_preview(session, request, result);
+        }
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests;

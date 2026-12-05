@@ -82,7 +82,14 @@ impl FrameCaptureDraft {
             .then_some(self.position)
     }
 
+    pub fn displayed_position(&self) -> FramePosition {
+        self.position
+    }
+
     pub fn set_timestamp_text(&mut self, media: &MediaFile, timestamp: String) {
+        if self.timestamp_text == timestamp {
+            return;
+        }
         self.timestamp_text = timestamp;
         if let Some(timestamp) = self.valid_timestamp(media) {
             self.position = timestamp.into();

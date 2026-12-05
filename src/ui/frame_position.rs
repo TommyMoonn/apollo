@@ -1,0 +1,207 @@
+//! GPUI position scrubber. The draft remains authoritative; this view owns only pointer/focus state.
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    Bounds, Context, CursorStyle, EventEmitter, FocusHandle, MouseButton, Pixels, Role, Window,
+    div, prelude::*, px, relative, rgba,
+};
+
+use super::design::{METRICS as M, Palette};
+use crate::{app::frame_capture::PositionSettle, frame_capture::model::FrameTimestamp};
+
+pub(super) struct Scrubbed(pub i64, pub PositionSettle);
+
+pub(super) struct Scrubber {
+    focus: FocusHandle,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    value: i64,
+    maximum: i64,
+    enabled: bool,
+    dragging: bool,
+    palette: Palette,
+}
+impl EventEmitter<Scrubbed> for Scrubber {}
+
+impl Scrubber {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            bounds: Rc::new(Cell::new(None)),
+            value: 0,
+            maximum: 0,
+            enabled: false,
+            dragging: false,
+            palette: Palette::DARK,
+        }
+    }
+    pub(super) fn sync(&mut self, value: i64, maximum: i64, enabled: bool, palette: Palette) {
+        self.maximum = maximum.max(0);
+        self.value = value.clamp(0, self.maximum);
+        self.enabled = enabled && maximum > 0;
+        self.palette = palette;
+        if !self.enabled {
+            self.dragging = false;
+        }
+    }
+    fn pointer_value(&self, x: Pixels) -> Option<i64> {
+        let bounds = self.bounds.get()?;
+        let width = f32::from(bounds.size.width);
+        if width <= 0. {
+            return None;
+        }
+        let fraction = (f32::from(x - bounds.origin.x) / width).clamp(0., 1.);
+        Some((f64::from(fraction) * self.maximum as f64).round() as i64)
+    }
+    fn edit(&mut self, value: i64, settle: PositionSettle, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
+        let value = value.clamp(0, self.maximum);
+        if value != self.value || settle == PositionSettle::Immediate {
+            self.value = value;
+            cx.emit(Scrubbed(value, settle));
+            cx.notify();
+        }
+    }
+    fn release(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if self.dragging {
+            self.dragging = false;
+            self.edit(
+                self.pointer_value(x).unwrap_or(self.value),
+                PositionSettle::Immediate,
+                cx,
+            );
+        }
+    }
+}
+
+impl Render for Scrubber {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let fraction = if self.maximum > 0 {
+            (self.value as f64 / self.maximum as f64) as f32
+        } else {
+            0.
+        };
+        let bounds = self.bounds.clone();
+        div()
+            .on_children_prepainted(move |children, _, _| {
+                bounds.set(children.first().copied());
+            })
+            .id("frame-position-scrubber")
+            .role(Role::Slider)
+            .aria_label("Frame position")
+            .aria_value(FrameTimestamp::from_milliseconds(self.value).to_string())
+            .aria_numeric_value(self.value as f64)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(self.maximum as f64)
+            .w_full()
+            .min_w_0()
+            .h(px(M.compact_height))
+            .flex()
+            .items_center()
+            .px(px(M.compact))
+            .rounded(px(M.radius))
+            .border(px(M.rule))
+            .border_color(rgba(0))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(M.tight))
+                    .rounded(px(M.tight))
+                    .bg(rgba(palette.separator()))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(fraction))
+                            .rounded(px(M.tight))
+                            .bg(rgba(palette.secondary())),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .top(px((M.tight - M.icon_size) / 2.))
+                            .ml(px(-M.icon_size / 2.))
+                            .size(px(M.icon_size))
+                            .rounded_full()
+                            .bg(rgba(palette.foreground)),
+                    ),
+            )
+            .when(self.enabled, |element| {
+                element
+                    .track_focus(&self.focus)
+                    .tab_index(0)
+                    .cursor(CursorStyle::PointingHand)
+                    .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                            window.focus(&view.focus, cx);
+                            view.dragging = true;
+                            if let Some(value) = view.pointer_value(event.position.x) {
+                                view.edit(value, PositionSettle::Debounced, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                        if view.dragging
+                            && event.pressed_button == Some(MouseButton::Left)
+                            && let Some(value) = view.pointer_value(event.position.x)
+                        {
+                            view.edit(value, PositionSettle::Debounced, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
+                            view.release(event.position.x, cx)
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
+                            view.release(event.position.x, cx)
+                        }),
+                    )
+                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                        let value = match event.keystroke.key.as_str() {
+                            "left" | "down" => view.value.saturating_sub(1),
+                            "right" | "up" => view.value.saturating_add(1),
+                            "pageup" => view.value.saturating_add(1000),
+                            "pagedown" => view.value.saturating_sub(1000),
+                            "home" => 0,
+                            "end" => view.maximum,
+                            _ => return,
+                        };
+                        view.edit(value, PositionSettle::Immediate, cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_a11y_action(gpui::AccessibleAction::Increment, {
+                        let view = cx.weak_entity();
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.edit(
+                                    view.value.saturating_add(1),
+                                    PositionSettle::Immediate,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Decrement, {
+                        let view = cx.weak_entity();
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.edit(
+                                    view.value.saturating_sub(1),
+                                    PositionSettle::Immediate,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+            })
+    }
+}

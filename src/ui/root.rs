@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     rc::Rc,
+    time::Instant,
 };
 
 use gpui::{
@@ -145,6 +146,12 @@ struct UpscaleQualityControl {
     _subscription: gpui::Subscription,
     _observation: gpui::Subscription,
 }
+struct FramePositionControls {
+    session: u64,
+    input: gpui::Entity<super::text_input::TextInput>,
+    scrubber: gpui::Entity<super::frame_position::Scrubber>,
+    _subscriptions: [gpui::Subscription; 3],
+}
 struct ApolloRoot {
     core: Application,
     focus: FocusHandle,
@@ -167,6 +174,8 @@ struct ApolloRoot {
     upscale_controls: Option<UpscaleControls>,
     upscale_encoding_controls: Option<UpscaleEncodingControls>,
     upscale_quality: Option<UpscaleQualityControl>,
+    frame_controls: Option<FramePositionControls>,
+    frame_deadline: Option<Task<()>>,
     browse_focus: FocusHandle,
     browse_pending: bool,
     file_dialog: FileDialogOwner,
@@ -220,6 +229,8 @@ impl ApolloRoot {
             upscale_controls: None,
             upscale_encoding_controls: None,
             upscale_quality: None,
+            frame_controls: None,
+            frame_deadline: None,
             browse_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             browse_pending: false,
             file_dialog,
@@ -607,6 +618,7 @@ impl ApolloRoot {
             return;
         }
         self.core.close_source();
+        self.resume_frame_position(cx);
         self.invalidate_drag();
         window.focus(&self.focus, cx);
         cx.notify();
@@ -629,6 +641,7 @@ impl ApolloRoot {
         }
         if enter(&mut self.core) {
             self.invalidate_drag();
+            self.resume_frame_position(cx);
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -651,6 +664,7 @@ impl ApolloRoot {
             _ => return,
         }
         self.invalidate_drag();
+        self.resume_frame_position(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -658,6 +672,7 @@ impl ApolloRoot {
     fn select_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
         if self.can_navigate() && self.core.select_operation(operation) {
             self.invalidate_drag();
+            self.resume_frame_position(cx);
             // The selector keeps its stable element ID and focus across operation switches.
             cx.notify();
         }
@@ -1471,6 +1486,221 @@ impl ApolloRoot {
         (body, ready)
     }
 
+    fn arm_frame_deadline(&mut self, deadline: Option<Instant>, cx: &mut Context<Self>) {
+        self.frame_deadline = deadline.map(|deadline| {
+            let timer = cx
+                .background_executor()
+                .timer(deadline.saturating_duration_since(Instant::now()));
+            let wake = self.wake.clone();
+            cx.spawn(async move |_, _| {
+                timer.await;
+                background::notify(&wake);
+            })
+        });
+    }
+
+    fn resume_frame_position(&mut self, cx: &mut Context<Self>) {
+        if self.core.frame_context().is_none() {
+            self.frame_controls = None;
+            self.frame_deadline = None;
+            return;
+        }
+        if let Some(deadline) = self.core.resume_frame_position(Instant::now()) {
+            self.arm_frame_deadline(Some(deadline), cx);
+        }
+    }
+
+    fn frame_form(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use super::{
+            frame_capture::{format_duration, scrubber_maximum},
+            frame_position::{Scrubbed, Scrubber},
+            text_input::{Changed, Settled, TextInput},
+        };
+        use crate::{app::frame_capture::PositionSettle, frame_capture::model::FramePosition};
+        let Some((media, editor)) = self.core.frame_context() else {
+            return div();
+        };
+        let Some(video) = media.video_streams.first() else {
+            return components::centered_state(
+                components::StateIcon::Unavailable,
+                "No video track",
+                "Choose a source with a video track to capture a frame.",
+                None,
+                palette,
+            );
+        };
+        let session = editor.session_id;
+        let text = editor.timestamp_text().to_owned();
+        let duration = media.duration;
+        let value = editor
+            .displayed_position()
+            .display_timestamp()
+            .milliseconds();
+        let valid = editor.valid_position(media).is_some();
+        let feedback = if valid {
+            None
+        } else {
+            Some(
+                match text.parse::<crate::frame_capture::model::FrameTimestamp>() {
+                    Ok(timestamp) => crate::frame_capture::validation::validate_frame_position(
+                        FramePosition::from(timestamp),
+                        duration,
+                    )
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| {
+                        "The selected frame is outside the source duration.".to_owned()
+                    }),
+                    Err(error) => error.to_string(),
+                },
+            )
+        };
+        let (width, height) = (
+            video.width.unwrap_or(640).max(1),
+            video.height.unwrap_or(360).max(1),
+        );
+        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        if self
+            .frame_controls
+            .as_ref()
+            .is_none_or(|controls| controls.session != session)
+        {
+            let input = cx.new(|cx| TextInput::new_timestamp(text.clone(), window, cx));
+            let scrubber = cx.new(Scrubber::new);
+            let changed = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
+                if root.can_navigate()
+                    && root
+                        .core
+                        .frame_context()
+                        .is_some_and(|(_, editor)| editor.session_id == session)
+                {
+                    let deadline = root.core.edit_frame_position(
+                        session,
+                        Some(change.0.clone()),
+                        None,
+                        PositionSettle::Debounced,
+                        Instant::now(),
+                    );
+                    root.arm_frame_deadline(deadline, cx);
+                    cx.notify();
+                }
+            });
+            let settled = cx.subscribe(&input, move |root, _, _: &Settled, cx| {
+                if root.can_navigate()
+                    && root
+                        .core
+                        .frame_context()
+                        .is_some_and(|(_, editor)| editor.session_id == session)
+                {
+                    let deadline = root.core.edit_frame_position(
+                        session,
+                        None,
+                        None,
+                        PositionSettle::Immediate,
+                        Instant::now(),
+                    );
+                    root.arm_frame_deadline(deadline, cx);
+                    cx.notify();
+                }
+            });
+            let scrubbed = cx.subscribe(&scrubber, move |root, _, change: &Scrubbed, cx| {
+                if root.can_navigate()
+                    && root
+                        .core
+                        .frame_context()
+                        .is_some_and(|(_, editor)| editor.session_id == session)
+                {
+                    let deadline = root.core.edit_frame_position(
+                        session,
+                        None,
+                        Some(change.0),
+                        change.1,
+                        Instant::now(),
+                    );
+                    root.arm_frame_deadline(deadline, cx);
+                    cx.notify();
+                }
+            });
+            self.frame_controls = Some(FramePositionControls {
+                session,
+                input,
+                scrubber,
+                _subscriptions: [changed, settled, scrubbed],
+            });
+        }
+        let controls = self
+            .frame_controls
+            .as_ref()
+            .expect("frame controls initialized");
+        controls
+            .input
+            .update(cx, |input, _| input.sync(&text, enabled, palette));
+        let maximum = duration.and_then(scrubber_maximum).unwrap_or(0);
+        controls.scrubber.update(cx, |scrubber, _| {
+            scrubber.sync(value, maximum, enabled, palette)
+        });
+        // Reserve a compact, aspect-correct region now; U05.2 supplies the actual image.
+        let preview_width =
+            (f32::from(window.viewport_size().width) - M.inset * 2. - M.related).max(1.);
+        let preview_size =
+            super::layout::live_preview_size(preview_width, [width as usize, height as usize]);
+        let preview = div().flex().justify_center().w_full().child(
+            div()
+                .w(px(preview_size.x))
+                .h(px(preview_size.y))
+                .border(px(M.rule))
+                .border_color(rgba(palette.separator()))
+                .rounded(px(M.radius))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    components::inline_message("Preview not available yet", palette).text_center(),
+                ),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(px(M.related))
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(M.compact))
+                    .child(components::section_header("Position", []))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(M.compact))
+                            .child(div().w(px(155.)).child(controls.input.clone()))
+                            .child(components::inline_message(
+                                duration.map_or_else(
+                                    || "Duration unknown".to_owned(),
+                                    |duration| format!("/ {}", format_duration(duration)),
+                                ),
+                                palette,
+                            )),
+                    )
+                    .children((maximum > 0).then(|| controls.scrubber.clone()))
+                    .children(feedback.map(|message| components::inline_message(message, palette))),
+            )
+            .child(components::separator(palette))
+            .child(components::inline_message(
+                "Frame stepping, output and clipboard capture are not available yet.",
+                palette,
+            ))
+    }
+
     fn operation_form(
         &mut self,
         operation: Operation,
@@ -2090,7 +2320,16 @@ impl ApolloRoot {
                     window.remove_window();
                 }
             }
-        } else if self.core.poll_background(|| progress.begin()) {
+        } else {
+            let changed = self.core.poll_background(|| progress.begin());
+            self.resume_frame_position(cx);
+            let wake = self.wake.clone();
+            let frame_changed = self
+                .core
+                .poll_frame_position(Instant::now(), move || background::notify(&wake));
+            if !changed && !frame_changed {
+                return;
+            }
             if self.can_navigate()
                 && self.core.queue_origin().is_some()
                 && let Some(focused) = window.focused(cx)
@@ -2435,7 +2674,12 @@ impl Render for ApolloRoot {
                     })
                     .unwrap_or_else(div);
                 let header = shell::header(identity, Some(selector), palette);
-                if matches!(
+                if active_operation == Operation::FrameCapture
+                    && self.core.discovery.ready().is_some()
+                {
+                    let body = self.frame_form(palette, window, cx);
+                    (header, body, div())
+                } else if matches!(
                     active_operation,
                     Operation::Remux
                         | Operation::AudioMix

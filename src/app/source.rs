@@ -26,6 +26,7 @@ pub(crate) struct SourceSession {
     pub(crate) remux: Option<crate::remux::draft::RemuxDraft>,
     pub(crate) audio_mix: Option<crate::audio_mix::draft::AudioMixDraft>,
     pub(crate) upscale: Option<crate::upscale::draft::UpscaleDraft>,
+    pub(crate) frame_capture: Option<super::frame_capture::FrameCaptureEditorState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,15 @@ impl SourceSession {
         &mut self,
     ) -> Option<(&MediaFile, &mut crate::upscale::draft::UpscaleDraft)> {
         Some((self.intake.current()?, self.upscale.as_mut()?))
+    }
+    #[cfg(any(windows, test))]
+    pub(crate) fn frame_capture_mut(
+        &mut self,
+    ) -> Option<(
+        &MediaFile,
+        &mut super::frame_capture::FrameCaptureEditorState,
+    )> {
+        Some((self.intake.current()?, self.frame_capture.as_mut()?))
     }
     pub(crate) fn current_with_identity(&self) -> Option<(&SourceIdentity, &MediaFile)> {
         self.intake.current_with_identity()
@@ -193,6 +203,13 @@ impl SourceSession {
             .current()
             .map(crate::audio_mix::draft::AudioMixDraft::new);
         self.upscale = self.current().map(crate::upscale::draft::UpscaleDraft::new);
+        self.frame_capture = self.current_with_identity().map(|(identity, media)| {
+            super::frame_capture::FrameCaptureEditorState::new(
+                self.session_id.expect("published source session"),
+                Some(identity.clone()),
+                media,
+            )
+        });
         self.clear_error();
     }
 
@@ -210,6 +227,7 @@ impl SourceSession {
         self.remux = None;
         self.audio_mix = None;
         self.upscale = None;
+        self.frame_capture = None;
         self.clear_error();
     }
 
