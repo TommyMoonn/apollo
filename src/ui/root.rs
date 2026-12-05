@@ -150,7 +150,8 @@ struct FramePositionControls {
     session: u64,
     input: gpui::Entity<super::text_input::TextInput>,
     scrubber: gpui::Entity<super::frame_position::Scrubber>,
-    _subscriptions: [gpui::Subscription; 3],
+    step: gpui::Entity<super::dropdown::Dropdown>,
+    _subscriptions: [gpui::Subscription; 4],
 }
 struct ApolloRoot {
     core: Application,
@@ -1519,6 +1520,7 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use super::{
+            dropdown::{Dropdown, Selected},
             frame_capture::{format_duration, scrubber_maximum},
             frame_position::{Scrubbed, Scrubber},
             text_input::{Changed, Settled, TextInput},
@@ -1575,57 +1577,110 @@ impl ApolloRoot {
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
         let stepping = editor.pending_step.is_some();
         let step_error = editor.step_error.as_ref().map(ToString::to_string);
+        const STEPS: [FrameStep; 4] = [
+            FrameStep::One,
+            FrameStep::Two,
+            FrameStep::Five,
+            FrameStep::Ten,
+        ];
+        const STEP_LABELS: [&str; 4] = ["1 frame", "2 frames", "5 frames", "10 frames"];
+        const PREVIOUS_LABELS: [&str; 4] = ["-1", "-2", "-5", "-10"];
+        const NEXT_LABELS: [&str; 4] = ["+1", "+2", "+5", "+10"];
+        let step = editor.selection.step();
+        let step_index = STEPS.iter().position(|&choice| choice == step).unwrap_or(0);
+        let tools_ready = self.core.discovery.ready().is_some();
+        // Retain both single-frame and ten-frame shortcuts at the default increment,
+        // without showing duplicate actions when the selected increment is ten.
+        let quick_index = if step == FrameStep::Ten { 0 } else { 3 };
+        let quick_step = STEPS[quick_index];
         let step_buttons = [
             (
-                "-10",
-                "Previous 10 frames",
+                "frame-previous-quick",
+                PREVIOUS_LABELS[quick_index],
+                format!("Previous {}", STEP_LABELS[quick_index]),
                 FrameDirection::Previous,
-                FrameStep::Ten,
+                quick_step,
+                &PREVIOUS_LABELS[..],
             ),
             (
-                "-1",
-                "Previous frame",
+                "frame-previous",
+                PREVIOUS_LABELS[step_index],
+                format!("Previous {}", STEP_LABELS[step_index]),
                 FrameDirection::Previous,
-                FrameStep::One,
+                step,
+                &PREVIOUS_LABELS[..],
             ),
-            ("+1", "Next frame", FrameDirection::Next, FrameStep::One),
             (
-                "+10",
-                "Next 10 frames",
+                "frame-next",
+                NEXT_LABELS[step_index],
+                format!("Next {}", STEP_LABELS[step_index]),
                 FrameDirection::Next,
-                FrameStep::Ten,
+                step,
+                &NEXT_LABELS[..],
+            ),
+            (
+                "frame-next-quick",
+                NEXT_LABELS[quick_index],
+                format!("Next {}", STEP_LABELS[quick_index]),
+                FrameDirection::Next,
+                quick_step,
+                &NEXT_LABELS[..],
             ),
         ]
-        .map(|(label, description, direction, step)| {
-            let mut button = Button::new(description, label, Tone::Standard);
-            if enabled
-                && self.core.discovery.ready().is_some()
-                && editor.can_step(media, direction, step)
-            {
-                button.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
-                        if !root.can_navigate() {
-                            return;
-                        }
-                        let wake = root.wake.clone();
-                        if root.core.request_frame_step(
-                            session,
-                            direction,
-                            step,
-                            Instant::now(),
-                            move || background::notify(&wake),
-                        ) {
-                            background::notify(&root.wake);
-                            cx.notify();
-                        }
-                    })));
-            }
-            components::with_tooltip(
-                button.render(palette, window).aria_label(description),
-                description,
-                palette,
-            )
-        });
+        .map(
+            |(id, label, description, direction, amount, alternatives)| {
+                let mut button = Button::new(id, label, Tone::Standard);
+                button.alternate_labels = alternatives;
+                let reason = if !enabled || !tools_ready {
+                    Some("Frame navigation unavailable")
+                } else if stepping {
+                    Some("Finding nearby frames")
+                } else if !valid {
+                    Some("Enter a valid timestamp first")
+                } else if editor.source_identity.is_none() {
+                    Some("Source identity unavailable")
+                } else if !editor.can_step(media, direction, amount) {
+                    Some(match direction {
+                        FrameDirection::Previous => "Not enough previous frames",
+                        FrameDirection::Next => "Not enough following frames",
+                    })
+                } else {
+                    None
+                };
+                if reason.is_none() {
+                    button.state =
+                        ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                            if !root.can_navigate() {
+                                return;
+                            }
+                            let wake = root.wake.clone();
+                            if root.core.request_frame_step(
+                                session,
+                                direction,
+                                amount,
+                                Instant::now(),
+                                move || background::notify(&wake),
+                            ) {
+                                background::notify(&root.wake);
+                                cx.notify();
+                            }
+                        })));
+                }
+                let tooltip = reason.map_or_else(
+                    || description.clone(),
+                    |reason| format!("{description}: {reason}"),
+                );
+                components::with_tooltip(
+                    button
+                        .render(palette, window)
+                        .aria_label(description)
+                        .aria_description(tooltip.clone()),
+                    tooltip,
+                    palette,
+                )
+            },
+        );
+        let [previous_quick, previous, next, next_quick] = step_buttons;
         if self
             .frame_controls
             .as_ref()
@@ -1633,6 +1688,15 @@ impl ApolloRoot {
         {
             let input = cx.new(|cx| TextInput::new_timestamp(text.clone(), window, cx));
             let scrubber = cx.new(Scrubber::new);
+            let step = cx.new(|cx| Dropdown::new("Frame step", &STEP_LABELS, step_index, cx));
+            let step_changed = cx.subscribe(&step, move |root, _, choice: &Selected, cx| {
+                if let Some(&step) = STEPS.get(choice.0)
+                    && root.can_navigate()
+                    && root.core.select_frame_step(session, step)
+                {
+                    cx.notify();
+                }
+            });
             let changed = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
                 if root.can_navigate()
                     && root
@@ -1691,7 +1755,8 @@ impl ApolloRoot {
                 session,
                 input,
                 scrubber,
-                _subscriptions: [changed, settled, scrubbed],
+                step,
+                _subscriptions: [changed, settled, scrubbed, step_changed],
             });
         }
         let controls = self
@@ -1701,6 +1766,9 @@ impl ApolloRoot {
         controls
             .input
             .update(cx, |input, _| input.sync(&text, enabled, palette));
+        controls.step.update(cx, |dropdown, cx| {
+            dropdown.sync(step_index, enabled && tools_ready && !stepping, palette, cx)
+        });
         let maximum = duration.and_then(scrubber_maximum).unwrap_or(0);
         controls.scrubber.update(cx, |scrubber, _| {
             scrubber.sync(value, maximum, enabled, palette)
@@ -1731,14 +1799,27 @@ impl ApolloRoot {
                     .gap(px(M.compact))
                     .child(components::section_header(
                         "Position",
-                        stepping.then(|| {
-                            components::spinner(
-                                "frame-index-loading",
-                                "Finding frames",
-                                palette,
-                                !cx.reduce_motion(),
-                            )
-                        }),
+                        [div()
+                            .id("frame-index-slot")
+                            .size(px(M.compact_height))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(stepping.then(|| {
+                                components::with_tooltip(
+                                    div()
+                                        .id("frame-index-loading")
+                                        .role(gpui::Role::ProgressIndicator)
+                                        .aria_label("Finding nearby frames")
+                                        .child(components::spinner_icon(
+                                            "frame-index-spin",
+                                            palette.foreground,
+                                            !cx.reduce_motion(),
+                                        )),
+                                    "Finding nearby frames",
+                                    palette,
+                                )
+                            }))],
                     ))
                     .child(
                         div()
@@ -1779,13 +1860,12 @@ impl ApolloRoot {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(M.compact))
-                                    .child(
-                                        TextRole::Secondary
-                                            .apply(div())
-                                            .text_color(rgba(palette.secondary()))
-                                            .child("Frames"),
-                                    )
-                                    .children(step_buttons),
+                                    .flex_wrap()
+                                    .child(previous_quick)
+                                    .child(previous)
+                                    .child(controls.step.clone())
+                                    .child(next)
+                                    .child(next_quick),
                             ),
                     )
                     .children((maximum > 0).then(|| controls.scrubber.clone()))

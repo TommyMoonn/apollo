@@ -342,13 +342,22 @@ impl FrameCaptureEditorState {
         media: &MediaFile,
         direction: FrameDirection,
     ) -> Option<FrameNavigation> {
+        self.request_step_by(media, direction, self.selection.step())
+    }
+
+    fn request_step_by(
+        &mut self,
+        media: &MediaFile,
+        direction: FrameDirection,
+        step: FrameStep,
+    ) -> Option<FrameNavigation> {
         self.source_identity.as_ref()?;
         let origin = self.selection.valid_position(media)?;
         self.step_error = None;
         self.pending_step = Some(PendingFrameStep {
             origin,
             direction,
-            step: self.selection.step(),
+            step,
             queries: 0,
         });
         self.pending_outcome()
@@ -692,7 +701,25 @@ impl super::Application {
         )
     }
 
-    /// Direct frame steps use the same exact index and pending origin as the retained editor.
+    pub(crate) fn select_frame_step(&mut self, session: u64, step: FrameStep) -> bool {
+        if self.is_closing()
+            || self.source.is_inspecting()
+            || !self.frame_context().is_some_and(|(media, editor)| {
+                editor.session_id == session
+                    && !media.video_streams.is_empty()
+                    && editor.pending_step.is_none()
+            })
+        {
+            return false;
+        }
+        let Some((_, editor)) = self.source.frame_capture_mut() else {
+            return false;
+        };
+        editor.selection.set_step(step);
+        true
+    }
+
+    /// A direct shortcut does not change the selected increment for subsequent steps.
     pub(crate) fn request_frame_step(
         &mut self,
         session: u64,
@@ -713,8 +740,7 @@ impl super::Application {
         let Some((media, editor)) = self.source.frame_capture_mut() else {
             return false;
         };
-        editor.selection.set_step(step);
-        editor.request_step(media, direction);
+        editor.request_step_by(media, direction, step);
         self.advance_frame_step(now, wake);
         true
     }
