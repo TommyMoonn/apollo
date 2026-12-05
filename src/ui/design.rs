@@ -152,6 +152,9 @@ pub struct Metrics {
     pub icon_size: f32,
     pub spinner_size: f32,
     pub progress_height: f32,
+    pub header_identity_min_width: f32,
+    pub state_content_max_width: f32,
+    pub state_icon_size: f32,
 }
 
 pub const METRICS: Metrics = Metrics {
@@ -174,6 +177,9 @@ pub const METRICS: Metrics = Metrics {
     icon_size: 12.,
     spinner_size: 16.,
     progress_height: 30.,
+    header_identity_min_width: 160.,
+    state_content_max_width: 420.,
+    state_icon_size: 24.,
 };
 
 pub const SURFACE_MOTION_MS: u64 = 120;

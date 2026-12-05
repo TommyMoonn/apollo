@@ -1583,7 +1583,13 @@ impl ApolloRoot {
         let Some((session, format_index, directory, stem, editable_name, feedback)) = snapshot
         else {
             return (
-                components::inline_message("The source is no longer available.", palette),
+                components::centered_state(
+                    components::StateIcon::Error,
+                    "Source unavailable",
+                    "Return to file selection or the queue and choose a source.",
+                    None,
+                    palette,
+                ),
                 div(),
             );
         };
@@ -2176,27 +2182,18 @@ impl ApolloRoot {
                             }
                         })));
                 }
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .min_w_0()
-                    .gap(px(M.related))
-                    .child(components::status("Media tools unavailable", palette, None))
-                    .child({
-                        let error = crate::media::error::MediaError::from_tools_error(error);
-                        components::inline_message(
-                            format!(
-                                "{} {}",
-                                error.message(),
-                                error.guidance().unwrap_or_default()
-                            ),
-                            palette,
-                        )
-                    })
-                    .child(
-                        div().child(retry.render(palette, window).track_focus(&self.retry_focus)),
-                    )
+                let error = crate::media::error::MediaError::from_tools_error(error);
+                components::centered_state(
+                    components::StateIcon::Error,
+                    "Media tools unavailable",
+                    format!(
+                        "{} {}",
+                        error.message(),
+                        error.guidance().unwrap_or_default()
+                    ),
+                    Some(retry.render(palette, window).track_focus(&self.retry_focus)),
+                    palette,
+                )
             }
         }
     }
@@ -2238,24 +2235,20 @@ impl ApolloRoot {
                         window.remove_window();
                     }
                 })));
-                content
-                    .child(components::empty_state(
-                        "A job failed while closing",
-                        "Check the diagnostic before exiting. Existing output files are kept.",
-                        palette,
-                    ))
-                    .children(self.core.shutdown_failure().map(|error| {
-                        TextRole::Secondary
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .w_full()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(error.to_string())
-                    }))
-                    .child(
-                        div().child(exit.render(palette, window).track_focus(&self.dialog_focus)),
-                    )
+                let mut message =
+                    "Existing output files are kept. Check the diagnostic before exiting."
+                        .to_owned();
+                if let Some(error) = self.core.shutdown_failure() {
+                    message.push_str("\n\n");
+                    message.push_str(&error.to_string());
+                }
+                components::centered_state(
+                    components::StateIcon::Error,
+                    "A job failed while closing",
+                    message,
+                    Some(exit.render(palette, window).track_focus(&self.dialog_focus)),
+                    palette,
+                )
             }
             ExitState::Open => content,
         }
@@ -2352,7 +2345,7 @@ impl Render for ApolloRoot {
                 root.navigate(Application::enter_settings, window, cx)
             })));
         }
-        let mut back = Button::new("shell-back", "Back", Tone::Standard);
+        let mut back = Button::new("shell-back", "Back", Tone::Quiet);
         if self.can_navigate() {
             back.state = ActionState::Enabled(Box::new(
                 cx.listener(|root, _, window, cx| root.back(window, cx)),
@@ -2361,6 +2354,9 @@ impl Render for ApolloRoot {
         let route = self.core.navigation();
         let landing = route == NavigationState::NoSource;
         let animate = !cx.reduce_motion();
+        let landing_error = landing
+            && landing_content(&self.core) == LandingContent::Ready
+            && self.core.source.error().is_some();
         let (header, surface, footer) = match route {
             NavigationState::NoSource => (
                 div().flex().justify_center().child(file_intake::wordmark()),
@@ -2374,7 +2370,20 @@ impl Render for ApolloRoot {
                     LandingContent::Discovering | LandingContent::ToolsUnavailable => {
                         self.discovery_view(palette, window, cx)
                     }
-                    LandingContent::Ready => file_intake::landing(open, palette),
+                    LandingContent::Ready => match self.core.source.error() {
+                        Some(error) => components::centered_state(
+                            components::StateIcon::Error,
+                            "Could not open files",
+                            format!(
+                                "{} {}",
+                                error.message(),
+                                error.guidance().unwrap_or_default()
+                            ),
+                            Some(open),
+                            palette,
+                        ),
+                        None => file_intake::landing(open, palette),
+                    },
                 },
                 shell::navigation_actions(queue, settings, palette, window),
             ),
@@ -2403,14 +2412,17 @@ impl Render for ApolloRoot {
                     }
                     button.render(palette, window)
                 }));
-                let header = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(M.related))
-                    .children(self.core.source.current().map(|media| {
-                        file_intake::summary(
-                            super::workspace::WorkspacePresentation::new(media),
+                let identity = self
+                    .core
+                    .source
+                    .current()
+                    .map(|media| {
+                        let presentation = super::workspace::WorkspacePresentation::new(media);
+                        shell::header_row(
                             Some(close),
+                            presentation.file_name,
+                            TextRole::SectionHeading,
+                            presentation.metadata,
                             div()
                                 .flex()
                                 .flex_wrap()
@@ -2420,9 +2432,9 @@ impl Render for ApolloRoot {
                                 .child(shell::navigation_actions(queue, settings, palette, window)),
                             palette,
                         )
-                    }))
-                    .child(selector)
-                    .child(components::separator(palette));
+                    })
+                    .unwrap_or_else(div);
+                let header = shell::header(identity, Some(selector), palette);
                 if matches!(
                     active_operation,
                     Operation::Remux
@@ -2438,9 +2450,11 @@ impl Render for ApolloRoot {
                     let surface = if self.core.discovery.ready().is_none() {
                         self.discovery_view(palette, window, cx)
                     } else {
-                        components::empty_state(
+                        components::centered_state(
+                            components::StateIcon::Unavailable,
                             active_operation.label(),
-                            "This operation is unavailable during the UI migration.",
+                            "This operation is not available in the new interface yet.",
+                            None,
                             palette,
                         )
                     };
@@ -2461,23 +2475,29 @@ impl Render for ApolloRoot {
                         animate,
                     )
                 } else {
-                    components::inline_message(
-                        "Batch configuration and submission are unavailable during the UI migration.",
+                    components::centered_state(
+                        components::StateIcon::Unavailable,
+                        "Batch setup unavailable",
+                        "Batch configuration and submission have not been migrated yet.",
+                        None,
                         palette,
                     )
                 };
-                let footer = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(M.action_gap))
-                    .child(back.render(palette, window))
-                    .child(shell::navigation_actions(queue, settings, palette, window));
                 (
-                    components::page_title(format!("{count} files selected")),
+                    shell::header(
+                        shell::header_row(
+                            Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                            format!("{count} files selected"),
+                            TextRole::PageTitle,
+                            None,
+                            shell::navigation_actions(queue, settings, palette, window),
+                            palette,
+                        ),
+                        None,
+                        palette,
+                    ),
                     surface,
-                    footer,
+                    div(),
                 )
             }
             NavigationState::Queue { .. } => {
@@ -2604,7 +2624,6 @@ impl Render for ApolloRoot {
                 } else {
                     None
                 };
-                back.tone = Tone::Quiet;
                 let back = back.render_icon(components::ActionIcon::Back, palette, window);
                 let back = if self.can_navigate() {
                     back.track_focus(&self.queue_back_focus)
@@ -2665,30 +2684,53 @@ impl Render for ApolloRoot {
                 )
             }
             NavigationState::Settings { .. } => (
-                components::page_title("Settings"),
-                components::inline_message(
-                    "Appearance and settings controls are unavailable during the UI migration.",
+                shell::header(
+                    shell::header_row(
+                        Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                        "Settings",
+                        TextRole::PageTitle,
+                        None,
+                        div(),
+                        palette,
+                    ),
+                    None,
                     palette,
                 ),
-                components::action_bar(palette, [back.render(palette, window)]),
+                components::centered_state(
+                    components::StateIcon::Unavailable,
+                    "Settings unavailable",
+                    "Appearance and preferences are not available in the new interface yet.",
+                    None,
+                    palette,
+                ),
+                div(),
             ),
             NavigationState::QueueEdit { .. } => {
                 let edit = self.core.queue_edit();
-                let header = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(M.related))
-                    .child(components::page_title("Edit settings"))
-                    .children(edit.map(|edit| {
-                        file_intake::summary(
-                            super::workspace::WorkspacePresentation::new(&edit.media),
-                            None,
-                            div(),
-                            palette,
-                        )
-                        .child(components::heading(edit.active_operation.label()))
-                    }))
-                    .child(components::separator(palette));
+                let subtitle = edit.map(|edit| {
+                    let presentation = super::workspace::WorkspacePresentation::new(&edit.media);
+                    match presentation.metadata {
+                        Some(metadata) => format!("{} · {metadata}", presentation.file_name),
+                        None => presentation.file_name,
+                    }
+                });
+                let header = shell::header(
+                    shell::header_row(
+                        Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                        "Edit settings",
+                        TextRole::PageTitle,
+                        subtitle,
+                        div(),
+                        palette,
+                    ),
+                    edit.map(|edit| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(components::heading(edit.active_operation.label()))
+                    }),
+                    palette,
+                );
                 if let Some(operation) =
                     edit.map(|edit| edit.active_operation).filter(|operation| {
                         matches!(
@@ -2716,8 +2758,11 @@ impl Render for ApolloRoot {
                     }
                     (
                         header,
-                        components::inline_message(
-                            "This operation editor is unavailable during the UI migration.",
+                        components::centered_state(
+                            components::StateIcon::Unavailable,
+                            "Operation editor unavailable",
+                            "This operation cannot be edited in the new interface yet.",
+                            None,
                             palette,
                         ),
                         components::action_bar(palette, [cancel.render(palette, window)]),
@@ -2725,9 +2770,16 @@ impl Render for ApolloRoot {
                 }
             }
             NavigationState::BatchEdit => (
-                components::page_title("Editor"),
-                components::inline_message(
-                    "This editor is unavailable during the UI migration.",
+                shell::header(
+                    shell::header_row(None, "Editor", TextRole::PageTitle, None, div(), palette),
+                    None,
+                    palette,
+                ),
+                components::centered_state(
+                    components::StateIcon::Unavailable,
+                    "Batch editor unavailable",
+                    "Shared and individual batch settings have not been migrated yet.",
+                    None,
                     palette,
                 ),
                 div(),
@@ -2763,24 +2815,23 @@ impl Render for ApolloRoot {
                 .w_full()
                 .min_w_0()
                 .gap(px(M.related))
-                .when(
-                    landing
-                        || (route == NavigationState::BatchSetup && self.core.batch_inspecting()),
-                    |surface| surface.items_center().justify_center(),
-                )
+                // Centered states grow to fill the body; ready forms and inline
+                // feedback retain their intrinsic height in the scroll region.
                 .child(surface)
                 .children(
-                    (landing || has_source || matches!(route, NavigationState::Queue { .. }))
-                        .then(|| self.core.source.error())
-                        .flatten()
-                        .map(|error| {
-                            let message = format!(
-                                "{} {}",
-                                error.message(),
-                                error.guidance().unwrap_or_default()
-                            );
-                            components::inline_message(message, palette)
-                        }),
+                    ((!landing_error && landing)
+                        || has_source
+                        || matches!(route, NavigationState::Queue { .. }))
+                    .then(|| self.core.source.error())
+                    .flatten()
+                    .map(|error| {
+                        let message = format!(
+                            "{} {}",
+                            error.message(),
+                            error.guidance().unwrap_or_default()
+                        );
+                        components::inline_message(message, palette)
+                    }),
                 )
                 .children(self.settings_error.as_ref().map(|error| {
                     let mut feedback = div()

@@ -451,6 +451,7 @@ mod view {
     use crate::ui::{
         components::{self, ActionState, Button, Tone},
         design::{METRICS as M, Palette, TextRole},
+        shell,
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
 
@@ -462,20 +463,16 @@ mod view {
         controls: Controls,
         palette: Palette,
     ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(M.related))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(M.related))
-                    .child(back.flex_shrink_0())
-                    .child(components::page_title("Queue").flex_1().min_w_0())
-                    .child(add.flex_shrink_0()),
-            )
-            .child(
+        shell::header(
+            shell::header_row(
+                Some(back),
+                "Queue",
+                TextRole::PageTitle,
+                Some(summary(queue.jobs())),
+                div().child(add),
+                palette,
+            ),
+            Some(
                 div()
                     .flex()
                     .items_center()
@@ -483,40 +480,32 @@ mod view {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap(px(M.related))
+                            .gap(px(M.compact))
                             .flex_1()
                             .min_w_0()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(M.compact))
+                                    .size(px(8.))
+                                    .rounded_full()
                                     .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .size(px(8.))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(rgba(controls.status.color(palette))),
-                                    )
-                                    .child(
-                                        TextRole::Status
-                                            .apply(div())
-                                            .child(controls.status.label()),
-                                    ),
+                                    .bg(rgba(controls.status.color(palette))),
                             )
-                            .child(
-                                TextRole::Secondary
+                            .child(components::with_tooltip(
+                                TextRole::Status
                                     .apply(div())
-                                    .text_color(rgba(palette.secondary()))
-                                    .child(summary(queue.jobs())),
-                            ),
+                                    .id("scheduler-status")
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(controls.status.label()),
+                                controls.status.label(),
+                                palette,
+                            )),
                     )
                     .child(primary),
-            )
-            .child(components::separator(palette))
+            ),
+            palette,
+        )
     }
     pub(crate) struct BodyState<'a> {
         pub active_cancel: Option<Stateful<Div>>,
@@ -541,16 +530,22 @@ mod view {
             row_error,
         } = state;
         let jobs = queue.jobs();
-        if jobs.is_empty() && action_error.is_none() {
+        if jobs.is_empty() {
             return div()
                 .flex()
                 .flex_col()
-                .justify_center()
-                .flex_1()
+                .flex_auto()
+                .flex_shrink_0()
                 .w_full()
-                .child(components::empty_state(
-                    "No jobs yet",
-                    "Go back to select a source or add files.",
+                .gap(px(M.related))
+                .children(
+                    action_error.map(|error| components::inline_message(error.to_owned(), palette)),
+                )
+                .child(components::centered_state(
+                    components::StateIcon::Queue,
+                    "Queue is empty",
+                    "Choose a source and add a job to get started.",
+                    None,
                     palette,
                 ));
         }
@@ -608,7 +603,7 @@ mod view {
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
-                            .child(components::heading(section.title()))
+                            .child(components::section_header(section.title(), []))
                             .children(
                                 (section == Section::Waiting)
                                     .then(|| {

@@ -2,11 +2,11 @@
 //! body space; otherwise the page itself is the only scroll owner.
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{Div, Stateful, Window, div, prelude::*, px};
+use gpui::{Div, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 
 use super::{
-    components::{ActionIcon, Button},
-    design::{METRICS as M, Palette},
+    components::{self, ActionIcon, Button},
+    design::{METRICS as M, Palette, TextRole},
 };
 
 pub fn navigation_actions(
@@ -23,6 +23,85 @@ pub fn navigation_actions(
         .gap(px(M.action_gap))
         .child(queue.render(palette, window))
         .child(settings.render_icon(ActionIcon::Settings, palette, window))
+}
+
+/// One identity geometry for navigable surfaces, independent of title role or
+/// the presence of metadata. Actions reflow as a group rather than moving the back arrow.
+pub fn header_row(
+    back: Option<Stateful<Div>>,
+    title: impl Into<SharedString>,
+    title_role: TextRole,
+    subtitle: Option<String>,
+    actions: Div,
+    palette: Palette,
+) -> Div {
+    let title = title.into();
+    let title_height = TextRole::PageTitle.resolve().line_height;
+    let identity_height = title_height + M.tight + TextRole::Secondary.resolve().line_height;
+    let identity = div()
+        .flex()
+        .items_center()
+        .gap(px(M.compact))
+        .flex_1()
+        .min_w(px(M.header_identity_min_width))
+        .min_h(px(identity_height))
+        .children(back)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .gap(px(M.tight))
+                .child(
+                    div().flex().items_center().min_h(px(title_height)).child(
+                        components::with_tooltip(
+                            title_role
+                                .apply(div())
+                                .id("page-identity")
+                                .min_w_0()
+                                .truncate()
+                                .child(title.clone()),
+                            title.to_string(),
+                            palette,
+                        ),
+                    ),
+                )
+                .children(subtitle.map(|subtitle| {
+                    components::with_tooltip(
+                        TextRole::Secondary
+                            .apply(div())
+                            .id("page-subtitle")
+                            .text_color(rgba(palette.secondary()))
+                            .truncate()
+                            .child(subtitle.clone()),
+                        subtitle,
+                        palette,
+                    )
+                })),
+        );
+    div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .w_full()
+        .min_w_0()
+        .gap(px(M.related))
+        .child(identity)
+        .child(actions.flex_shrink_0().max_w_full().ml_auto())
+}
+
+/// All navigable pages use the same chrome spacing and rule. A toolbar, when
+/// present, keeps a control-height row and grows only when its content wraps.
+pub fn header(identity: Div, toolbar: Option<Div>, palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(M.related))
+        .child(identity)
+        .children(toolbar.map(|row| row.min_h(px(M.primary_height)).w_full().min_w_0()))
+        .child(components::separator(palette))
 }
 
 /// Keep the actual measured chrome, not estimates based on filename lengths or

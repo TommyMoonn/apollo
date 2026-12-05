@@ -456,10 +456,6 @@ pub(super) fn track_choice(
     with_tooltip(row, accessible, palette)
 }
 
-pub fn page_title(label: impl Into<SharedString>) -> Div {
-    TextRole::PageTitle.apply(div()).child(label.into())
-}
-
 pub fn separator(palette: Palette) -> Div {
     div()
         .w_full()
@@ -494,7 +490,7 @@ pub fn inline_message(message: impl Into<gpui::SharedString>, palette: Palette) 
         .child(message.into())
 }
 
-pub fn empty_state(title: &str, message: &str, palette: Palette) -> Div {
+fn message_block(title: &str, message: &str, palette: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -505,11 +501,83 @@ pub fn empty_state(title: &str, message: &str, palette: Palette) -> Div {
         .child(inline_message(message.to_owned(), palette))
 }
 
+/// Full-body states share the same center and readable content width. Inline
+/// validation and confirmation copy deliberately retain their own alignment.
+pub fn centered_content(content: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_auto()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .py(px(M.related))
+        .child(content)
+}
+
+#[derive(Clone, Copy)]
+pub enum StateIcon {
+    Queue,
+    Unavailable,
+    Error,
+}
+
+pub fn centered_state(
+    icon: StateIcon,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    action: Option<Stateful<Div>>,
+    palette: Palette,
+) -> Div {
+    let path = match icon {
+        StateIcon::Queue => "icons/list.svg",
+        StateIcon::Unavailable => "icons/info.svg",
+        StateIcon::Error => "icons/alert-circle.svg",
+    };
+    centered_content(
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .max_w(px(M.state_content_max_width))
+            .gap(px(M.compact))
+            .child(
+                svg()
+                    .path(path)
+                    .size(px(M.state_icon_size))
+                    .text_color(rgba(palette.secondary())),
+            )
+            .child(
+                heading(title)
+                    .text_center()
+                    .text_color(rgba(palette.foreground)),
+            )
+            .child(inline_message(message, palette).text_center())
+            .children(action.map(|action| div().mt(px(M.tight)).child(action))),
+    )
+}
+
 const SPINNER_PATH: &str = "icons/spinner.svg";
 
 /// Keep bundled glyphs in the executable, independent of the working directory.
 pub struct Assets;
 const ICON_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "icons/list.svg",
+        include_bytes!("../../assets/icons/list.svg"),
+    ),
+    (
+        "icons/info.svg",
+        include_bytes!("../../assets/icons/info.svg"),
+    ),
+    (
+        "icons/alert-circle.svg",
+        include_bytes!("../../assets/icons/alert-circle.svg"),
+    ),
     (
         SPINNER_PATH,
         include_bytes!("../../assets/icons/spinner.svg"),
@@ -592,16 +660,7 @@ pub fn centered_spinner(
     palette: Palette,
     animate: bool,
 ) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .w_full()
-        .min_w_0()
-        .min_h(px(M.compact_height))
-        .items_center()
-        .justify_center()
-        .child(spinner(id, label, palette, animate))
+    centered_content(spinner(id, label, palette, animate))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -699,6 +758,7 @@ pub fn action_bar(palette: Palette, actions: impl IntoIterator<Item = Stateful<D
                 .flex_wrap()
                 .items_center()
                 .justify_end()
+                .min_h(px(M.primary_height))
                 .gap(px(M.action_gap))
                 .children(actions),
         )
@@ -877,7 +937,7 @@ pub fn confirmation(
         .flex_col()
         .gap(px(M.related))
         .w_full()
-        .child(empty_state(title, message, palette))
+        .child(message_block(title, message, palette))
         .child(action_bar(palette, actions))
 }
 
