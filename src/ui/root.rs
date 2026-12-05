@@ -2620,7 +2620,8 @@ impl Render for ApolloRoot {
                 } else {
                     None
                 };
-                let back = back.render(palette, window);
+                back.tone = Tone::Quiet;
+                let back = back.render_icon(components::ActionIcon::Back, palette, window);
                 let back = if self.can_navigate() {
                     back.track_focus(&self.queue_back_focus)
                 } else {

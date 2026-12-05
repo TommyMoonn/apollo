@@ -1813,7 +1813,7 @@ mod tests {
     fn scheduler_controls_follow_owned_job_across_cancel_stop_and_restart() {
         use crate::{
             app::QueueAction,
-            ui::queue::{Controls, job_progress},
+            ui::queue::{Controls, SchedulerStatus, job_progress},
         };
         let directory = TestDirectory::new("queue-control-transitions");
         let (identity, media) = media(&directory, "source.mkv");
@@ -1840,9 +1840,15 @@ mod tests {
         let mut launcher = |_, _| Ok(processes.pop_front().expect("one launch per job"));
         let tools = tools(&directory);
         let controls = |queue: &MediaQueue| Controls::new(queue, true, true);
+        assert_eq!(controls(&queue).status, SchedulerStatus::Stopped);
         assert!(controls(&queue).allows(QueueAction::Start, None));
+        assert_eq!(
+            Controls::new(&queue, false, true).status,
+            SchedulerStatus::StartUnavailable
+        );
         assert!(!Controls::new(&queue, false, true).allows(QueueAction::Start, None));
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
+        assert_eq!(controls(&queue).status, SchedulerStatus::Running);
         assert!(controls(&queue).allows(QueueAction::StopAfterCurrent, None));
         assert!(controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
         assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(second_id)));
@@ -1858,7 +1864,9 @@ mod tests {
         assert!(job_progress(&queue, second_id).is_none());
         assert!(queue.stop_after_current());
         assert_eq!(controls(&queue).primary_label, "Stopping after current");
+        assert_eq!(controls(&queue).status, SchedulerStatus::Finishing);
         assert!(queue.cancel_current());
+        assert_eq!(controls(&queue).status, SchedulerStatus::Cancelling);
         assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
         assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
         assert!(!controls(&queue).allows(QueueAction::Start, None));
@@ -1870,6 +1878,7 @@ mod tests {
         );
         first_handle.set_state(MediaProcessState::Cancelled);
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(controls(&queue).status, SchedulerStatus::Stopped);
         assert!(controls(&queue).allows(QueueAction::Start, None));
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
         assert!(job_progress(&queue, first_id).is_none());
@@ -1878,12 +1887,14 @@ mod tests {
         assert!(controls(&queue).allows(QueueAction::CancelCurrent, Some(second_id)));
         assert!(queue.cancel_queue());
         assert_eq!(controls(&queue).primary_label, "Cancelling");
+        assert_eq!(controls(&queue).status, SchedulerStatus::Cancelling);
         assert_eq!(queue.run_state(), QueueRunState::Stopped);
         assert!(!controls(&queue).allows(QueueAction::Start, None));
         assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
         second_handle.set_state(MediaProcessState::Cancelled);
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
         assert_eq!(controls(&queue).primary_label, "Start queue");
+        assert_eq!(controls(&queue).status, SchedulerStatus::Idle);
         assert!(!controls(&queue).allows(QueueAction::Start, None));
         assert_eq!(queue.pending_count(), 0);
     }
@@ -2227,7 +2238,10 @@ mod tests {
 
     #[test]
     fn mixed_fifo_waits_for_encoder_discovery_and_preserves_extraction_formats() {
-        use crate::audio_mix::draft::AudioMixDraft;
+        use crate::{
+            audio_mix::draft::AudioMixDraft,
+            ui::queue::{Controls, SchedulerStatus},
+        };
         let directory = TestDirectory::new("mixed-fifo-capabilities");
         let (identity, mut media) = video_media(&directory);
         media.audio_streams[0].title = Some("Program".to_owned());
@@ -2297,6 +2311,10 @@ mod tests {
         queue.poll_with_launcher(Some(&tools), false, &mut launcher);
         assert_eq!(queue.active_job(), None);
         assert_eq!(queue.run_state(), QueueRunState::Running);
+        assert_eq!(
+            Controls::new(&queue, true, false).status,
+            SchedulerStatus::CheckingEncoders
+        );
         assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);
         assert!(!queue.start_with_launcher(&tools, false, &mut launcher));
         queue.poll_with_launcher(Some(&tools), false, &mut launcher);

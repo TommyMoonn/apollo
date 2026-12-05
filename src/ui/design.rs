@@ -50,6 +50,9 @@ impl Palette {
 }
 
 pub const DESTRUCTIVE_BORDER: u32 = 0x7e3030ff;
+pub const STATUS_POSITIVE: u32 = 0x16a34aff;
+pub const STATUS_NEGATIVE: u32 = 0xdc2626ff;
+pub const STATUS_PENDING: u32 = 0xb7791fff;
 pub const FONT_FAMILY: &str = "Geist";
 pub const WORDMARK_FAMILY: &str = "Fira Code";
 

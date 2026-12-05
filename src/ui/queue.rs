@@ -78,13 +78,52 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// Presentation state, derived from the scheduler rather than stored separately.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchedulerStatus {
+    Idle,
+    Running,
+    Stopped,
+    CheckingEncoders,
+    StartUnavailable,
+    Finishing,
+    Cancelling,
+}
+
+#[cfg(windows)]
+impl SchedulerStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Running => "Running",
+            Self::Stopped => "Stopped",
+            Self::CheckingEncoders => "Checking encoders",
+            Self::StartUnavailable => "Start unavailable",
+            Self::Finishing => "Finishing current job",
+            Self::Cancelling => "Cancelling",
+        }
+    }
+
+    fn color(self, palette: crate::ui::design::Palette) -> u32 {
+        use crate::ui::design::{STATUS_NEGATIVE, STATUS_PENDING, STATUS_POSITIVE};
+
+        match self {
+            Self::Idle => palette.faint(),
+            Self::Running => STATUS_POSITIVE,
+            Self::Stopped | Self::StartUnavailable => STATUS_NEGATIVE,
+            Self::CheckingEncoders | Self::Finishing | Self::Cancelling => STATUS_PENDING,
+        }
+    }
+}
+
 /// Derive availability from the same readiness and ownership checks used at launch.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Controls {
     pub primary_label: &'static str,
     pub primary: Option<QueueAction>,
-    pub status: &'static str,
+    pub status: SchedulerStatus,
     pub cancel_job: Option<JobId>,
     pub cancel_queue: bool,
 }
@@ -105,15 +144,7 @@ impl Controls {
         let waiting = queue.waiting_jobs().next().is_some();
         let ready = queue.next_job_ready(capabilities_ready);
         let (primary_label, primary, status) = if cancelling {
-            (
-                "Cancelling",
-                None,
-                match queue.run_state() {
-                    QueueRunState::Running => "Running",
-                    QueueRunState::StoppingAfterCurrent => "Stopping after current",
-                    QueueRunState::Stopped => "Stopped",
-                },
-            )
+            ("Cancelling", None, SchedulerStatus::Cancelling)
         } else {
             match queue.run_state() {
                 QueueRunState::Running => (
@@ -124,25 +155,29 @@ impl Controls {
                     },
                     Some(QueueAction::StopAfterCurrent),
                     if active.is_some() {
-                        "Running"
+                        SchedulerStatus::Running
                     } else {
-                        "Checking encoders"
+                        SchedulerStatus::CheckingEncoders
                     },
                 ),
                 QueueRunState::StoppingAfterCurrent => {
-                    ("Stopping after current", None, "Finishing current job")
+                    ("Stopping after current", None, SchedulerStatus::Finishing)
                 }
-                QueueRunState::Stopped if active.is_some() => ("Finishing", None, "Stopped"),
+                QueueRunState::Stopped if active.is_some() => {
+                    ("Finishing", None, SchedulerStatus::Finishing)
+                }
                 QueueRunState::Stopped => (
                     "Start queue",
                     (start_allowed && queue.can_start(capabilities_ready))
                         .then_some(QueueAction::Start),
-                    if waiting && !start_allowed {
-                        "Start unavailable"
-                    } else if waiting && !ready {
-                        "Checking encoders"
+                    if !waiting {
+                        SchedulerStatus::Idle
+                    } else if !start_allowed {
+                        SchedulerStatus::StartUnavailable
+                    } else if !ready {
+                        SchedulerStatus::CheckingEncoders
                     } else {
-                        "Stopped"
+                        SchedulerStatus::Stopped
                     },
                 ),
             }
@@ -444,12 +479,26 @@ mod view {
                     .items_center()
                     .gap(px(M.related))
                     .child(
-                        TextRole::Status
-                            .apply(div())
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(M.compact))
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(controls.status),
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(rgba(controls.status.color(palette))),
+                            )
+                            .child(
+                                TextRole::Status
+                                    .apply(div())
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(controls.status.label()),
+                            ),
                     )
                     .child(primary),
             )
@@ -941,6 +990,7 @@ mod tests {
     fn empty_application_disables_scheduler_actions() {
         let controls = Controls::for_app(&Application::default());
         assert_eq!(controls.primary_label, "Start queue");
+        assert_eq!(controls.status, SchedulerStatus::Idle);
         assert!(!controls.allows(QueueAction::Start, None));
         assert!(!controls.allows(QueueAction::CancelQueue, None));
         assert!(!controls.allows(QueueAction::CancelCurrent, Some(JobId::new(1))));
