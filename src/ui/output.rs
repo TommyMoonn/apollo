@@ -8,7 +8,7 @@ use gpui::{Div, Entity, Stateful, Window, div, prelude::*, px};
 use std::path::Path;
 
 pub(super) struct OutputRow<'a> {
-    pub format: Div,
+    pub format: Option<Div>,
     pub filename: Entity<TextInput>,
     pub extension: &'a str,
     pub extensions: &'a [&'a str],
@@ -65,7 +65,7 @@ impl OutputRow<'_> {
             .min_w_0()
             .when(narrow, |row| row.flex_col().items_start())
             .when(!narrow, |row| row.items_center())
-            .child(self.format)
+            .children(self.format)
             .child(
                 div()
                     .flex()

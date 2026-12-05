@@ -237,6 +237,14 @@ impl Application {
                 .as_ref()
                 .and_then(|draft| draft.request(media))
                 .map(QueuedOperation::AudioExtract),
+            Operation::VideoUpscale => self
+                .source
+                .upscale
+                .as_ref()
+                .and_then(|draft| {
+                    draft.request_for_capabilities(media, self.discovery.upscale_capabilities()?)
+                })
+                .map(QueuedOperation::Upscale),
             _ => None,
         };
         let Some(request) = request else {

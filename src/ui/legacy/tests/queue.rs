@@ -479,12 +479,14 @@ fn dispatch_submission(app: &mut ApolloApp, operation: Operation, process_now: b
         }
         (Operation::Remux, true) => app.handle_remux_action(RemuxSelectionAction::RemuxRequested),
         (Operation::Remux, false) => app.handle_remux_action(RemuxSelectionAction::QueueRequested),
-        (Operation::VideoUpscale, true) => {
-            app.handle_upscale_action(UpscaleSelectionAction::UpscaleRequested)
-        }
-        (Operation::VideoUpscale, false) => {
-            app.handle_upscale_action(UpscaleSelectionAction::QueueRequested)
-        }
+        (Operation::VideoUpscale, true) => app.submit_queued_operation(
+            Operation::VideoUpscale,
+            crate::app::queue::QueueSubmission::ProcessNow,
+        ),
+        (Operation::VideoUpscale, false) => app.submit_queued_operation(
+            Operation::VideoUpscale,
+            crate::app::queue::QueueSubmission::AddToQueue,
+        ),
         (Operation::AudioExtract, true) => {
             app.handle_audio_extract_action(AudioExtractSelectionAction::ExtractRequested)
         }
@@ -611,10 +613,10 @@ fn migrated_form_actions_admit_equivalent_requests_and_keep_terminal_history() {
         assert_workspace(&app.core, operation);
         assert_eq!(app.core.queue.scheduler().jobs().len(), 2);
         assert_eq!(app.core.queue_confirmation, Some(operation));
-        // Audio Extract's normal-mode egui renderer was retired in U04.1.
+        // Audio Extract and Upscale no longer have normal-mode egui renderers.
         // Keep the admission assertions for every operation, but inspect the
         // footer only for forms that still have a legacy normal-mode renderer.
-        if operation != Operation::AudioExtract {
+        if !matches!(operation, Operation::AudioExtract | Operation::VideoUpscale) {
             let context = egui::Context::default();
             fonts::install(&context);
             theme::install(&context);

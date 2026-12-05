@@ -108,6 +108,10 @@ impl UpscaleDraft {
         self.output_name.path("mp4")
     }
 
+    pub fn output_directory(&self) -> &std::path::Path {
+        self.output_name.directory()
+    }
+
     pub fn output_filename_stem(&self) -> &OsStr {
         self.output_name.stem()
     }

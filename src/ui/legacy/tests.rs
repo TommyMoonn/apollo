@@ -61,7 +61,6 @@ use crate::{
     ui::{
         audio_extract::AudioExtractSelectionAction, audio_mix::AudioMixSelectionAction, fonts,
         frame_capture::FrameCaptureSelectionAction, layout, remux::RemuxSelectionAction, theme,
-        upscale::UpscaleSelectionAction,
     },
     upscale::model::{UpscaleTarget, VideoCodec},
 };
@@ -150,22 +149,18 @@ fn running_queue_resumes_on_discovery_completion_without_process_notification() 
 }
 
 #[test]
-fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_reset() {
+fn pending_capabilities_settle_in_the_existing_workspace_without_reset() {
     use crate::media::tools::{VideoEncoderCapabilities, VideoEncoderCapability};
     use crate::upscale::model::{CpuQuality, VideoEncoderSelection};
     let (directory, path) = temp_file("pending-nvenc-workspace");
     let mut app = app();
-    let context = app.egui_context.clone();
-    fonts::install(&context);
-    theme::install(&context);
     let (wake_tx, wake_rx) = mpsc::channel();
-    context.set_request_repaint_callback(move |_| {
-        let _ = wake_tx.send(());
-    });
     let (release_tx, release_rx) = mpsc::channel();
     let (started_tx, started_rx) = mpsc::channel();
     assert!(app.core.discovery.start_with(
-        completion_wake(&context),
+        move || {
+            let _ = wake_tx.send(());
+        },
         || Ok(MediaTools::new("missing-ffmpeg", "missing-ffprobe")),
         move |_| {
             started_tx.send(std::thread::current().id()).unwrap();
@@ -187,29 +182,15 @@ fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_rese
     assert!(app.core.discovery.is_pending());
     app.load_media_path_with_probe(&path, |path| Ok(media(path)));
     app.select_tool(Operation::VideoUpscale);
-    let render = |app: &mut ApolloApp| {
-        let mut output = context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(730.0, 1000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.show_navigation(ui),
-        );
-        output.textures_delta.clear();
-        output
-    };
-    let output = render(&mut app);
-    assert!(output_contains_text(&output, "Auto (checking...)"));
-    assert!(output_contains_text(&output, "Checking NVIDIA NVENC..."));
     assert!(
         app.enqueue_current_operation(Operation::VideoUpscale)
             .unwrap()
             .is_none()
     );
-    app.handle_upscale_action(UpscaleSelectionAction::UpscaleRequested);
+    app.submit_queued_operation(
+        Operation::VideoUpscale,
+        crate::app::queue::QueueSubmission::ProcessNow,
+    );
     assert!(app.core.queue.scheduler().jobs().is_empty());
     assert_workspace(&app.core, Operation::VideoUpscale);
     app.state
@@ -218,14 +199,15 @@ fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_rese
         .unwrap()
         .selection
         .set_encoder_selection(VideoEncoderSelection::NvidiaNvenc);
-    let output = render(&mut app);
-    assert!(output_contains_text(&output, "Checking NVIDIA NVENC..."));
     assert!(
         app.enqueue_current_operation(Operation::VideoUpscale)
             .unwrap()
             .is_none()
     );
-    app.handle_upscale_action(UpscaleSelectionAction::UpscaleRequested);
+    app.submit_queued_operation(
+        Operation::VideoUpscale,
+        crate::app::queue::QueueSubmission::ProcessNow,
+    );
     assert!(app.core.queue.scheduler().jobs().is_empty());
     assert_workspace(&app.core, Operation::VideoUpscale);
     app.state
@@ -248,7 +230,10 @@ fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_rese
     assert!(app.finish_queue_edit());
     // CPU remains launchable with optional discovery pending; launch errors belong to history.
     assert!(app.handle_queue_action(QueueAction::Remove(job_id)));
-    app.handle_upscale_action(UpscaleSelectionAction::UpscaleRequested);
+    app.submit_queued_operation(
+        Operation::VideoUpscale,
+        crate::app::queue::QueueSubmission::ProcessNow,
+    );
     assert!(matches!(
         app.core.queue.scheduler().jobs()[0].state(),
         QueueJobState::Failed(QueueJobFailure::ProcessStart(_))
@@ -268,10 +253,7 @@ fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_rese
         .selection
         .set_output_filename_stem("retained-output".into());
     let before = session.selection.clone();
-    assert_eq!(
-        settled_navigation_repaint_delay(&context, &mut app),
-        Duration::MAX
-    );
+    assert_workspace(&app.core, Operation::VideoUpscale);
     // Batch defaults and overrides cannot bypass the pending capability gate.
     app.core.batch_setup = Some(BatchSetupState {
         origin: BatchOrigin::SourceWorkspace {
@@ -308,7 +290,7 @@ fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_rese
     release_tx.send(()).unwrap();
     wake_rx
         .recv_timeout(Duration::from_secs(10))
-        .expect("capability completion wakes egui");
+        .expect("capability completion notifies application");
     app.poll_background_work();
     assert!(!app.core.discovery.is_pending());
     assert!(!app.tools_error_details_open);
@@ -319,28 +301,41 @@ fn pending_capabilities_render_in_the_existing_workspace_and_settle_without_rese
     );
     assert!(app.finish_batch_setup());
     assert_eq!(app.state.upscale.as_ref().unwrap().selection, before);
-    assert!(output_contains_text(
-        &render(&mut app),
-        "Auto (NVIDIA NVENC)"
-    ));
-    app.state
-        .upscale
-        .as_mut()
-        .unwrap()
+    // The retained draft resolves against the newly settled capabilities without repainting a retired form.
+    let capabilities = app.core.discovery.upscale_capabilities().unwrap();
+    let session = app.state.upscale.as_mut().unwrap();
+    let request = session
         .selection
-        .set_codec(VideoCodec::H265);
-    assert!(output_contains_text(&render(&mut app), "Auto (CPU)"));
-    app.state
-        .upscale
-        .as_mut()
-        .unwrap()
+        .request_for_capabilities(&session.media, capabilities)
+        .unwrap();
+    assert_eq!(
+        request.resolve_video_encoder().unwrap().backend,
+        crate::upscale::model::VideoEncoderBackend::NvidiaNvenc
+    );
+    session.selection.set_codec(VideoCodec::H265);
+    let request = session
+        .selection
+        .request_for_capabilities(&session.media, capabilities)
+        .unwrap();
+    assert_eq!(
+        request.resolve_video_encoder().unwrap().backend,
+        crate::upscale::model::VideoEncoderBackend::Cpu
+    );
+    session
         .selection
         .set_encoder_selection(VideoEncoderSelection::NvidiaNvenc);
-    assert!(output_contains_text(&render(&mut app), "driver lacks HEVC"));
-    assert_eq!(
-        settled_navigation_repaint_delay(&context, &mut app),
-        Duration::MAX
+    let request = session
+        .selection
+        .request_for_capabilities(&session.media, capabilities)
+        .unwrap();
+    assert!(
+        request
+            .resolve_video_encoder()
+            .unwrap_err()
+            .reason
+            .contains("driver lacks HEVC")
     );
+    assert_workspace(&app.core, Operation::VideoUpscale);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -562,31 +557,6 @@ fn output_bottom_text_rect(output: &egui::FullOutput, text: &str) -> egui::Rect 
 }
 
 #[test]
-fn opening_upscale_source_renders_ready_surface() {
-    let (directory, path) = temp_file("upscale-ready-render");
-    let mut app = app();
-    app.load_media_path_with_probe(&path, |path| Ok(media(path)));
-    app.select_tool(Operation::VideoUpscale);
-    let context = egui::Context::default();
-    fonts::install(&context);
-    theme::install(&context);
-
-    let mut output = context.run_ui(Default::default(), |ui| {
-        show_tool(&mut app, ui, Operation::VideoUpscale);
-    });
-    output.textures_delta.clear();
-
-    assert!(output_contains_text(&output, "Upscale to"));
-    assert!(output_contains_text(&output, "Output"));
-    assert!(output_contains_text(&output, "H.264"));
-    assert!(output_contains_text(&output, "Browse"));
-    assert!(!output_contains_text(&output, "Video codec"));
-    assert!(!output_contains_text(&output, "Actual output"));
-    assert!(!output_contains_text(&output, "← Back"));
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn opening_remux_source_renders_ready_surface() {
     let (directory, path) = temp_file("remux-ready-render");
     let mut app = app();
@@ -696,7 +666,7 @@ fn standalone_operation_feedback_does_not_render_workspace_components() {
 }
 
 #[test]
-fn every_ready_operation_keeps_its_primary_action_bottom_owned_at_all_heights() {
+fn retained_legacy_forms_keep_their_primary_action_bottom_owned_at_all_heights() {
     let (directory, path) = temp_file("shared-operation-shell");
     let mut app = app();
     app.load_media_path_with_probe(&path, |path| Ok(media(path)));
@@ -709,7 +679,6 @@ fn every_ready_operation_keeps_its_primary_action_bottom_owned_at_all_heights() 
 
     for (operation, label) in [
         (Operation::AudioMix, "Process now"),
-        (Operation::VideoUpscale, "Process now"),
         (Operation::Remux, "Process now"),
         (Operation::FrameCapture, "Save frame"),
     ] {
@@ -843,9 +812,10 @@ fn every_ready_enqueue_action_remains_in_the_workspace_without_launching() {
             Operation::AudioMix => {
                 app.handle_audio_mix_action(AudioMixSelectionAction::QueueRequested)
             }
-            Operation::VideoUpscale => {
-                app.handle_upscale_action(UpscaleSelectionAction::QueueRequested)
-            }
+            Operation::VideoUpscale => app.submit_queued_operation(
+                Operation::VideoUpscale,
+                crate::app::queue::QueueSubmission::AddToQueue,
+            ),
             Operation::Remux => app.handle_remux_action(RemuxSelectionAction::QueueRequested),
             Operation::AudioExtract => {
                 app.handle_audio_extract_action(AudioExtractSelectionAction::QueueRequested)

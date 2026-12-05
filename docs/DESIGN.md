@@ -108,8 +108,12 @@ Review actual reference and minimum windows, representative long labels, disable
 
 ### Upscale resolution (U04.2)
 
-Use the shared section header and selector for 1440p, 4K, 8K and Custom. Show source, orientation-aware target boundary and calculated actual output as distinct pixel values, stacking at narrow widths. Custom width and height use the shared text editor, retain invalid text across preset switches and show domain sizing errors without presenting stale output dimensions. Output and submission remain unavailable until U04.4.
+Use the shared section header and selector for 1440p, 4K, 8K and Custom. Show source, orientation-aware target boundary and calculated actual output as distinct pixel values, stacking at narrow widths. Custom width and height use the shared text editor, retain invalid text across preset switches and show domain sizing errors without presenting stale output dimensions. Use the common output row below the encoding section with a fixed `.mp4` extension.
 
 ### Upscale encoding (U04.3)
 
 Use separate Codec, Encoder and Quality rows with left-aligned labels and right-aligned controls. Codec and Encoder reuse the compact dropdown with stable widths and field-specific accessible names. A muted recommendation beside Encoder identifies the compatible backend Auto would resolve for the current codec after discovery. Use the shared spinner in the Encoder row while discovery is pending; keep CPU editable and show explicit NVENC failures as inline feedback. Quality uses the shared text input with CRF or CQ as its suffix and the corresponding muted range (0–51 or 1–51) beside the label. Invalid integer text does not replace the accepted typed value. Show source compatibility errors without changing the user's selections. Output and submission remain unavailable.
+
+### Upscale output (U04.4)
+
+Use the shared filename and Browse row without a format dropdown for the single MP4 format. Use the common operation action bar and stopped-only queue editor. Invalid sizing, quality or filename input disables submission without discarding the draft; use inline admission feedback for rejected requests.

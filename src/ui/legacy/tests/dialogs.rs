@@ -463,23 +463,6 @@ fn output_picker_failure_surfaces_bounded_user_feedback() {
         output_before
     );
 
-    let context = egui::Context::default();
-    fonts::install(&context);
-    theme::install(&context);
-    let mut rendered = context.run_ui(Default::default(), |ui| {
-        assert!(app.show_upscale_picker_error(ui));
-    });
-    rendered.textures_delta.clear();
-    assert!(output_contains_text(&rendered, "Output picker unavailable"));
-    assert!(output_contains_text(
-        &rendered,
-        "The output picker could not be opened."
-    ));
-    assert!(!output_contains_text(
-        &rendered,
-        "native picker diagnostic marker"
-    ));
-
     fs::remove_dir_all(directory).unwrap();
 }
 

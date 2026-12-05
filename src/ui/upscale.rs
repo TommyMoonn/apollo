@@ -15,10 +15,7 @@ use crate::{
     },
 };
 
-use super::{
-    OperationSurfaceMode, fonts, layout, media_error, show_queued_submission_actions, theme,
-    widgets,
-};
+use super::{OperationSurfaceMode, fonts, layout, theme, widgets};
 
 pub(super) const PRESET_TARGETS: [UpscaleTarget; 3] = [
     UpscaleTarget::Qhd1440,
@@ -202,13 +199,11 @@ pub enum UpscaleSelectionAction {
     #[default]
     None,
     BrowseOutput,
-    QueueRequested,
-    UpscaleRequested,
     SaveQueueChanges,
     CancelQueueEdit,
 }
 
-/// Render the complete pre-execution Upscale configuration surface.
+/// Render the retained egui batch and legacy queue editor.
 ///
 /// The caller owns source acquisition and execution orchestration. This surface only mutates
 /// target, codec, and output-path state and emits user intent for those responsibilities.
@@ -289,50 +284,21 @@ pub fn show<'a>(
                 ui.add_space(theme::SPACING.tight);
                 let _ = widgets::inline_status(ui, &feedback, widgets::InlineStatusKind::Error);
             }
-            if let Some(error) = mode.inline_action_error() {
-                ui.add_space(theme::SPACING.related);
-                media_error::show_operation_action(ui, error);
-            }
         },
         |ui| {
             let runnable = matches!(validation, Some(Ok(())));
-            match mode {
-                OperationSurfaceMode::Normal {
-                    process_now_allowed,
-                    queue_confirmation,
-                    ..
-                } => {
-                    match show_queued_submission_actions(
-                        ui,
-                        super::PROCESS_NOW_LABEL,
-                        process_now_allowed,
-                        runnable,
-                        queue_confirmation,
-                    ) {
-                        Some(crate::app::queue::QueueSubmission::ProcessNow) => {
-                            action.set(UpscaleSelectionAction::UpscaleRequested)
-                        }
-                        Some(crate::app::queue::QueueSubmission::AddToQueue) => {
-                            action.set(UpscaleSelectionAction::QueueRequested)
-                        }
-                        None => {}
-                    }
-                }
-                edit_mode => {
-                    let (save_label, cancel_label) = edit_mode
-                        .edit_labels()
-                        .expect("editor mode has edit labels");
-                    let save_allowed = match edit_mode {
-                        OperationSurfaceMode::BatchDefaults { save_allowed } => save_allowed,
-                        _ => runnable,
-                    };
-                    if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
-                        action.set(UpscaleSelectionAction::SaveQueueChanges);
-                    }
-                    if widgets::secondary_button(ui, cancel_label).clicked() {
-                        action.set(UpscaleSelectionAction::CancelQueueEdit);
-                    }
-                }
+            let (save_label, cancel_label) = mode
+                .edit_labels()
+                .expect("retained Upscale renderer is editor-only");
+            let save_allowed = match mode {
+                OperationSurfaceMode::BatchDefaults { save_allowed } => save_allowed,
+                _ => runnable,
+            };
+            if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
+                action.set(UpscaleSelectionAction::SaveQueueChanges);
+            }
+            if widgets::secondary_button(ui, cancel_label).clicked() {
+                action.set(UpscaleSelectionAction::CancelQueueEdit);
             }
         },
     );

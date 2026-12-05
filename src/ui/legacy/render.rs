@@ -176,7 +176,6 @@ impl ApolloApp {
         }
         let show_operation = |app: &mut Self, ui: &mut Ui| match active_operation {
             Operation::AudioMix if app.state.audio_mix.is_some() => app.show_audio_mix_tool(ui),
-            Operation::VideoUpscale if app.state.upscale.is_some() => app.show_upscale_tool(ui),
             Operation::Remux if app.state.remux.is_some() => app.show_remux_tool(ui),
             Operation::FrameCapture if app.state.frame_capture.is_some() => {
                 app.show_frame_capture_tool(ui)

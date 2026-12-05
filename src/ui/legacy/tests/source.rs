@@ -277,7 +277,6 @@ fn change_file_probe_failure_is_rendered_and_survives_operation_switching() {
         &output,
         "Check that the source is a readable media file and try again."
     ));
-    assert!(output_contains_text(&output, "Upscale to"));
 
     app.select_tool(Operation::Remux);
 

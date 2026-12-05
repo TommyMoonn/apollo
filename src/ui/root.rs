@@ -104,8 +104,7 @@ struct OutputControls {
     operation: Operation,
     session: u64,
     input: gpui::Entity<super::text_input::TextInput>,
-    format: gpui::Entity<super::dropdown::Dropdown>,
-    _format_subscription: gpui::Subscription,
+    format: Option<(gpui::Entity<super::dropdown::Dropdown>, gpui::Subscription)>,
     _subscription: gpui::Subscription,
     _observation: gpui::Subscription,
 }
@@ -129,6 +128,7 @@ struct UpscaleControls {
     values: [String; 2],
     inputs: [gpui::Entity<super::text_input::TextInput>; 2],
     _subscriptions: [gpui::Subscription; 2],
+    _observations: [gpui::Subscription; 2],
 }
 struct UpscaleEncodingControls {
     session: u64,
@@ -143,6 +143,7 @@ struct UpscaleQualityControl {
     value: String,
     input: gpui::Entity<super::text_input::TextInput>,
     _subscription: gpui::Subscription,
+    _observation: gpui::Subscription,
 }
 struct ApolloRoot {
     core: Application,
@@ -950,6 +951,7 @@ impl ApolloRoot {
             Operation::Remux => self.core.remux_context().map(|context| context.0),
             Operation::AudioMix => self.core.audio_mix_context().map(|context| context.0),
             Operation::AudioExtract => self.core.audio_extract_context().map(|context| context.0),
+            Operation::VideoUpscale => self.core.upscale_context().map(|context| context.0),
             _ => None,
         }
     }
@@ -1058,14 +1060,17 @@ impl ApolloRoot {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> (gpui::Div, bool) {
         use super::{
             text_input::{Changed, TextInput},
             upscale::{PRESET_TARGETS, parse_custom_dimensions, sizing_preview, target_label},
         };
         use crate::upscale::model::UpscaleTarget;
         let Some((session, media, draft)) = self.core.upscale_context() else {
-            return components::inline_message("The source is no longer available.", palette);
+            return (
+                components::inline_message("The source is no longer available.", palette),
+                false,
+            );
         };
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
         let target = draft.target();
@@ -1150,11 +1155,14 @@ impl ApolloRoot {
                         cx.notify();
                     })
                 });
+                let observations =
+                    std::array::from_fn(|index| cx.observe(&inputs[index], |_, _, cx| cx.notify()));
                 self.upscale_controls = Some(UpscaleControls {
                     session,
                     values,
                     inputs,
                     _subscriptions: subscriptions,
+                    _observations: observations,
                 });
             }
             let controls = self
@@ -1190,48 +1198,41 @@ impl ApolloRoot {
         }
         let ([source, boundary, output], message) = sizing_preview(media, target, text_error);
         let (encoding, ready) = self.upscale_encoding(palette, cx, narrow, message.is_none());
-        body.child(
-            div()
-                .flex()
-                .gap(px(M.related))
-                .when(narrow, |row| row.flex_col())
-                .children(
-                    [
-                        ("Source", source),
-                        ("Target boundary", boundary),
-                        ("Actual output", output),
-                    ]
-                    .into_iter()
-                    .map(|(label, value)| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(M.tight))
-                            .child(
-                                TextRole::Secondary
-                                    .apply(div())
-                                    .text_color(rgba(palette.secondary()))
-                                    .child(label),
-                            )
-                            .child(TextRole::Control.apply(div()).child(value))
-                    }),
-                ),
-        )
-        .children(message.map(|message| components::inline_message(message, palette)))
-        .child(components::separator(palette))
-        .child(encoding)
-        .child(components::separator(palette))
-        .child(components::section_header("Output", []))
-        .child(components::inline_message(
-            if ready {
-                "Configuration ready. Output and submission are unavailable during migration."
-            } else {
-                "Output and submission are unavailable during the UI migration."
-            },
-            palette,
-        ))
+        let body = body
+            .child(
+                div()
+                    .flex()
+                    .gap(px(M.related))
+                    .when(narrow, |row| row.flex_col())
+                    .children(
+                        [
+                            ("Source", source),
+                            ("Target boundary", boundary),
+                            ("Actual output", output),
+                        ]
+                        .into_iter()
+                        .map(|(label, value)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(M.tight))
+                                .child(
+                                    TextRole::Secondary
+                                        .apply(div())
+                                        .text_color(rgba(palette.secondary()))
+                                        .child(label),
+                                )
+                                .child(TextRole::Control.apply(div()).child(value))
+                        }),
+                    ),
+            )
+            .children(message.map(|message| components::inline_message(message, palette)))
+            .child(components::separator(palette))
+            .child(encoding)
+            .child(components::separator(palette));
+        (body, ready)
     }
 
     fn upscale_encoding(
@@ -1367,6 +1368,7 @@ impl ApolloRoot {
                     }
                     cx.notify();
                 });
+                let observation = cx.observe(&input, |_, _, cx| cx.notify());
                 self.upscale_quality = Some(UpscaleQualityControl {
                     session,
                     codec,
@@ -1374,6 +1376,7 @@ impl ApolloRoot {
                     value,
                     input,
                     _subscription: subscription,
+                    _observation: observation,
                 });
             }
             let field = self
@@ -1500,6 +1503,12 @@ impl ApolloRoot {
                 components::separator(palette),
             ]
         });
+        let (upscale_sections, upscale_ready) = if operation == Operation::VideoUpscale {
+            let (body, ready) = self.upscale_form(palette, window, cx);
+            (Some(body), ready)
+        } else {
+            (None, true)
+        };
         let mixer_validation = if operation == Operation::AudioMix {
             self.core.audio_mix_validation()
         } else {
@@ -1554,6 +1563,21 @@ impl ApolloRoot {
                     feedback,
                 )
             }),
+            Operation::VideoUpscale => self.core.upscale_context().map(|(session, media, draft)| {
+                let feedback = self.core.discovery.upscale_capabilities()
+                    .and_then(|capabilities| draft.ready_validation(media, capabilities))
+                    .and_then(Result::err)
+                    .filter(|error| matches!(error, crate::upscale::validation::UpscaleValidationError::Output(_)))
+                    .map(|error| error.to_string());
+                (
+                    session,
+                    0,
+                    draft.output_directory().to_path_buf(),
+                    draft.output_filename_stem().to_string_lossy().into_owned(),
+                    draft.output_filename_stem().to_str().is_some(),
+                    feedback,
+                )
+            }),
             _ => None,
         };
         let Some((session, format_index, directory, stem, editable_name, feedback)) = snapshot
@@ -1563,13 +1587,15 @@ impl ApolloRoot {
                 div(),
             );
         };
-        let valid = feedback.is_none();
+        let valid = feedback.is_none() && upscale_ready;
         let extract = operation == Operation::AudioExtract;
         let extract_extensions = super::audio_extract::FORMATS
             .map(crate::audio_extract::model::AudioExtractFormat::extension);
         let video_extensions = REMUX_FORMATS.map(MediaContainer::extension);
         let (labels, extensions): (&'static [&'static str], &[&str]) = if extract {
             (&super::audio_extract::FORMAT_OPTIONS, &extract_extensions)
+        } else if operation == Operation::VideoUpscale {
+            (&["MP4"], &["mp4"])
         } else {
             (&["MP4", "MKV"], &video_extensions)
         };
@@ -1603,56 +1629,65 @@ impl ApolloRoot {
                             draft.set_output_filename_stem(change.0.clone().into());
                         }
                     }
+                    Operation::VideoUpscale => {
+                        if let Some((_, draft)) = root.core.upscale_draft_mut(session) {
+                            draft.set_output_filename_stem(change.0.clone().into());
+                        }
+                    }
                     _ => return,
                 }
                 cx.notify();
             });
             // Composition can change action readiness even before the typed value changes.
             let observation = cx.observe(&input, |_, _, cx| cx.notify());
-            let format = cx.new(|cx| Dropdown::new("Output format", labels, format_index, cx));
-            let format_subscription =
-                cx.subscribe(&format, move |root, _, change: &Selected, cx| {
-                    if !root.can_navigate() || root.output_composing(session, cx) {
-                        return;
-                    }
-                    if operation == Operation::AudioExtract {
-                        if let Some(&format) = super::audio_extract::FORMATS.get(change.0)
-                            && let Some((_, draft)) = root.core.audio_extract_draft_mut(session)
-                        {
-                            draft.set_format(format);
-                            cx.notify();
+            let format = (operation != Operation::VideoUpscale).then(|| {
+                let format = cx.new(|cx| Dropdown::new("Output format", labels, format_index, cx));
+                let format_subscription =
+                    cx.subscribe(&format, move |root, _, change: &Selected, cx| {
+                        if !root.can_navigate() || root.output_composing(session, cx) {
+                            return;
                         }
-                        return;
-                    }
-                    let Some(&container) = REMUX_FORMATS.get(change.0) else {
-                        return;
-                    };
-                    match operation {
-                        Operation::Remux => {
-                            if let Some(draft) = root.core.remux_draft_mut(session) {
-                                draft.set_container(container);
+                        if operation == Operation::AudioExtract {
+                            if let Some(&format) = super::audio_extract::FORMATS.get(change.0)
+                                && let Some((_, draft)) = root.core.audio_extract_draft_mut(session)
+                            {
+                                draft.set_format(format);
+                                cx.notify();
                             }
+                            return;
                         }
-                        Operation::AudioMix => {
-                            root.core.edit_audio_mix(
-                                session,
-                                crate::app::audio_mix::MixerAction::Container(if change.0 == 0 {
-                                    crate::audio_mix::model::OutputContainer::Mp4
-                                } else {
-                                    crate::audio_mix::model::OutputContainer::Mkv
-                                }),
-                            );
+                        let Some(&container) = REMUX_FORMATS.get(change.0) else {
+                            return;
+                        };
+                        match operation {
+                            Operation::Remux => {
+                                if let Some(draft) = root.core.remux_draft_mut(session) {
+                                    draft.set_container(container);
+                                }
+                            }
+                            Operation::AudioMix => {
+                                root.core.edit_audio_mix(
+                                    session,
+                                    crate::app::audio_mix::MixerAction::Container(
+                                        if change.0 == 0 {
+                                            crate::audio_mix::model::OutputContainer::Mp4
+                                        } else {
+                                            crate::audio_mix::model::OutputContainer::Mkv
+                                        },
+                                    ),
+                                );
+                            }
+                            _ => return,
                         }
-                        _ => return,
-                    }
-                    cx.notify();
-                });
+                        cx.notify();
+                    });
+                (format, format_subscription)
+            });
             self.output_controls = Some(OutputControls {
                 operation,
                 session,
                 input,
                 format,
-                _format_subscription: format_subscription,
                 _subscription: subscription,
                 _observation: observation,
             });
@@ -1671,12 +1706,13 @@ impl ApolloRoot {
         let format = self
             .output_controls
             .as_ref()
-            .expect("controls for current session")
-            .format
-            .clone();
-        format.update(cx, |format, cx| {
-            format.sync(format_index, actions_enabled, palette, cx)
-        });
+            .and_then(|controls| controls.format.as_ref())
+            .map(|(format, _)| {
+                format.update(cx, |format, cx| {
+                    format.sync(format_index, actions_enabled, palette, cx)
+                });
+                div().flex_shrink_0().child(format.clone())
+            });
         let mut browse = Button::new("browse-output", "Browse", Tone::Standard);
         browse.alternate_labels = &["Browse"];
         if self.file_dialog.is_pending() && self.browse_pending {
@@ -1706,6 +1742,11 @@ impl ApolloRoot {
                             .audio_extract_context()
                             .filter(|context| context.0 == session)
                             .map(|(id, _, draft)| OutputDraft::AudioExtract(draft).request(id)),
+                        Operation::VideoUpscale => root
+                            .core
+                            .upscale_context()
+                            .filter(|context| context.0 == session)
+                            .map(|(id, _, draft)| OutputDraft::Upscale(draft).request(id)),
                         _ => None,
                     };
                     let Some(request) = request else {
@@ -1745,9 +1786,10 @@ impl ApolloRoot {
             .min_w_0()
             .children(mixer_sections.into_iter().flatten())
             .children(extract_sections.into_iter().flatten())
+            .children(upscale_sections)
             .child(
                 output::OutputRow {
-                    format: div().flex_shrink_0().child(format),
+                    format,
                     filename: input,
                     extension,
                     extensions,
@@ -1774,7 +1816,9 @@ impl ApolloRoot {
                     palette,
                 )
             }));
-        let ready = actions_enabled && valid;
+        let ready = actions_enabled
+            && valid
+            && (operation != Operation::VideoUpscale || self.upscale_fields_valid(session, cx));
         let mut actions = Vec::new();
         if editing {
             let mut cancel = Button::new(
@@ -1798,6 +1842,8 @@ impl ApolloRoot {
                     ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                         if root.operation_session(operation) == Some(session)
                             && !root.output_composing(session, cx)
+                            && (operation != Operation::VideoUpscale
+                                || root.upscale_fields_valid(session, cx))
                         {
                             root.finish_queue_edit(true, window, cx);
                         }
@@ -1854,6 +1900,45 @@ impl ApolloRoot {
         (body, components::action_bar(palette, actions))
     }
 
+    fn upscale_fields_valid(&self, session: u64, cx: &App) -> bool {
+        use super::upscale::{parse_custom_dimensions, parse_quality};
+        let Some((id, media, draft)) = self.core.upscale_context() else {
+            return false;
+        };
+        if id != session {
+            return false;
+        }
+        if draft.target().is_custom()
+            && !self.upscale_controls.as_ref().is_some_and(|controls| {
+                controls.session == session
+                    && parse_custom_dimensions(&controls.values).ok()
+                        == Some(draft.target().boundary())
+                    && controls
+                        .inputs
+                        .iter()
+                        .all(|input| !input.read(cx).composing())
+            })
+        {
+            return false;
+        }
+        let Some(capabilities) = self.core.discovery.upscale_capabilities() else {
+            return false;
+        };
+        let Some(encoder) = draft
+            .request_for_capabilities(media, capabilities)
+            .and_then(|request| request.resolve_video_encoder().ok())
+        else {
+            return false;
+        };
+        self.upscale_quality.as_ref().is_some_and(|field| {
+            field.session == session
+                && field.codec == draft.codec()
+                && field.backend == encoder.backend
+                && parse_quality(field.backend, &field.value) == Some(encoder.quality)
+                && !field.input.read(cx).composing()
+        })
+    }
+
     fn output_composing(&self, session: u64, cx: &App) -> bool {
         self.output_controls
             .as_ref()
@@ -1868,7 +1953,10 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_navigate() || self.output_composing(session, cx) {
+        if !self.can_navigate()
+            || self.output_composing(session, cx)
+            || (operation == Operation::VideoUpscale && !self.upscale_fields_valid(session, cx))
+        {
             return;
         }
         let progress = &mut self.progress_wake;
@@ -2189,11 +2277,10 @@ impl Render for ApolloRoot {
         }) {
             self.mixer_controls = None;
         }
-        if self
-            .upscale_controls
-            .as_ref()
-            .is_some_and(|controls| self.core.source.session_id() != Some(controls.session))
-        {
+        if self.upscale_controls.as_ref().is_some_and(|controls| {
+            self.core.source.session_id() != Some(controls.session)
+                && self.core.upscale_context().map(|context| context.0) != Some(controls.session)
+        }) {
             self.upscale_controls = None;
         }
         if self
@@ -2205,11 +2292,10 @@ impl Render for ApolloRoot {
         {
             self.upscale_encoding_controls = None;
         }
-        if self
-            .upscale_quality
-            .as_ref()
-            .is_some_and(|field| self.core.source.session_id() != Some(field.session))
-        {
+        if self.upscale_quality.as_ref().is_some_and(|field| {
+            self.core.source.session_id() != Some(field.session)
+                && self.core.upscale_context().map(|context| context.0) != Some(field.session)
+        }) {
             self.upscale_quality = None;
         }
         if !cx.has_active_drag() {
@@ -2339,16 +2425,15 @@ impl Render for ApolloRoot {
                     .child(components::separator(palette));
                 if matches!(
                     active_operation,
-                    Operation::Remux | Operation::AudioMix | Operation::AudioExtract
+                    Operation::Remux
+                        | Operation::AudioMix
+                        | Operation::AudioExtract
+                        | Operation::VideoUpscale
                 ) && self.core.discovery.ready().is_some()
                 {
                     let (body, actions) =
                         self.operation_form(active_operation, palette, window, cx);
                     (header, body, actions)
-                } else if active_operation == Operation::VideoUpscale
-                    && self.core.discovery.ready().is_some()
-                {
-                    (header, self.upscale_form(palette, window, cx), div())
                 } else {
                     let surface = if self.core.discovery.ready().is_none() {
                         self.discovery_view(palette, window, cx)
@@ -2623,7 +2708,10 @@ impl Render for ApolloRoot {
                     edit.map(|edit| edit.active_operation).filter(|operation| {
                         matches!(
                             operation,
-                            Operation::Remux | Operation::AudioMix | Operation::AudioExtract
+                            Operation::Remux
+                                | Operation::AudioMix
+                                | Operation::AudioExtract
+                                | Operation::VideoUpscale
                         )
                     })
                 {
