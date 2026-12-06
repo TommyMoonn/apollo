@@ -63,8 +63,8 @@ impl MediaError {
             MediaErrorKind::FfprobeUnavailable => "FFprobe is unavailable.",
             MediaErrorKind::MediaToolsUnavailable => "FFmpeg and FFprobe are unavailable.",
             MediaErrorKind::IncompleteMediaToolsBundle => "The bundled media tools are incomplete.",
-            MediaErrorKind::FfmpegValidationFailed => "FFmpeg could not be validated.",
-            MediaErrorKind::FfprobeValidationFailed => "FFprobe could not be validated.",
+            MediaErrorKind::FfmpegValidationFailed => "The FFmpeg executable could not be used.",
+            MediaErrorKind::FfprobeValidationFailed => "The FFprobe executable could not be used.",
             MediaErrorKind::ProbeFailure => "This file could not be inspected.",
             MediaErrorKind::SourceUnavailable => "This source file is unavailable.",
             MediaErrorKind::SourceChanged => {
@@ -242,7 +242,10 @@ impl MediaError {
             MediaProbeError::LaunchFailed(io::ErrorKind::NotFound) => {
                 Self::with_diagnostic(MediaErrorKind::FfprobeUnavailable, error.to_string())
             }
-            MediaProbeError::LaunchFailed(_) | MediaProbeError::InvalidOutput { .. } => {
+            MediaProbeError::LaunchFailed(_) => {
+                Self::with_diagnostic(MediaErrorKind::FfprobeValidationFailed, error.to_string())
+            }
+            MediaProbeError::InvalidOutput { .. } => {
                 Self::with_diagnostic(MediaErrorKind::ProbeFailure, error.to_string())
             }
             MediaProbeError::FfprobeFailed { diagnostic, .. } => Self::new(
@@ -275,8 +278,10 @@ impl MediaError {
             MediaProcessStartError::ProcessLaunchFailed(io::ErrorKind::NotFound) => {
                 MediaErrorKind::FfmpegUnavailable
             }
+            MediaProcessStartError::ProcessLaunchFailed(_) => {
+                MediaErrorKind::FfmpegValidationFailed
+            }
             MediaProcessStartError::WorkerLaunchFailed(_)
-            | MediaProcessStartError::ProcessLaunchFailed(_)
             | MediaProcessStartError::StreamReaderLaunchFailed(_)
             | MediaProcessStartError::WorkerTerminatedBeforeStart => {
                 MediaErrorKind::ChildProcessFailed
@@ -379,7 +384,7 @@ fn bound_diagnostic(diagnostic: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{io, path::PathBuf};
 
     use super::{MediaError, MediaErrorKind, MediaOutputContainer};
     use crate::media::{
@@ -417,18 +422,34 @@ mod tests {
     }
 
     #[test]
+    fn executable_launch_failures_identify_the_tool_instead_of_the_source() {
+        let probe = MediaError::from_probe_error(&MediaProbeError::LaunchFailed(
+            io::ErrorKind::PermissionDenied,
+        ));
+        assert_eq!(probe.kind(), MediaErrorKind::FfprobeValidationFailed);
+        assert!(probe.diagnostic().unwrap().contains("PermissionDenied"));
+        assert!(probe.guidance().unwrap().contains("FFprobe executable"));
+        let process = MediaError::from_process_start_error(
+            &MediaProcessStartError::ProcessLaunchFailed(io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(process.kind(), MediaErrorKind::FfmpegValidationFailed);
+        assert!(process.diagnostic().unwrap().contains("PermissionDenied"));
+        assert!(process.guidance().unwrap().contains("FFmpeg executable"));
+    }
+
+    #[test]
     fn tool_validation_failure_is_not_presented_as_missing() {
         let error = MediaError::from_tools_error(&MediaToolsError::ValidationFailed {
             tool: MediaToolKind::Ffmpeg,
             path: PathBuf::from(r"C:\Media Tools\ffmpeg.exe"),
-            reason: MediaToolValidationError::TimedOut,
+            reason: MediaToolValidationError::NotAFile,
         });
 
         assert_eq!(error.kind(), MediaErrorKind::FfmpegValidationFailed);
         assert!(
             error
                 .diagnostic()
-                .is_some_and(|diagnostic| diagnostic.contains("version query timed out"))
+                .is_some_and(|diagnostic| diagnostic.contains("the path is not a file"))
         );
         assert!(
             error

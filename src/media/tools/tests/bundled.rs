@@ -69,38 +69,44 @@ impl ExecutableResolver for BundleResolver<'_> {
 }
 
 #[test]
-fn complete_bundle_wins_without_querying_path_and_probes_resolved_ffmpeg() {
+fn complete_bundle_resolves_without_launching_tools_or_querying_path() {
     let fixture = BundleFixture::new();
+    // Neither fixture is an executable. Discovery must not attempt to run them.
     fixture.complete();
     let resolver = BundleResolver::new(&fixture);
-    let validator = FakeValidator::default();
-    let capabilities = VideoEncoderCapabilities {
-        h264_nvenc: VideoEncoderCapability::Available,
-        h265_nvenc: VideoEncoderCapability::RuntimeUnavailable {
-            reason: "driver rejected HEVC".into(),
-        },
-    };
-    let detector = FakeCapabilityDetector::new(capabilities.clone());
-    let tools = discover_with(&resolver, &validator, |ffmpeg| detector.detect(ffmpeg)).unwrap();
+    let tools = discover_with(&resolver).unwrap();
     assert_eq!(tools.ffmpeg, fixture.tool(MediaToolKind::Ffmpeg));
     assert_eq!(tools.ffprobe, fixture.tool(MediaToolKind::Ffprobe));
-    assert_eq!(tools.video_encoders, capabilities);
+    assert_eq!(tools.video_encoders, VideoEncoderCapabilities::default());
     assert!(resolver.path_calls.borrow().is_empty());
-    assert_eq!(*detector.calls.borrow(), vec![tools.ffmpeg.clone()]);
-    assert_eq!(
-        *validator.calls.borrow(),
-        vec![
-            (MediaToolKind::Ffmpeg, tools.ffmpeg),
-            (MediaToolKind::Ffprobe, tools.ffprobe)
-        ]
-    );
+}
+
+#[test]
+fn invalid_executable_is_diagnosed_by_the_media_operation() {
+    use crate::media::{
+        probe::{MediaProbeError, probe_media},
+        process::{MediaProcess, MediaProcessStartError},
+    };
+    let fixture = BundleFixture::new();
+    fixture.complete();
+    let tools = discover_with(&BundleResolver::new(&fixture)).unwrap();
+    assert!(matches!(
+        probe_media(&tools, &fixture.0.join("source.mkv")),
+        Err(MediaProbeError::LaunchFailed(_))
+    ));
+    assert!(matches!(
+        MediaProcess::start(
+            MediaProcessCommand::new(&tools.ffmpeg).args(["-hide_banner", "-encoders"])
+        ),
+        Err(MediaProcessStartError::ProcessLaunchFailed(_))
+    ));
 }
 
 #[test]
 fn absent_bundle_uses_path_pair() {
     let fixture = BundleFixture::new();
     let resolver = BundleResolver::new(&fixture);
-    let tools = discover_with(&resolver, &FakeValidator::default(), no_video_encoders).unwrap();
+    let tools = discover_with(&resolver).unwrap();
     assert_eq!(tools.ffmpeg, PathBuf::from("/tools/ffmpeg"));
     assert_eq!(tools.ffprobe, PathBuf::from("/tools/ffprobe"));
     assert_eq!(
@@ -118,11 +124,7 @@ fn either_partial_bundle_fails_without_mixing_or_probing_path_tools() {
         let fixture = BundleFixture::new();
         fixture.add(present);
         let resolver = BundleResolver::new(&fixture);
-        let validator = FakeValidator::default();
-        let error = discover_with(&resolver, &validator, |_| {
-            panic!("must not probe incomplete pair")
-        })
-        .unwrap_err();
+        let error = discover_with(&resolver).unwrap_err();
         assert_eq!(
             error,
             MediaToolsError::PartialBundle {
@@ -130,33 +132,27 @@ fn either_partial_bundle_fails_without_mixing_or_probing_path_tools() {
                 missing
             }
         );
-        assert!(validator.calls.borrow().is_empty());
         assert!(resolver.path_calls.borrow().is_empty());
     }
 }
 
 #[test]
-fn invalid_bundled_executables_retain_path_and_diagnostic_without_fallback() {
+fn directory_in_bundle_is_rejected_without_path_fallback() {
     for tool in [MediaToolKind::Ffmpeg, MediaToolKind::Ffprobe] {
         let fixture = BundleFixture::new();
         fixture.complete();
+        fs::remove_file(fixture.tool(tool)).unwrap();
+        fs::create_dir(fixture.tool(tool)).unwrap();
         let resolver = BundleResolver::new(&fixture);
-        let reason = MediaToolValidationError::QueryFailed("required DLL missing".into());
-        let error = discover_with(
-            &resolver,
-            &FakeValidator::failing(tool, reason.clone()),
-            |_| panic!("invalid bundle must not probe"),
-        )
-        .unwrap_err();
+        let error = discover_with(&resolver).unwrap_err();
         assert_eq!(
             error,
             MediaToolsError::ValidationFailed {
                 tool,
                 path: fixture.tool(tool),
-                reason
+                reason: MediaToolValidationError::NotAFile,
             }
         );
-        assert!(error.to_string().contains("required DLL missing"));
         assert!(resolver.path_calls.borrow().is_empty());
     }
 }
@@ -167,24 +163,17 @@ fn retry_observes_repaired_bundle_and_invalidates_path_capabilities() {
     let resolver = BundleResolver::new(&fixture);
     let mut cache = VideoEncoderCapabilityCache::default();
     let detector = FakeCapabilityDetector::new(VideoEncoderCapabilities::default());
-    let path_tools = discover_with(&resolver, &FakeValidator::default(), |path| {
-        cache.get_or_detect(path, &detector)
-    })
-    .unwrap();
+    let path_tools = discover_with(&resolver).unwrap();
+    cache.get_or_detect(&path_tools.ffmpeg, &detector);
     fixture.add(MediaToolKind::Ffmpeg);
     assert!(matches!(
-        discover_with(&resolver, &FakeValidator::default(), no_video_encoders),
+        discover_with(&resolver),
         Err(MediaToolsError::PartialBundle { .. })
     ));
     fixture.add(MediaToolKind::Ffprobe);
-    let bundle_tools = discover_with(&resolver, &FakeValidator::default(), |path| {
-        cache.get_or_detect(path, &detector)
-    })
-    .unwrap();
-    discover_with(&resolver, &FakeValidator::default(), |path| {
-        cache.get_or_detect(path, &detector)
-    })
-    .unwrap();
+    let bundle_tools = discover_with(&resolver).unwrap();
+    cache.get_or_detect(&bundle_tools.ffmpeg, &detector);
+    cache.get_or_detect(&bundle_tools.ffmpeg, &detector);
     assert_eq!(
         *detector.calls.borrow(),
         vec![path_tools.ffmpeg, bundle_tools.ffmpeg]

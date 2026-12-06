@@ -22,8 +22,7 @@ use super::process::{
     MediaProcessStartError, MediaProcessState,
 };
 
-const VERSION_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
-const VERSION_QUERY_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MEDIA_TOOL_QUERY_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const NVENC_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const ENCODER_INVENTORY_LIMIT_BYTES: usize = 256 * 1024;
 
@@ -166,21 +165,15 @@ impl std::error::Error for MediaToolsError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaToolValidationError {
-    LaunchFailed(io::ErrorKind),
-    TimedOut,
-    QueryFailed(String),
-    UnexpectedVersionOutput(String),
+    NotAFile,
+    MetadataFailed(io::ErrorKind),
 }
 
 impl fmt::Display for MediaToolValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::LaunchFailed(kind) => write!(f, "version query could not start ({kind:?})"),
-            Self::TimedOut => write!(f, "version query timed out"),
-            Self::QueryFailed(diagnostic) => write!(f, "version query failed: {diagnostic}"),
-            Self::UnexpectedVersionOutput(output) => {
-                write!(f, "version query returned unexpected output: {output}")
-            }
+            Self::NotAFile => write!(f, "the path is not a file"),
+            Self::MetadataFailed(kind) => write!(f, "the file could not be inspected ({kind:?})"),
         }
     }
 }
@@ -191,14 +184,6 @@ trait ExecutableResolver {
     fn bundle_directory(&self) -> Result<Option<PathBuf>, MediaToolsError> {
         Ok(None)
     }
-}
-
-trait VersionValidator {
-    fn validate(
-        &self,
-        tool: MediaToolKind,
-        executable: &Path,
-    ) -> Result<(), MediaToolValidationError>;
 }
 
 #[derive(Debug, Default)]
@@ -221,46 +206,6 @@ impl ExecutableResolver for SystemExecutableResolver {
                     "Apollo executable has no parent directory".to_owned(),
                 )
             })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SystemVersionValidator {
-    timeout: Duration,
-}
-
-impl Default for SystemVersionValidator {
-    fn default() -> Self {
-        Self {
-            timeout: VERSION_QUERY_TIMEOUT,
-        }
-    }
-}
-
-impl VersionValidator for SystemVersionValidator {
-    fn validate(
-        &self,
-        tool: MediaToolKind,
-        executable: &Path,
-    ) -> Result<(), MediaToolValidationError> {
-        let output = run_media_tool_query(
-            MediaProcessCommand::new(executable)
-                .arg("-version")
-                .captured_stdout_limit(DEFAULT_DIAGNOSTIC_STDERR_LIMIT_BYTES),
-            self.timeout,
-        )
-        .map_err(|error| match error {
-            MediaToolQueryError::Start(MediaProcessStartError::ProcessLaunchFailed(kind)) => {
-                MediaToolValidationError::LaunchFailed(kind)
-            }
-            MediaToolQueryError::TimedOut => MediaToolValidationError::TimedOut,
-            other => MediaToolValidationError::QueryFailed(other.to_string()),
-        })?;
-        let prefix = format!("{} version ", tool.executable_name());
-        if !output.lines().any(|line| line.starts_with(&prefix)) {
-            return Err(MediaToolValidationError::UnexpectedVersionOutput(output));
-        }
-        Ok(())
     }
 }
 
@@ -440,12 +385,12 @@ fn run_media_tool_query(
     loop {
         match process.state() {
             MediaProcessState::Running if started.elapsed() < timeout => {
-                thread::sleep(VERSION_QUERY_POLL_INTERVAL);
+                thread::sleep(MEDIA_TOOL_QUERY_POLL_INTERVAL);
             }
             MediaProcessState::Running => {
                 let _ = process.cancel();
                 while matches!(process.state(), MediaProcessState::Running) {
-                    thread::sleep(VERSION_QUERY_POLL_INTERVAL);
+                    thread::sleep(MEDIA_TOOL_QUERY_POLL_INTERVAL);
                 }
                 return Err(MediaToolQueryError::TimedOut);
             }
@@ -470,25 +415,13 @@ pub fn cached_video_encoder_capabilities(ffmpeg: &Path) -> VideoEncoderCapabilit
         .get_or_detect(ffmpeg, &SystemVideoEncoderCapabilityDetector)
 }
 
-/// Establish normal operation readiness without waiting for optional hardware probes.
+/// Resolve the executable pair without launching either tool. Actual media
+/// operations validate runtime behavior; encoder probes run independently.
 pub fn discover_base_media_tools() -> Result<MediaTools, MediaToolsError> {
-    discover_with(
-        &SystemExecutableResolver,
-        &SystemVersionValidator::default(),
-        |_| VideoEncoderCapabilities::default(),
-    )
+    discover_with(&SystemExecutableResolver)
 }
 
-fn discover_with<R, V, C>(
-    resolver: &R,
-    validator: &V,
-    capabilities: C,
-) -> Result<MediaTools, MediaToolsError>
-where
-    R: ExecutableResolver,
-    V: VersionValidator,
-    C: FnOnce(&Path) -> VideoEncoderCapabilities,
-{
+fn discover_with(resolver: &impl ExecutableResolver) -> Result<MediaTools, MediaToolsError> {
     let bundle = resolver
         .bundle_directory()?
         .map(|directory| resolve_bundle(&directory))
@@ -507,23 +440,14 @@ where
         },
     };
 
-    validate_tool(validator, MediaToolKind::Ffmpeg, &ffmpeg)?;
-    validate_tool(validator, MediaToolKind::Ffprobe, &ffprobe)?;
-
-    let video_encoders = capabilities(&ffmpeg);
-
-    Ok(MediaTools {
-        ffmpeg,
-        ffprobe,
-        video_encoders,
-    })
+    Ok(MediaTools::new(ffmpeg, ffprobe))
 }
 
 fn resolve_bundle(directory: &Path) -> Result<Option<(PathBuf, PathBuf)>, MediaToolsError> {
     let ffmpeg = directory.join(format!("ffmpeg{}", env::consts::EXE_SUFFIX));
     let ffprobe = directory.join(format!("ffprobe{}", env::consts::EXE_SUFFIX));
     // A directory, broken symlink or inaccessible entry is not an absent bundle.
-    // Existing invalid entries must reach validation rather than enable PATH fallback.
+    // Existing invalid entries must be reported rather than enable PATH fallback.
     let present = |path: &Path| match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -533,7 +457,11 @@ fn resolve_bundle(directory: &Path) -> Result<Option<(PathBuf, PathBuf)>, MediaT
         ))),
     };
     match (present(&ffmpeg)?, present(&ffprobe)?) {
-        (true, true) => Ok(Some((ffmpeg, ffprobe))),
+        (true, true) => {
+            validate_file(MediaToolKind::Ffmpeg, &ffmpeg)?;
+            validate_file(MediaToolKind::Ffprobe, &ffprobe)?;
+            Ok(Some((ffmpeg, ffprobe)))
+        }
         (false, false) => Ok(None),
         (ffmpeg_present, _) => Err(MediaToolsError::PartialBundle {
             directory: directory.to_path_buf(),
@@ -546,17 +474,17 @@ fn resolve_bundle(directory: &Path) -> Result<Option<(PathBuf, PathBuf)>, MediaT
     }
 }
 
-fn validate_tool<V>(validator: &V, tool: MediaToolKind, path: &Path) -> Result<(), MediaToolsError>
-where
-    V: VersionValidator,
-{
-    validator
-        .validate(tool, path)
-        .map_err(|reason| MediaToolsError::ValidationFailed {
-            tool,
-            path: path.to_path_buf(),
-            reason,
-        })
+fn validate_file(tool: MediaToolKind, path: &Path) -> Result<(), MediaToolsError> {
+    let result = match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(MediaToolValidationError::NotAFile),
+        Err(error) => Err(MediaToolValidationError::MetadataFailed(error.kind())),
+    };
+    result.map_err(|reason| MediaToolsError::ValidationFailed {
+        tool,
+        path: path.to_path_buf(),
+        reason,
+    })
 }
 
 #[cfg(not(windows))]
@@ -579,7 +507,7 @@ fn resolve_executable(executable_name: &str) -> Option<PathBuf> {
     if path.is_empty() {
         return None;
     }
-    search_windows_executable(executable_name, &path)
+    search_windows_executable(executable_name, &path).filter(|candidate| candidate.is_file())
 }
 
 #[cfg(windows)]
@@ -625,17 +553,16 @@ mod tests {
     use std::{
         cell::RefCell,
         collections::HashMap,
-        env, io,
+        env,
         path::{Path, PathBuf},
         time::Duration,
     };
 
     use super::{
         ExecutableResolver, MediaToolKind, MediaToolQueryError, MediaToolValidationError,
-        MediaTools, MediaToolsError, SystemVersionValidator, VersionValidator,
-        VideoEncoderCapabilities, VideoEncoderCapability, VideoEncoderCapabilityCache,
-        VideoEncoderCapabilityDetector, detect_nvenc_encoder_with, discover_with,
-        encoder_inventory_contains, nvenc_probe_arguments, run_media_tool_query,
+        MediaTools, MediaToolsError, VideoEncoderCapabilities, VideoEncoderCapability,
+        VideoEncoderCapabilityCache, VideoEncoderCapabilityDetector, detect_nvenc_encoder_with,
+        discover_with, encoder_inventory_contains, nvenc_probe_arguments, run_media_tool_query,
     };
     use crate::media::process::{MediaProcessCommand, MediaProcessFailure};
 
@@ -657,46 +584,10 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct FakeValidator {
-        calls: RefCell<Vec<(MediaToolKind, PathBuf)>>,
-        failure: Option<(MediaToolKind, MediaToolValidationError)>,
-    }
-
-    impl FakeValidator {
-        fn failing(tool: MediaToolKind, reason: MediaToolValidationError) -> Self {
-            Self {
-                calls: RefCell::default(),
-                failure: Some((tool, reason)),
-            }
-        }
-    }
-
-    impl VersionValidator for FakeValidator {
-        fn validate(
-            &self,
-            tool: MediaToolKind,
-            executable: &Path,
-        ) -> Result<(), MediaToolValidationError> {
-            self.calls
-                .borrow_mut()
-                .push((tool, executable.to_path_buf()));
-
-            match &self.failure {
-                Some((failed_tool, reason)) if *failed_tool == tool => Err(reason.clone()),
-                _ => Ok(()),
-            }
-        }
-    }
-
     fn complete_resolver() -> FakeResolver {
         FakeResolver::default()
             .with(MediaToolKind::Ffmpeg, "/tools/ffmpeg")
             .with(MediaToolKind::Ffprobe, "/tools/ffprobe")
-    }
-
-    fn no_video_encoders(_: &Path) -> VideoEncoderCapabilities {
-        VideoEncoderCapabilities::default()
     }
 
     struct FakeCapabilityDetector {
@@ -840,26 +731,10 @@ mod tests {
     }
 
     #[test]
-    fn valid_ffmpeg_and_ffprobe_are_validated() {
-        let validator = FakeValidator::default();
-
-        discover_with(&complete_resolver(), &validator, no_video_encoders).unwrap();
-
-        assert_eq!(
-            validator.calls.into_inner(),
-            vec![
-                (MediaToolKind::Ffmpeg, PathBuf::from("/tools/ffmpeg")),
-                (MediaToolKind::Ffprobe, PathBuf::from("/tools/ffprobe")),
-            ]
-        );
-    }
-
-    #[test]
     fn missing_ffmpeg_is_distinct() {
         let resolver = FakeResolver::default().with(MediaToolKind::Ffprobe, "/tools/ffprobe");
 
-        let error =
-            discover_with(&resolver, &FakeValidator::default(), no_video_encoders).unwrap_err();
+        let error = discover_with(&resolver).unwrap_err();
 
         assert_eq!(error, MediaToolsError::MissingFfmpeg);
     }
@@ -868,61 +743,20 @@ mod tests {
     fn missing_ffprobe_is_distinct() {
         let resolver = FakeResolver::default().with(MediaToolKind::Ffmpeg, "/tools/ffmpeg");
 
-        let error =
-            discover_with(&resolver, &FakeValidator::default(), no_video_encoders).unwrap_err();
+        let error = discover_with(&resolver).unwrap_err();
 
         assert_eq!(error, MediaToolsError::MissingFfprobe);
     }
 
     #[test]
     fn missing_both_tools_is_reported_together() {
-        let error = discover_with(
-            &FakeResolver::default(),
-            &FakeValidator::default(),
-            no_video_encoders,
-        )
-        .unwrap_err();
+        let error = discover_with(&FakeResolver::default()).unwrap_err();
 
         assert_eq!(error, MediaToolsError::MissingBoth);
     }
 
     #[test]
-    fn executable_that_starts_and_returns_failure_is_rejected() {
-        let validator = SystemVersionValidator {
-            timeout: Duration::from_secs(10),
-        };
-        let current_executable = env::current_exe().unwrap();
-
-        let error = validator
-            .validate(MediaToolKind::Ffmpeg, &current_executable)
-            .unwrap_err();
-
-        assert!(matches!(error, MediaToolValidationError::QueryFailed(_)));
-    }
-
-    #[test]
-    fn executable_that_cannot_start_reports_launch_failure() {
-        let validator = SystemVersionValidator {
-            timeout: Duration::from_secs(10),
-        };
-        let missing = env::temp_dir().join(format!(
-            "apollo-missing-media-tool-{}.exe",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&missing);
-
-        let error = validator
-            .validate(MediaToolKind::Ffmpeg, &missing)
-            .unwrap_err();
-
-        assert_eq!(
-            error,
-            MediaToolValidationError::LaunchFailed(io::ErrorKind::NotFound)
-        );
-    }
-
-    #[test]
-    fn version_query_that_finishes_within_bound_succeeds() {
+    fn capability_query_that_finishes_within_bound_succeeds() {
         let output = run_media_tool_query(
             MediaProcessCommand::new(env::current_exe().unwrap())
                 .arg("--help")
@@ -934,32 +768,8 @@ mod tests {
     }
 
     #[test]
-    fn executable_version_failure_is_typed() {
-        let validator = FakeValidator::failing(
-            MediaToolKind::Ffmpeg,
-            MediaToolValidationError::QueryFailed("exit status 1".to_owned()),
-        );
-
-        let error = discover_with(&complete_resolver(), &validator, no_video_encoders).unwrap_err();
-
-        assert_eq!(
-            error,
-            MediaToolsError::ValidationFailed {
-                tool: MediaToolKind::Ffmpeg,
-                path: PathBuf::from("/tools/ffmpeg"),
-                reason: MediaToolValidationError::QueryFailed("exit status 1".to_owned()),
-            }
-        );
-    }
-
-    #[test]
     fn discovered_paths_are_retained_in_media_tools() {
-        let tools = discover_with(
-            &complete_resolver(),
-            &FakeValidator::default(),
-            no_video_encoders,
-        )
-        .unwrap();
+        let tools = discover_with(&complete_resolver()).unwrap();
 
         assert_eq!(
             tools,
@@ -977,7 +787,7 @@ mod tests {
             .with(MediaToolKind::Ffmpeg, "/media tools/ffmpeg")
             .with(MediaToolKind::Ffprobe, "/media tools/ffprobe");
 
-        let tools = discover_with(&resolver, &FakeValidator::default(), no_video_encoders).unwrap();
+        let tools = discover_with(&resolver).unwrap();
 
         assert_eq!(tools.ffmpeg, PathBuf::from("/media tools/ffmpeg"));
         assert_eq!(tools.ffprobe, PathBuf::from("/media tools/ffprobe"));

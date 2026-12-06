@@ -11,9 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use apollo::media::tools::{
-    MediaToolKind, MediaToolValidationError, MediaToolsError, cached_video_encoder_capabilities,
-    discover_base_media_tools,
+use apollo::media::{
+    probe::{MediaProbeError, probe_media},
+    process::{MediaProcess, MediaProcessCommand, MediaProcessStartError},
+    tools::{
+        MediaToolKind, MediaToolsError, cached_video_encoder_capabilities,
+        discover_base_media_tools,
+    },
 };
 
 #[test]
@@ -53,26 +57,33 @@ fn discovery_subprocess() {
         ),
         "absent" => assert_eq!(result, Err(MediaToolsError::MissingBoth)),
         "invalid-ffmpeg" | "invalid-ffprobe" => {
-            let expected_tool = if mode == "invalid-ffmpeg" {
-                MediaToolKind::Ffmpeg
+            // Discovery only resolves paths. A corrupt executable is diagnosed at use,
+            // and must not silently fall back to a different PATH tool.
+            let tools = result.unwrap();
+            assert_eq!(tools.ffmpeg, directory.join("ffmpeg.exe"));
+            assert_eq!(tools.ffprobe, directory.join("ffprobe.exe"));
+            if mode == "invalid-ffmpeg" {
+                assert!(matches!(
+                    MediaProcess::start(MediaProcessCommand::new(&tools.ffmpeg).args([
+                        "-hide_banner",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=s=16x16",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "null",
+                        "-",
+                    ])),
+                    Err(MediaProcessStartError::ProcessLaunchFailed(_))
+                ));
             } else {
-                MediaToolKind::Ffprobe
-            };
-            let error = result.unwrap_err();
-            let MediaToolsError::ValidationFailed { tool, path, reason } = error else {
-                panic!("expected validation failure, got {error:?}");
-            };
-            assert_eq!(tool, expected_tool);
-            let name = if tool == MediaToolKind::Ffmpeg {
-                "ffmpeg.exe"
-            } else {
-                "ffprobe.exe"
-            };
-            assert_eq!(path, directory.join(name));
-            let MediaToolValidationError::QueryFailed(diagnostic) = reason else {
-                panic!("expected rejected version query, got {reason:?}");
-            };
-            assert!(!diagnostic.trim().is_empty());
+                assert!(matches!(
+                    probe_media(&tools, &directory.join("source.mkv")),
+                    Err(MediaProbeError::LaunchFailed(_))
+                ));
+            }
         }
         _ => panic!("unknown subprocess mode: {mode}"),
     }
@@ -128,12 +139,11 @@ fn real_pair_uses_application_directory_and_explicit_path_fallback() {
             if mode == "absent" || mode == "path" || (mode == "partial" && name == "ffprobe.exe") {
                 continue;
             }
-            let input = if mode == invalid_mode {
-                executable.clone()
+            if mode == invalid_mode {
+                fs::write(scenario.join(name), b"not an executable").unwrap();
             } else {
-                source.join(name)
-            };
-            fs::copy(input, scenario.join(name)).unwrap();
+                fs::copy(source.join(name), scenario.join(name)).unwrap();
+            }
         }
         let path = if mode == "bundle" || mode == "absent" {
             ""

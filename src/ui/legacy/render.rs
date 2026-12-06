@@ -36,10 +36,6 @@ impl ApolloApp {
                     return;
                 }
                 match self.core.discovery.state() {
-                    MediaToolsState::Checking => {
-                        layout::padded_content(ui, |ui| self.show_media_tools_checking(ui));
-                        return;
-                    }
                     MediaToolsState::Unavailable(_) => {
                         layout::padded_content(ui, |ui| self.show_media_tools_unavailable(ui));
                         return;
@@ -53,9 +49,7 @@ impl ApolloApp {
     fn show_media_tools_unavailable(&mut self, ui: &mut Ui) {
         let error = match self.core.discovery.state() {
             MediaToolsState::Unavailable(error) => MediaError::from_tools_error(error),
-            MediaToolsState::Checking | MediaToolsState::Ready(_) => {
-                MediaError::invalid_request("media tools are unavailable")
-            }
+            MediaToolsState::Ready(_) => MediaError::invalid_request("media tools are unavailable"),
         };
 
         layout::centered_content(ui, |ui| {
@@ -69,13 +63,6 @@ impl ApolloApp {
                 }
                 self.show_unavailable_queue_entry(ui);
             });
-        });
-    }
-
-    fn show_media_tools_checking(&mut self, ui: &mut Ui) {
-        layout::centered_content(ui, |ui| {
-            ui.label("Checking media tools…");
-            self.show_unavailable_queue_entry(ui);
         });
     }
 

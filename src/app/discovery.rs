@@ -13,14 +13,12 @@ use crate::media::tools::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MediaToolsState {
-    Checking,
     Ready(MediaTools),
     Unavailable(MediaToolsError),
 }
 
 struct DiscoveryAttempt {
     id: u64,
-    base: Option<Receiver<MediaTools>>,
     completion: Receiver<Result<MediaTools, MediaToolsError>>,
 }
 
@@ -91,83 +89,58 @@ impl MediaToolsDiscovery {
         capabilities: C,
     ) -> bool
     where
-        B: FnOnce() -> Result<MediaTools, MediaToolsError> + Send + 'static,
+        B: FnOnce() -> Result<MediaTools, MediaToolsError>,
         C: FnOnce(&Path) -> VideoEncoderCapabilities + Send + 'static,
     {
         if self.is_pending() {
             return false;
         }
+        // Base discovery is only filesystem and PATH resolution. Settle it
+        // before rendering; only the optional encoder work needs a worker.
+        let tools = match base() {
+            Ok(tools) => tools,
+            Err(error) => {
+                self.state = MediaToolsState::Unavailable(error);
+                return true;
+            }
+        };
+        self.state = MediaToolsState::Ready(tools.clone());
         let id = self.next_attempt_id;
         self.next_attempt_id = id
             .checked_add(1)
             .expect("Discovery attempt identifier space is exhausted");
-        let (base_sender, base_receiver) = mpsc::sync_channel(1);
         let (completion_sender, completion) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("apollo-media-tools".to_owned())
             .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut tools = base()?;
-                    if base_sender.send(tools.clone()).is_err() {
-                        return Ok(tools);
-                    }
-                    wake();
-                    tools.video_encoders =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            capabilities(&tools.ffmpeg)
-                        }))
-                        .unwrap_or_else(|_| {
-                            unavailable_capabilities(
-                                "The encoder capability worker stopped unexpectedly.".to_owned(),
-                            )
-                        });
-                    Ok(tools)
-                }))
-                .unwrap_or_else(|_| {
-                    Err(MediaToolsError::DiscoveryFailed(
-                        "The media tool discovery worker stopped unexpectedly.".to_owned(),
-                    ))
-                });
-                let _ = completion_sender.send(result);
+                let mut tools = tools;
+                tools.video_encoders =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        capabilities(&tools.ffmpeg)
+                    }))
+                    .unwrap_or_else(|_| {
+                        unavailable_capabilities(
+                            "The encoder capability worker stopped unexpectedly.".to_owned(),
+                        )
+                    });
+                let _ = completion_sender.send(Ok(tools));
                 wake();
             });
         match worker {
-            Ok(_) => {
-                self.state = MediaToolsState::Checking;
-                self.pending = Some(DiscoveryAttempt {
-                    id,
-                    base: Some(base_receiver),
-                    completion,
-                });
-                true
-            }
+            Ok(_) => self.pending = Some(DiscoveryAttempt { id, completion }),
             Err(error) => {
-                self.state = MediaToolsState::Unavailable(MediaToolsError::DiscoveryFailed(
-                    format!("Media tool discovery worker could not start: {error}"),
-                ));
-                false
+                if let MediaToolsState::Ready(tools) = &mut self.state {
+                    tools.video_encoders = unavailable_capabilities(format!(
+                        "Encoder capability worker could not start: {error}"
+                    ));
+                }
             }
         }
-    }
-
-    fn accept_base(&mut self) {
-        let Some(attempt) = self.pending.as_mut() else {
-            return;
-        };
-        let Some(receiver) = &attempt.base else {
-            return;
-        };
-        if let Ok(tools) = receiver.try_recv() {
-            if matches!(self.state, MediaToolsState::Checking) {
-                self.state = MediaToolsState::Ready(tools);
-            }
-            attempt.base = None;
-        }
+        true
     }
 
     /// Returns true when the current attempt reaches a terminal state.
     pub(crate) fn poll(&mut self) -> bool {
-        self.accept_base();
         let Some(attempt) = &self.pending else {
             return false;
         };
@@ -179,8 +152,6 @@ impl MediaToolsDiscovery {
                 "The media tool discovery worker stopped before returning a result.".to_owned(),
             )),
         };
-        // The worker may publish base tools between the first read and terminal read.
-        self.accept_base();
         if self.complete(id, result) {
             return true;
         }
@@ -203,12 +174,6 @@ impl MediaToolsDiscovery {
             return false;
         }
         match (&mut self.state, result) {
-            (MediaToolsState::Checking, result) => {
-                self.state = match result {
-                    Ok(tools) => MediaToolsState::Ready(tools),
-                    Err(error) => MediaToolsState::Unavailable(error),
-                };
-            }
             (MediaToolsState::Ready(current), Ok(completed))
                 if current.ffmpeg == completed.ffmpeg && current.ffprobe == completed.ffprobe =>
             {

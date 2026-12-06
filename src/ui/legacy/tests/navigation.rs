@@ -379,11 +379,6 @@ fn root_update_defers_source_completion_until_tools_are_ready() {
             .drop_without_applying_deltas();
     };
 
-    app.core.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Checking);
-    render(&mut app);
-    assert_no_source(&app.core);
-    assert!(app.core.source.is_inspecting());
-
     app.core.discovery =
         MediaToolsDiscovery::with_state(MediaToolsState::Unavailable(MediaToolsError::MissingBoth));
     render(&mut app);

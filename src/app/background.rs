@@ -7,9 +7,7 @@ impl Application {
     /// also drains frame work, which needs its current editor and native window.
     pub(crate) fn poll_background(&mut self, wake: impl FnMut() -> MediaProcessWake) -> bool {
         debug_assert!(!self.is_closing());
-        let had_tools = self.discovery.ready().is_some();
         let discovery_finished = self.discovery.poll();
-        let tools_changed = discovery_finished || had_tools != self.discovery.ready().is_some();
         if discovery_finished {
             self.refresh_batch_capabilities();
         }
@@ -23,7 +21,10 @@ impl Application {
             self.source_published();
         }
         let batch_changed = self.poll_batch_inspection();
-        tools_changed || queue_changed || settlement != SourceSettlement::Unchanged || batch_changed
+        discovery_finished
+            || queue_changed
+            || settlement != SourceSettlement::Unchanged
+            || batch_changed
     }
 }
 
@@ -60,7 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_failure_and_retry_are_settled_without_navigation_or_polling() {
+    fn discovery_retry_settles_capabilities_on_worker_wake() {
         let mut app = Application::default();
         let (sender, receiver) = wake_channel();
         let (notified, notification) = mpsc::channel();
@@ -84,13 +85,11 @@ mod tests {
         };
         let timeout = Duration::from_secs(10);
         assert!(start(&mut app, false));
-        notification.recv_timeout(timeout).unwrap();
-        assert_eq!(receiver.try_recv(), Ok(()));
-        assert!(app.poll_background(|| panic!("idle queue must not launch")));
-        assert!(!app.poll_background(|| panic!("idle queue must not launch")));
         assert!(app.discovery.ready().is_none());
+        assert!(!app.discovery.is_pending());
+        assert!(!app.poll_background(|| panic!("idle queue must not launch")));
         assert!(start(&mut app, true));
-        notification.recv_timeout(timeout).unwrap();
+        assert!(app.discovery.ready().is_some());
         notification.recv_timeout(timeout).unwrap();
         assert_eq!(receiver.try_recv(), Ok(()));
         assert!(app.poll_background(|| panic!("idle queue must not launch")));

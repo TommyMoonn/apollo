@@ -403,7 +403,6 @@ mod tests {
                 }
             },
         ));
-        notifications.recv_timeout(timeout).unwrap();
         assert!(!app.discovery.poll());
         assert!(app.discovery.is_pending());
 

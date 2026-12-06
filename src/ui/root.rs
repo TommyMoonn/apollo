@@ -57,7 +57,6 @@ enum DropContext {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LandingContent {
-    Discovering,
     ToolsUnavailable,
     Inspecting,
     Ready,
@@ -68,7 +67,6 @@ fn landing_content(core: &Application) -> LandingContent {
         return LandingContent::Inspecting;
     }
     match core.discovery.state() {
-        MediaToolsState::Checking => LandingContent::Discovering,
         MediaToolsState::Unavailable(_) => LandingContent::ToolsUnavailable,
         MediaToolsState::Ready(_) => LandingContent::Ready,
     }
@@ -2912,12 +2910,6 @@ impl ApolloRoot {
 
     fn discovery_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
         match self.core.discovery.state() {
-            MediaToolsState::Checking => components::centered_spinner(
-                "discovery",
-                "Checking media tools",
-                palette,
-                !cx.reduce_motion(),
-            ),
             MediaToolsState::Ready(_) => div(),
             MediaToolsState::Unavailable(error) => {
                 let mut retry = Button::new("retry-tools", "Retry", Tone::Standard);
@@ -2925,7 +2917,7 @@ impl ApolloRoot {
                     retry.state =
                         ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                             if root.retry_discovery() {
-                                if root.core.discovery.is_pending() {
+                                if root.core.discovery.ready().is_some() {
                                     window.focus(&root.focus, cx);
                                 }
                                 cx.notify();
@@ -3128,9 +3120,7 @@ impl Render for ApolloRoot {
                         palette,
                         animate,
                     ),
-                    LandingContent::Discovering | LandingContent::ToolsUnavailable => {
-                        self.discovery_view(palette, window, cx)
-                    }
+                    LandingContent::ToolsUnavailable => self.discovery_view(palette, window, cx),
                     LandingContent::Ready => match self.core.source.error() {
                         Some(error) => components::centered_state(
                             components::StateIcon::Error,
@@ -3776,18 +3766,12 @@ mod tests {
     fn landing_discovery_failure_retry_and_base_readiness() {
         let mut core = Application::default();
         let (wake, wakes) = mpsc::channel();
-        let failure_wake = wake.clone();
         assert!(core.discovery.start_with(
-            move || {
-                let _ = failure_wake.send(());
-            },
+            || panic!("failed path discovery must not start a worker"),
             || Err(MediaToolsError::MissingFfprobe),
             |_| unreachable!()
         ));
-        assert_eq!(landing_content(&core), LandingContent::Discovering);
         let timeout = Duration::from_secs(10);
-        wakes.recv_timeout(timeout).unwrap();
-        assert!(core.poll_background(|| panic!("idle queue must not launch")));
         assert_eq!(landing_content(&core), LandingContent::ToolsUnavailable);
         let (release, gate) = mpsc::channel();
         assert!(core.discovery.start_with(
@@ -3800,9 +3784,6 @@ mod tests {
                 Default::default()
             }
         ));
-        assert_eq!(landing_content(&core), LandingContent::Discovering);
-        wakes.recv_timeout(timeout).unwrap();
-        assert!(core.poll_background(|| panic!("idle queue must not launch")));
         assert!(
             core.discovery.is_pending(),
             "encoder discovery is independent of base readiness"

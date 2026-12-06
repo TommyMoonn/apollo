@@ -18,7 +18,7 @@ fn callback() -> (impl Fn() + Send + 'static, Receiver<()>) {
 }
 
 #[test]
-fn progressive_discovery_wakes_for_base_and_capabilities_on_one_worker() {
+fn base_discovery_is_immediate_and_capabilities_run_in_background() {
     let mut owner = MediaToolsDiscovery::default();
     let (wake, notifications) = callback();
     let (release, gate) = mpsc::channel();
@@ -44,11 +44,14 @@ fn progressive_discovery_wakes_for_base_and_capabilities_on_one_worker() {
             completed
         }
     ));
-    assert!(matches!(owner.state(), MediaToolsState::Checking));
-    notifications.recv_timeout(TIMEOUT).unwrap();
-    let worker = base_thread_id.recv_timeout(TIMEOUT).unwrap();
-    assert_ne!(worker, thread::current().id());
-    assert_eq!(cap_thread_id.recv_timeout(TIMEOUT).unwrap(), worker);
+    assert_eq!(
+        base_thread_id.recv_timeout(TIMEOUT).unwrap(),
+        thread::current().id()
+    );
+    assert_ne!(
+        cap_thread_id.recv_timeout(TIMEOUT).unwrap(),
+        thread::current().id()
+    );
     assert!(!owner.poll());
     assert_eq!(owner.ready(), Some(&tools()));
     assert!(owner.is_pending());
@@ -67,16 +70,14 @@ fn progressive_discovery_wakes_for_base_and_capabilities_on_one_worker() {
 }
 
 #[test]
-fn failed_discovery_notifies_and_retry_accepts_a_new_generation() {
+fn failed_discovery_is_immediate_and_retry_accepts_a_new_generation() {
     let mut owner = MediaToolsDiscovery::default();
-    let (wake, notifications) = callback();
     assert!(owner.start_with(
-        wake,
+        || panic!("synchronous failure needs no worker wake"),
         || Err(MediaToolsError::MissingFfprobe),
         |_| unreachable!()
     ));
-    notifications.recv_timeout(TIMEOUT).unwrap();
-    assert!(owner.poll());
+    assert!(!owner.poll());
     assert_eq!(
         owner.state(),
         &MediaToolsState::Unavailable(MediaToolsError::MissingFfprobe)
@@ -89,12 +90,11 @@ fn failed_discovery_notifies_and_retry_accepts_a_new_generation() {
         || Ok(tools()),
         |_| VideoEncoderCapabilities::default()
     ));
-    assert!(!owner.complete(0, Ok(MediaTools::new("stale-ffmpeg", "stale-ffprobe"))));
-    notifications.recv_timeout(TIMEOUT).unwrap();
+    assert!(!owner.complete(1, Ok(MediaTools::new("stale-ffmpeg", "stale-ffprobe"))));
     notifications.recv_timeout(TIMEOUT).unwrap();
     assert!(owner.poll());
     assert_eq!(owner.ready(), Some(&tools()));
-    assert!(!owner.complete(1, Err(MediaToolsError::MissingBoth)));
+    assert!(!owner.complete(0, Err(MediaToolsError::MissingBoth)));
     assert_eq!(owner.ready(), Some(&tools()));
 }
 
@@ -102,11 +102,7 @@ fn failed_discovery_notifies_and_retry_accepts_a_new_generation() {
 fn stale_capability_attempt_or_path_cannot_replace_current_tools() {
     let mut owner = MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools()));
     let (_sender, completion) = mpsc::sync_channel(1);
-    owner.pending = Some(DiscoveryAttempt {
-        id: 2,
-        base: None,
-        completion,
-    });
+    owner.pending = Some(DiscoveryAttempt { id: 2, completion });
     let current = tools();
     assert!(!owner.complete(1, Ok(current.clone())));
     assert!(!owner.complete(2, Ok(MediaTools::new("other-ffmpeg", "other-ffprobe"))));
@@ -123,11 +119,7 @@ fn stale_capability_attempt_or_path_cannot_replace_current_tools() {
 fn capability_disconnect_preserves_base_tools_and_retires_pending_state() {
     let mut owner = MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools()));
     let (sender, completion) = mpsc::sync_channel(1);
-    owner.pending = Some(DiscoveryAttempt {
-        id: 0,
-        base: None,
-        completion,
-    });
+    owner.pending = Some(DiscoveryAttempt { id: 0, completion });
     drop(sender);
     assert!(owner.poll());
     let accepted = owner.ready().expect("base tools remain usable");
@@ -150,7 +142,6 @@ fn capability_panic_notifies_and_keeps_cpu_tools_ready() {
     let (wake, notifications) = callback();
     assert!(owner.start_with(wake, || Ok(tools()), |_| panic!("capability failure")));
     notifications.recv_timeout(TIMEOUT).unwrap();
-    notifications.recv_timeout(TIMEOUT).unwrap();
     assert!(owner.poll());
     let accepted = owner.ready().unwrap();
     assert_eq!(accepted.ffmpeg, tools().ffmpeg);
@@ -162,23 +153,5 @@ fn capability_panic_notifies_and_keeps_cpu_tools_ready() {
         accepted.video_encoders.h264_nvenc,
         accepted.video_encoders.h265_nvenc
     );
-    assert!(!owner.is_pending());
-}
-
-#[test]
-fn disconnected_before_base_does_not_report_tools_ready() {
-    let mut owner = MediaToolsDiscovery::with_state(MediaToolsState::Checking);
-    let (sender, completion) = mpsc::sync_channel(1);
-    owner.pending = Some(DiscoveryAttempt {
-        id: 0,
-        base: None,
-        completion,
-    });
-    drop(sender);
-    assert!(owner.poll());
-    assert!(matches!(
-        owner.state(),
-        MediaToolsState::Unavailable(MediaToolsError::DiscoveryFailed(_))
-    ));
     assert!(!owner.is_pending());
 }

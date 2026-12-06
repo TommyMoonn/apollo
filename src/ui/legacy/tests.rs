@@ -105,11 +105,7 @@ fn running_queue_resumes_on_discovery_completion_without_process_notification() 
             }
         },
     ));
-    wake_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(
-        app.core
-            .poll_background(|| panic!("no process should start before the queue"))
-    );
+    assert!(app.core.discovery.ready().is_some());
     assert!(app.core.discovery.is_pending());
     app.enter_queue();
     assert!(app.handle_queue_action(QueueAction::Start));
