@@ -35,7 +35,6 @@ pub enum ActionIcon {
     Play,
     Pause,
     Copy,
-    AlertCircle,
 }
 
 impl ActionIcon {
@@ -56,7 +55,6 @@ impl ActionIcon {
             Self::Play => "icons/play.svg",
             Self::Pause => "icons/pause.svg",
             Self::Copy => "icons/copy.svg",
-            Self::AlertCircle => "icons/alert-circle.svg",
         }
     }
 }

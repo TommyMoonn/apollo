@@ -172,7 +172,6 @@ struct ApolloRoot {
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
     expanded_failure: Option<JobId>,
-    batch_details: Option<crate::app::BatchItemId>,
     finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
     picker_focus: Option<FocusHandle>,
@@ -260,7 +259,6 @@ impl ApolloRoot {
             waiting_focus: HashMap::new(),
             finished_focus: HashMap::new(),
             expanded_failure: None,
-            batch_details: None,
             finished_error: None,
             exit: ExitState::Open,
             wake,
@@ -705,7 +703,6 @@ impl ApolloRoot {
             }
             NavigationState::BatchSetup => {
                 self.core.finish_batch_setup();
-                self.batch_details = None;
             }
             _ => return,
         }
@@ -2779,14 +2776,8 @@ impl ApolloRoot {
     fn apply_dialog(&mut self, origin: InputDialogOrigin, completion: FileDialogCompletion) {
         let before = self.core.settings.clone();
         let wake = self.wake.clone();
-        let previous = self.core.navigation();
         self.core
             .settle_native_dialog(origin, completion, move || background::notify(&wake));
-        if previous != NavigationState::BatchSetup
-            && self.core.navigation() == NavigationState::BatchSetup
-        {
-            self.batch_details = None;
-        }
         self.persist_changed_settings(&before);
     }
 
@@ -3289,7 +3280,6 @@ impl Render for ApolloRoot {
                                     && root.core.navigation() == NavigationState::BatchSetup
                                 {
                                     root.core.select_batch_operation(operation);
-                                    root.batch_details = None;
                                     cx.notify();
                                 }
                             }));
@@ -3317,13 +3307,12 @@ impl Render for ApolloRoot {
                         batch::body(
                             batch,
                             batch::BodyState {
-                                expanded: self.batch_details,
                                 animate,
                                 interactive,
                             },
                             palette,
                             window,
-                            |id, action| {
+                            |id| {
                                 ActionState::Enabled(Box::new(cx.listener(
                                     move |root, _, _, cx| {
                                         if !root.can_navigate()
@@ -3331,19 +3320,7 @@ impl Render for ApolloRoot {
                                         {
                                             return;
                                         }
-                                        match action {
-                                            batch::RowAction::ToggleIncluded => {
-                                                root.core.toggle_batch_item(id)
-                                            }
-                                            batch::RowAction::Details => {
-                                                root.batch_details =
-                                                    if root.batch_details == Some(id) {
-                                                        None
-                                                    } else {
-                                                        Some(id)
-                                                    };
-                                            }
-                                        }
+                                        root.core.toggle_batch_item(id);
                                         cx.notify();
                                     },
                                 )))

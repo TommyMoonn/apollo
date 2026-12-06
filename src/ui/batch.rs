@@ -37,15 +37,16 @@ mod view {
         app::batch::{BatchItemId, BatchReadiness, BatchSetupState},
         queue::QueuedOperation,
         ui::{
-            components::{self, ActionIcon, ActionState, Button, Tone},
+            components::{self, ActionState, Button, Tone},
             design::{METRICS as M, Palette, TextRole},
         },
     };
-    use gpui::{Div, Pixels, Role, Window, div, prelude::*, px, rgba};
+    use gpui::{Div, Pixels, Role, Window, div, prelude::*, px, rgba, svg};
     use std::path::Path;
 
     const EDIT: &str = "Edit settings";
     const IDENTITY_MIN_WIDTH: f32 = 180.;
+    const REASON_ICON_SIZE: f32 = 16.;
     const TOGGLES: &[&str] = &["Skip", "Include"];
     const STATUSES: &[&str] = &[
         "Checking",
@@ -56,15 +57,8 @@ mod view {
         "Couldn't open",
     ];
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum RowAction {
-        Details,
-        ToggleIncluded,
-    }
-
     #[derive(Clone, Copy)]
     pub(crate) struct BodyState {
-        pub expanded: Option<BatchItemId>,
         pub animate: bool,
         pub interactive: bool,
     }
@@ -79,7 +73,6 @@ mod view {
 
     impl Columns {
         fn new(window: &Window) -> Self {
-            let detail = Button::new("measure-details", "", Tone::Quiet).minimum_height();
             let status = STATUSES
                 .iter()
                 .map(|label| {
@@ -88,7 +81,7 @@ mod view {
                     if *label == "Checking" {
                         text + px(M.spinner_size + M.compact)
                     } else {
-                        text + px(M.compact) + detail
+                        text + px(M.tight + REASON_ICON_SIZE)
                     }
                 })
                 .fold(px(0.), |a, b| a.max(b));
@@ -170,7 +163,7 @@ mod view {
         state: BodyState,
         palette: Palette,
         window: &Window,
-        mut action_state: impl FnMut(BatchItemId, RowAction) -> ActionState,
+        mut toggle_state: impl FnMut(BatchItemId) -> ActionState,
     ) -> Div {
         if batch.items.is_empty() {
             return components::centered_state(
@@ -243,25 +236,28 @@ mod view {
                 .reason
                 .as_deref()
                 .filter(|reason| !reason.trim().is_empty());
-            let expanded = state.expanded == Some(id) && reason.is_some();
+            let description = match reason {
+                Some(reason) => format!("{description} {reason}"),
+                None => description,
+            };
             let details = reason.map(|reason| {
-                let mut button = Button::new("details", reason, Tone::Quiet);
-                if state.interactive {
-                    button.state = match action_state(id, RowAction::Details) {
-                        ActionState::Enabled(callback) if expanded => {
-                            ActionState::Selected(callback)
-                        }
-                        state => state,
-                    };
-                }
-                button
-                    .render_icon(ActionIcon::AlertCircle, palette, window)
-                    .aria_label(format!("Details for {}", name(&item.path)))
-                    .aria_description(if expanded {
-                        format!("Collapse details: {reason}")
-                    } else {
-                        format!("Expand details: {reason}")
-                    })
+                components::with_tooltip(
+                    div()
+                        .id("review-reason")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(REASON_ICON_SIZE))
+                        .flex_shrink_0()
+                        .child(
+                            svg()
+                                .path("icons/alert-circle.svg")
+                                .size(px(REASON_ICON_SIZE))
+                                .text_color(rgba(palette.foreground)),
+                        ),
+                    reason,
+                    palette,
+                )
             });
             let status = if item.readiness == BatchReadiness::Inspecting {
                 div().child(
@@ -269,7 +265,7 @@ mod view {
                         .justify_start(),
                 )
             } else {
-                components::status(None, status(item), palette, details)
+                components::status(None, status(item), palette, details).gap(px(M.tight))
             };
             // Edit is deliberately not available until U06.3. Reserve the slot without a control.
             let mut actions = div()
@@ -286,7 +282,7 @@ mod view {
                 );
                 button.alternate_labels = TOGGLES;
                 if state.interactive {
-                    button.state = action_state(id, RowAction::ToggleIncluded);
+                    button.state = toggle_state(id);
                 }
                 actions = actions.child(button.render(palette, window).w(plan.toggle).aria_label(
                     format!(
@@ -298,33 +294,29 @@ mod view {
             } else {
                 actions = actions.child(div().w(plan.toggle).flex_shrink_0());
             }
-            content =
-                content
-                    .when(index > 0, |content| {
-                        content.child(components::separator(palette))
-                    })
-                    .child(
-                        div()
-                            .id(("batch-item", id.0))
-                            .role(Role::Group)
-                            .aria_label(format!("{}, {}", name(&item.path), super::status(item)))
-                            .aria_description(description)
-                            .flex()
-                            .flex_col()
-                            .gap(px(M.compact))
-                            .child(columns(
-                                div().min_h(px(TextRole::Body.resolve().line_height
-                                    + M.tight
-                                    + TextRole::Secondary.resolve().line_height)),
-                                identity,
-                                status,
-                                actions.min_h(px(M.compact_height)),
-                                plan,
-                            ))
-                            .children(reason.filter(|_| expanded).map(|reason| {
-                                components::inline_message(reason.to_owned(), palette)
-                            })),
-                    );
+            content = content
+                .when(index > 0, |content| {
+                    content.child(components::separator(palette))
+                })
+                .child(
+                    div()
+                        .id(("batch-item", id.0))
+                        .role(Role::Group)
+                        .aria_label(format!("{}, {}", name(&item.path), super::status(item)))
+                        .aria_description(description)
+                        .flex()
+                        .flex_col()
+                        .gap(px(M.compact))
+                        .child(columns(
+                            div().min_h(px(TextRole::Body.resolve().line_height
+                                + M.tight
+                                + TextRole::Secondary.resolve().line_height)),
+                            identity,
+                            status,
+                            actions.min_h(px(M.compact_height)),
+                            plan,
+                        )),
+                );
         }
         if batch.has_repeated_sources() {
             content = content.child(components::inline_message("Repeated sources are kept as separate items. Included destinations must be different.", palette));
@@ -386,7 +378,7 @@ mod view {
 }
 
 #[cfg(windows)]
-pub(crate) use view::{BodyState, RowAction, body, footer};
+pub(crate) use view::{BodyState, body, footer};
 
 #[cfg(test)]
 mod tests {
