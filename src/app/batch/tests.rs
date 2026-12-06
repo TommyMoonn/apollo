@@ -717,6 +717,199 @@ fn stale_batch_admission_marks_only_the_originating_item_and_retains_other_reque
 }
 
 #[test]
+fn enqueue_block_reason_covers_empty_checking_failed_incompatible_and_unconfigured_items() {
+    let (directory, path) = temp_file("enqueue-block-reason");
+    let source_media = media(&path);
+    let source = ready_batch_source(source_media.clone());
+    let operation = OperationEditorState::new(0, None, source_media, Operation::Remux)
+        .validated_request(None)
+        .unwrap();
+    let ready_item = BatchItem {
+        id: BatchItemId(0),
+        path: path.clone(),
+        included: true,
+        source: source.clone(),
+        operation: Some(operation),
+        readiness: BatchReadiness::Ready,
+        reason: None,
+        overridden: false,
+    };
+    let batch_with = |items| BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::Remux,
+        defaults: None,
+        items,
+        error: None,
+        append_error: None,
+    };
+
+    assert_eq!(
+        batch_with(Vec::new()).enqueue_block_reason(),
+        Some("Include at least one file to add jobs to the queue.")
+    );
+
+    let mut checking = ready_item.clone();
+    checking.source = BatchSourceState::Inspecting;
+    checking.operation = None;
+    checking.readiness = BatchReadiness::Inspecting;
+    assert_eq!(
+        batch_with(vec![checking]).enqueue_block_reason(),
+        Some("Wait for included files to finish checking.")
+    );
+
+    let mut failed = ready_item.clone();
+    failed.source = BatchSourceState::Failed;
+    failed.operation = None;
+    failed.readiness = BatchReadiness::Incompatible;
+    assert_eq!(
+        batch_with(vec![failed]).enqueue_block_reason(),
+        Some("Skip files that could not be opened, or add a readable source.")
+    );
+
+    let mut needs_attention = ready_item.clone();
+    needs_attention.readiness = BatchReadiness::NeedsAttention;
+    assert_eq!(
+        batch_with(vec![needs_attention]).enqueue_block_reason(),
+        Some("Resolve included files that need attention, or skip them.")
+    );
+
+    let mut incompatible = ready_item.clone();
+    incompatible.readiness = BatchReadiness::Incompatible;
+    assert_eq!(
+        batch_with(vec![incompatible]).enqueue_block_reason(),
+        Some("Skip incompatible files or choose a compatible operation.")
+    );
+
+    let mut unconfigured = ready_item.clone();
+    unconfigured.operation = None;
+    assert_eq!(
+        batch_with(vec![unconfigured]).enqueue_block_reason(),
+        Some("Configure valid settings for every included file.")
+    );
+
+    assert_eq!(batch_with(vec![ready_item]).enqueue_block_reason(), None);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn batch_submission_maps_failures_after_excluded_rows_and_preserves_queue_origin() {
+    let (excluded_directory, excluded_path) = temp_file("submit-excluded");
+    let (valid_directory, valid_path) = temp_file("submit-valid");
+    let (stale_directory, stale_path) = temp_file("submit-stale");
+    let excluded_media = media(&excluded_path);
+    let valid_media = media(&valid_path);
+    let stale_media = media(&stale_path);
+    let make_item = |id, path: PathBuf, media: MediaFile, included, output: PathBuf| {
+        let identity = SourceIdentity::read(&path).unwrap();
+        let mut editor = OperationEditorState::new(0, None, media.clone(), Operation::Remux);
+        editor.remux.set_custom_output_path(output);
+        let operation = editor.validated_request(None).unwrap();
+        BatchItem {
+            id: BatchItemId(id),
+            path,
+            included,
+            source: BatchSourceState::Ready {
+                source_identity: identity,
+                media,
+            },
+            operation: Some(operation),
+            readiness: BatchReadiness::Ready,
+            reason: None,
+            overridden: false,
+        }
+    };
+    let mut app = app();
+    app.batch_setup = Some(BatchSetupState {
+        origin: BatchOrigin::Queue {
+            origin: crate::app::ShellOrigin::SourceWorkspace {
+                active_operation: Operation::AudioMix,
+            },
+        },
+        operation: Operation::Remux,
+        defaults: None,
+        items: vec![
+            make_item(
+                7,
+                excluded_path,
+                excluded_media,
+                false,
+                excluded_directory.join("excluded.mkv"),
+            ),
+            make_item(
+                12,
+                valid_path.clone(),
+                valid_media,
+                true,
+                valid_directory.join("valid-output.mkv"),
+            ),
+            make_item(
+                15,
+                stale_path.clone(),
+                stale_media,
+                true,
+                stale_directory.join("stale-output.mkv"),
+            ),
+        ],
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+
+    fs::write(&stale_path, b"changed after inspection").unwrap();
+    assert!(!app.enqueue_batch());
+    assert_no_batch_execution(&app);
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert_eq!(batch.items[0].id, BatchItemId(7));
+    assert!(!batch.items[0].included);
+    assert_eq!(batch.items[1].readiness, BatchReadiness::Ready);
+    assert_eq!(batch.items[2].id, BatchItemId(15));
+    assert_eq!(batch.items[2].readiness, BatchReadiness::NeedsAttention);
+    assert!(
+        batch.items[2]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("source changed")
+    );
+    assert!(
+        batch
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("Batch was not queued:")
+    );
+
+    app.toggle_batch_item(BatchItemId(15));
+    assert!(app.batch_availability().unwrap().can_enqueue);
+    assert!(app.enqueue_batch());
+    assert_eq!(
+        app.navigation(),
+        NavigationState::Queue {
+            origin: crate::app::ShellOrigin::SourceWorkspace {
+                active_operation: Operation::AudioMix,
+            },
+        }
+    );
+    assert!(app.batch_setup.is_none());
+    let jobs = app.queue.scheduler().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id().get(), 1);
+    assert_eq!(jobs[0].operation().input(), valid_path);
+    assert_eq!(
+        jobs[0].operation().output(),
+        valid_directory.join("valid-output.mkv")
+    );
+    assert_eq!(
+        app.queue.scheduler().run_state(),
+        crate::queue::QueueRunState::Stopped
+    );
+
+    for directory in [excluded_directory, valid_directory, stale_directory] {
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn batch_readiness_recovers_after_pending_destination_is_removed_in_queue() {
     let (directory, path) = temp_file("reservation-release");
     let source = media(&path);

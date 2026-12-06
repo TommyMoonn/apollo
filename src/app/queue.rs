@@ -92,7 +92,7 @@ impl QueueWorkflow {
         self.scheduler.enqueue(source_identity, media, operation)
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn enqueue_batch(
         &mut self,
         requests: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],

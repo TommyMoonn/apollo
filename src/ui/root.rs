@@ -793,6 +793,28 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn enqueue_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_navigate() || self.core.navigation() != NavigationState::BatchSetup {
+            return;
+        }
+
+        if self.core.enqueue_batch() {
+            self.invalidate_drag();
+            self.resume_frame_position(cx);
+            window.focus(&self.queue_back_focus, cx);
+        } else if let Some(id) = self.core.batch_setup.as_ref().and_then(|batch| {
+            batch
+                .items
+                .iter()
+                .find(|item| item.included && item.readiness != crate::app::BatchReadiness::Ready)
+                .map(|item| item.id)
+        }) && let Some(focus) = self.batch_item_focus.get(&id)
+        {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
     fn batch_operation_view(
         &self,
         operation: Operation,
@@ -3794,6 +3816,13 @@ impl Render for ApolloRoot {
                         .gap(px(M.related))
                         .child(selector)
                         .child(defaults.ml_auto());
+                    let enqueue_state = if interactive && batch.can_enqueue() {
+                        ActionState::Enabled(Box::new(
+                            cx.listener(|root, _, window, cx| root.enqueue_batch(window, cx)),
+                        ))
+                    } else {
+                        ActionState::Disabled
+                    };
                     (
                         shell::header(identity, Some(toolbar), palette),
                         batch::body(
@@ -3837,7 +3866,7 @@ impl Render for ApolloRoot {
                                 )))
                             },
                         ),
-                        batch::footer(batch, palette, window),
+                        batch::footer(batch, enqueue_state, palette, window),
                     )
                 } else {
                     (

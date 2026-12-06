@@ -326,7 +326,7 @@ impl Application {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn complete_batch(&mut self, origin: BatchOrigin) {
         self.show_queue(match origin {
             BatchOrigin::NoSource => ShellOrigin::NoSource,

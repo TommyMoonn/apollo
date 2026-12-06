@@ -188,14 +188,44 @@ impl BatchSetupState {
     }
 
     #[cfg(any(windows, test))]
-    pub(crate) fn can_enqueue(&self) -> bool {
+    pub(crate) fn enqueue_block_reason(&self) -> Option<&'static str> {
         let mut included = self.items.iter().filter(|item| item.included).peekable();
-        included.peek().is_some()
-            && included.all(|item| {
-                item.can_toggle_included()
-                    && item.readiness == BatchReadiness::Ready
-                    && item.operation.is_some()
-            })
+        if included.peek().is_none() {
+            return Some("Include at least one file to add jobs to the queue.");
+        }
+
+        for item in included {
+            match &item.source {
+                BatchSourceState::Inspecting => {
+                    return Some("Wait for included files to finish checking.");
+                }
+                BatchSourceState::Failed => {
+                    return Some("Skip files that could not be opened, or add a readable source.");
+                }
+                BatchSourceState::Ready { .. } => {}
+            }
+            match item.readiness {
+                BatchReadiness::Inspecting => {
+                    return Some("Wait for included files to finish checking.");
+                }
+                BatchReadiness::NeedsAttention => {
+                    return Some("Resolve included files that need attention, or skip them.");
+                }
+                BatchReadiness::Incompatible => {
+                    return Some("Skip incompatible files or choose a compatible operation.");
+                }
+                BatchReadiness::Ready if item.operation.is_none() => {
+                    return Some("Configure valid settings for every included file.");
+                }
+                BatchReadiness::Ready => {}
+            }
+        }
+        None
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn can_enqueue(&self) -> bool {
+        self.enqueue_block_reason().is_none()
     }
 }
 
@@ -603,7 +633,7 @@ impl Application {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn enqueue_batch(&mut self) -> bool {
         if self.is_closing() || self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -612,6 +642,10 @@ impl Application {
             return false;
         };
         batch.error = None;
+        if let Some(reason) = batch.enqueue_block_reason() {
+            batch.error = Some(reason.to_owned());
+            return false;
+        }
         let mut source_ids = Vec::new();
         let mut queued = Vec::new();
         for item in &batch.items {

@@ -365,7 +365,12 @@ mod view {
         content
     }
 
-    pub(crate) fn footer(batch: &BatchSetupState, palette: Palette, window: &Window) -> Div {
+    pub(crate) fn footer(
+        batch: &BatchSetupState,
+        enqueue_state: ActionState,
+        palette: Palette,
+        window: &Window,
+    ) -> Div {
         let (included, ready) = counts(batch);
         let label = format!(
             "Add {included} {} to queue",
@@ -375,6 +380,12 @@ mod view {
             "{included} of {} included · {ready} ready",
             batch.items.len()
         );
+        let block_reason = batch.enqueue_block_reason();
+        let mut enqueue = Button::new("batch-enqueue", &label, Tone::Primary);
+        enqueue.state = enqueue_state;
+        let enqueue = enqueue
+            .render(palette, window)
+            .aria_description(block_reason.unwrap_or("Add all included jobs to the queue."));
         div()
             .flex()
             .flex_col()
@@ -394,16 +405,9 @@ mod view {
                             .min_w_0()
                             .child(summary),
                     )
-                    .child(
-                        Button::new("batch-enqueue", &label, Tone::Primary)
-                            .render(palette, window)
-                            .aria_description("Batch submission is not yet available."),
-                    ),
+                    .child(enqueue),
             )
-            .child(components::inline_message(
-                "Batch submission is not yet available.",
-                palette,
-            ))
+            .children(block_reason.map(|reason| components::inline_message(reason, palette)))
     }
 }
 
