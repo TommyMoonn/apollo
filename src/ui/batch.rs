@@ -386,6 +386,13 @@ mod view {
         let enqueue = enqueue
             .render(palette, window)
             .aria_description(block_reason.unwrap_or("Add all included jobs to the queue."));
+        // Keep the footer geometry constant while preserving the reason the action is disabled.
+        // The tooltip overlays the button and never participates in layout.
+        let enqueue = if let Some(reason) = block_reason {
+            components::with_tooltip(enqueue, reason, palette)
+        } else {
+            enqueue
+        };
         div()
             .flex()
             .flex_col()
@@ -407,7 +414,6 @@ mod view {
                     )
                     .child(enqueue),
             )
-            .children(block_reason.map(|reason| components::inline_message(reason, palette)))
     }
 }
 
