@@ -37,7 +37,7 @@ mod view {
         app::batch::{BatchItemId, BatchReadiness, BatchSetupState},
         queue::QueuedOperation,
         ui::{
-            components::{self, ActionState, Button, Tone},
+            components::{self, ActionIcon, ActionState, Button, Tone},
             design::{METRICS as M, Palette, TextRole},
         },
     };
@@ -46,7 +46,6 @@ mod view {
 
     const EDIT: &str = "Edit settings";
     const IDENTITY_MIN_WIDTH: f32 = 180.;
-    const DETAILS: &str = "Details";
     const TOGGLES: &[&str] = &["Skip", "Include"];
     const STATUSES: &[&str] = &[
         "Checking",
@@ -80,8 +79,7 @@ mod view {
 
     impl Columns {
         fn new(window: &Window) -> Self {
-            let detail =
-                Button::new("measure-details", DETAILS, Tone::Quiet).measured_width(window);
+            let detail = Button::new("measure-details", "", Tone::Quiet).minimum_height();
             let status = STATUSES
                 .iter()
                 .map(|label| {
@@ -247,7 +245,7 @@ mod view {
                 .filter(|reason| !reason.trim().is_empty());
             let expanded = state.expanded == Some(id) && reason.is_some();
             let details = reason.map(|reason| {
-                let mut button = Button::new("details", DETAILS, Tone::Quiet);
+                let mut button = Button::new("details", reason, Tone::Quiet);
                 if state.interactive {
                     button.state = match action_state(id, RowAction::Details) {
                         ActionState::Enabled(callback) if expanded => {
@@ -257,7 +255,7 @@ mod view {
                     };
                 }
                 button
-                    .render(palette, window)
+                    .render_icon(ActionIcon::AlertCircle, palette, window)
                     .aria_label(format!("Details for {}", name(&item.path)))
                     .aria_description(if expanded {
                         format!("Collapse details: {reason}")
