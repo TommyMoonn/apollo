@@ -34,7 +34,7 @@ use crate::{
 
 use super::{
     DEFAULT_WINDOW_DIMENSIONS, MINIMUM_CONTENT_DIMENSIONS, batch,
-    components::{self, ActionState, Button, ProgressState, Tone},
+    components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY},
     file_intake,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
@@ -191,6 +191,8 @@ struct ApolloRoot {
     format_control: Option<FormatControl>,
     shared_timestamp: Option<SharedTimestampControl>,
     pending_batch_operation: Option<Operation>,
+    batch_operation_modal: ConfirmationModal,
+    batch_operation_focus: [FocusHandle; Operation::ALL.len()],
     batch_defaults_focus: FocusHandle,
     mixer_controls: Option<MixerControls>,
     upscale_controls: Option<UpscaleControls>,
@@ -251,6 +253,10 @@ impl ApolloRoot {
             format_control: None,
             shared_timestamp: None,
             pending_batch_operation: None,
+            batch_operation_modal: ConfirmationModal::new(cx),
+            batch_operation_focus: std::array::from_fn(|_| {
+                cx.focus_handle().tab_stop(true).tab_index(0)
+            }),
             batch_defaults_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             mixer_controls: None,
             upscale_controls: None,
@@ -688,6 +694,7 @@ impl ApolloRoot {
 
     fn can_navigate(&self) -> bool {
         self.exit == ExitState::Open
+            && self.pending_batch_operation.is_none()
             && !self.queue_cancel_confirming
             && !self.file_dialog.is_pending()
     }
@@ -725,10 +732,6 @@ impl ApolloRoot {
                 return;
             }
             NavigationState::BatchSetup => {
-                if self.pending_batch_operation.take().is_some() {
-                    cx.notify();
-                    return;
-                }
                 self.core.finish_batch_setup();
             }
             _ => return,
@@ -737,6 +740,76 @@ impl ApolloRoot {
         self.resume_frame_position(cx);
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    fn request_batch_operation(
+        &mut self,
+        operation: Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() || self.core.navigation() != NavigationState::BatchSetup {
+            return;
+        }
+        let Some(batch) = self.core.batch_setup.as_ref() else {
+            return;
+        };
+        if batch.operation == operation {
+            return;
+        }
+        if batch.defaults.is_some() || batch.items.iter().any(|item| item.overridden) {
+            self.invalidate_drag();
+            self.pending_batch_operation = Some(operation);
+            self.batch_operation_modal.focus_cancel(window, cx);
+        } else {
+            self.core.select_batch_operation(operation);
+        }
+        cx.notify();
+    }
+
+    fn resolve_batch_operation(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(operation) = self.pending_batch_operation.take() else {
+            return;
+        };
+        if self.can_navigate() && self.core.navigation() == NavigationState::BatchSetup {
+            if confirmed {
+                self.core.select_batch_operation(operation);
+            }
+            if let Some(index) = Operation::ALL.iter().position(|item| *item == operation) {
+                window.focus(&self.batch_operation_focus[index], cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn batch_operation_view(
+        &self,
+        operation: Operation,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Deferred {
+        let mut cancel = Button::new("keep-batch-operation", "Cancel", Tone::Standard);
+        cancel.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+            root.resolve_batch_operation(false, window, cx);
+        })));
+        let mut change = Button::new("change-batch-operation", "Change operation", Tone::Primary);
+        change.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+            root.resolve_batch_operation(true, window, cx);
+        })));
+        self.batch_operation_modal.render(
+            &format!("Switch to {}?", operation.label()),
+            "Changing operation resets shared and individual settings for this batch.",
+            cancel,
+            change,
+            palette,
+            window,
+        )
     }
 
     fn select_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
@@ -3201,6 +3274,9 @@ impl ApolloRoot {
         if self.queue_cancel_confirming {
             self.resolve_cancel_queue(false, window, cx);
         }
+        if self.pending_batch_operation.is_some() {
+            self.resolve_batch_operation(false, window, cx);
+        }
         self.invalidate_drag();
         if self.core.queue.scheduler().pending_count() == 0 {
             self.begin_close(window, cx);
@@ -3581,40 +3657,33 @@ impl Render for ApolloRoot {
                     palette,
                 );
                 if let Some(batch) = self.core.batch_setup.as_ref() {
-                    let selector = components::selector(Operation::ALL.map(|operation| {
-                        let mut button =
-                            Button::new(operation.label(), operation.label(), Tone::Standard);
-                        if interactive {
-                            let select = Box::new(cx.listener(move |root, _, _, cx| {
-                                if root.can_navigate()
-                                    && root.core.navigation() == NavigationState::BatchSetup
-                                {
-                                    if root.core.batch_setup.as_ref().is_some_and(|batch| {
-                                        batch.operation != operation
-                                            && (batch.defaults.is_some()
-                                                || batch.items.iter().any(|item| item.overridden))
-                                    }) {
-                                        root.pending_batch_operation = Some(operation);
+                    let selector =
+                        components::selector(Operation::ALL.into_iter().enumerate().map(
+                            |(index, operation)| {
+                                let mut button = Button::new(
+                                    operation.label(),
+                                    operation.label(),
+                                    Tone::Standard,
+                                );
+                                if interactive {
+                                    let select =
+                                        Box::new(cx.listener(move |root, _, window, cx| {
+                                            root.request_batch_operation(operation, window, cx);
+                                        }));
+                                    button.state = if operation == batch.operation {
+                                        ActionState::Selected(select)
                                     } else {
-                                        root.pending_batch_operation = None;
-                                        root.core.select_batch_operation(operation);
-                                    }
-                                    cx.notify();
+                                        ActionState::Enabled(select)
+                                    };
                                 }
-                            }));
-                            button.state = if operation == batch.operation {
-                                ActionState::Selected(select)
-                            } else {
-                                ActionState::Enabled(select)
-                            };
-                        }
-                        button.render(palette, window)
-                    }));
+                                button.render(palette, window).when(interactive, |button| {
+                                    button.track_focus(&self.batch_operation_focus[index])
+                                })
+                            },
+                        ));
                     let mut defaults =
                         Button::new("batch-defaults", "Edit shared settings", Tone::Standard);
-                    let can_configure = interactive
-                        && batch.can_configure()
-                        && self.pending_batch_operation.is_none();
+                    let can_configure = interactive && batch.can_configure();
                     if can_configure {
                         defaults.state =
                             ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
@@ -3634,23 +3703,13 @@ impl Render for ApolloRoot {
                         .when(can_configure, |button| {
                             button.track_focus(&self.batch_defaults_focus)
                         });
-                    let toolbar = div().flex().flex_col().gap(px(M.related))
-                        .child(div().flex().flex_wrap().items_center().gap(px(M.related)).child(selector).child(defaults.ml_auto()))
-                        .children(self.pending_batch_operation.map(|operation| {
-                            let mut cancel = Button::new("keep-batch-operation", "Cancel", Tone::Standard);
-                            let mut change = Button::new("change-batch-operation", "Change operation", Tone::Primary);
-                            if interactive {
-                                cancel.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| { root.pending_batch_operation = None; cx.notify(); })));
-                                change.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
-                                    if root.can_navigate() && root.core.navigation() == NavigationState::BatchSetup && root.pending_batch_operation == Some(operation) {
-                                        root.pending_batch_operation = None;
-                                        root.core.select_batch_operation(operation);
-                                        cx.notify();
-                                    }
-                                })));
-                            }
-                            components::confirmation(&format!("Switch to {}?", operation.label()), "Changing operation resets shared and individual settings for this batch.", [cancel.render(palette, window), change.render(palette, window)], palette)
-                        }));
+                    let toolbar = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(M.related))
+                        .child(selector)
+                        .child(defaults.ml_auto());
                     (
                         shell::header(identity, Some(toolbar), palette),
                         batch::body(
@@ -4062,11 +4121,24 @@ impl Render for ApolloRoot {
             .id("apollo-root")
             .tab_group()
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .bg(rgba(palette.background))
             .text_color(rgba(palette.foreground))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && root.exit == ExitState::Confirming {
+                if root.pending_batch_operation.is_some() {
+                    if event.keystroke.key == "escape" {
+                        root.resolve_batch_operation(false, window, cx);
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "tab"
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.platform
+                    {
+                        root.batch_operation_modal.cycle_focus(window, cx);
+                        cx.stop_propagation();
+                    }
+                } else if event.keystroke.key == "escape" && root.exit == ExitState::Confirming {
                     root.dismiss_close(window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && root.queue_cancel_confirming {
@@ -4099,6 +4171,10 @@ impl Render for ApolloRoot {
                 }
             }))
             .child(body)
+            .children(
+                self.pending_batch_operation
+                    .map(|operation| self.batch_operation_view(operation, palette, window, cx)),
+            )
             .border(px(M.rule))
             .border_color(rgba(palette.background))
             .on_file_drop_exit(cx.listener(|root, _, _, _| {

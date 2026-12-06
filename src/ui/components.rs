@@ -2,9 +2,9 @@
 use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, Animation, AnimationExt, App, AssetSource, Bounds, ClickEvent, Div, ElementId, Pixels,
-    Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem,
-    anchored, canvas, div, percentage, point, prelude::*, px, rgba, svg,
+    Anchor, Animation, AnimationExt, App, AssetSource, Bounds, ClickEvent, Div, ElementId,
+    FocusHandle, Pixels, Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window,
+    WindowTextSystem, anchored, canvas, div, percentage, point, prelude::*, px, rgba, svg,
 };
 
 use super::design::{DESTRUCTIVE_BORDER, METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole};
@@ -1045,6 +1045,104 @@ impl gpui::Render for Tooltip {
         } else {
             surface.into_any_element()
         }
+    }
+}
+
+/// Focus and presentation for a two-action modal confirmation. The caller owns
+/// the pending decision and restores the invoking control when it settles.
+pub struct ConfirmationModal {
+    cancel_focus: FocusHandle,
+    confirm_focus: FocusHandle,
+}
+
+impl ConfirmationModal {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            confirm_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+        }
+    }
+
+    pub fn focus_cancel(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.cancel_focus, cx);
+    }
+
+    /// With exactly two actions, Tab and Shift+Tab both alternate between them.
+    pub fn cycle_focus(&self, window: &mut Window, cx: &mut App) {
+        let next = if self.cancel_focus.is_focused(window) {
+            &self.confirm_focus
+        } else {
+            &self.cancel_focus
+        };
+        window.focus(next, cx);
+    }
+
+    pub fn render(
+        &self,
+        title: &str,
+        message: &str,
+        cancel: Button<'_>,
+        confirm: Button<'_>,
+        palette: Palette,
+        window: &Window,
+    ) -> gpui::Deferred {
+        // Full-window hitbox blocks pointer and scroll interaction with the page.
+        // Absolute positioning keeps the page's layout and scroll state intact.
+        gpui::deferred(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .occlude()
+                .bg(rgba(0x00000099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(M.focal))
+                .child(
+                    div()
+                        .id("confirmation-modal")
+                        .role(Role::AlertDialog)
+                        .aria_label(title.to_owned())
+                        .aria_description(message.to_owned())
+                        .tab_group()
+                        .w_full()
+                        .max_w(px(M.state_content_max_width))
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .rounded(px(M.radius))
+                        .border(px(M.rule))
+                        .border_color(rgba(palette.border()))
+                        .bg(rgba(palette.background))
+                        .p(px(M.focal))
+                        .flex()
+                        .flex_col()
+                        .gap(px(M.focal))
+                        .child(message_block(title, message, palette).flex_shrink_0())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_end()
+                                .items_center()
+                                .flex_shrink_0()
+                                .gap(px(M.action_gap))
+                                .child(
+                                    cancel
+                                        .render(palette, window)
+                                        .track_focus(&self.cancel_focus),
+                                )
+                                .child(
+                                    confirm
+                                        .render(palette, window)
+                                        .track_focus(&self.confirm_focus),
+                                ),
+                        ),
+                ),
+        )
+        .with_priority(10)
     }
 }
 
