@@ -19,7 +19,9 @@ fn bgra_pixels(image: &PreviewImage) -> image::RgbaImage {
     let [width, height] = image.size();
     let mut pixels = image.rgba().to_vec();
     for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+        // Fixed-size assignment avoids per-pixel bounds checks in debug builds.
+        let [red, green, blue, alpha] = *pixel;
+        *pixel = [blue, green, red, alpha];
     }
     image::RgbaImage::from_raw(width as u32, height as u32, pixels)
         .expect("PreviewImage validates dimensions and pixel length")

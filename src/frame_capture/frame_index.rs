@@ -139,6 +139,7 @@ pub enum FrameIndexError {
     },
     Cancelled,
     InvalidOutput(String),
+    Decode(String),
     MissingTimeBase,
     TooManyFrames,
     NoFrames,
@@ -156,6 +157,7 @@ impl fmt::Display for FrameIndexError {
             }
             Self::Cancelled => formatter.write_str("frame timing query was cancelled"),
             Self::InvalidOutput(error) => write!(formatter, "invalid frame timing data: {error}"),
+            Self::Decode(error) => write!(formatter, "frame decoding failed: {error}"),
             Self::MissingTimeBase => formatter.write_str("frame timing data has no time base"),
             Self::TooManyFrames => formatter.write_str("frame timing neighborhood is too large"),
             Self::NoFrames => formatter.write_str("no video frames were found near this position"),
@@ -387,6 +389,66 @@ impl FrameNavigator {
         Ok(Some(request))
     }
 
+    /// Register consecutive frames from the actual preview decoder, not an estimate
+    /// from nominal FPS. The coverage starts at the requested seek if the first
+    /// decoded frame is at or after it, and ends at the final decoded timestamp.
+    #[cfg(any(windows, test))]
+    pub(crate) fn record_decoded_run(
+        &mut self,
+        source_identity: &SourceIdentity,
+        media: &MediaFile,
+        origin: FramePosition,
+        mut frames: Vec<ResolvedFramePosition>,
+        end_reached: bool,
+    ) {
+        let Some(video) = media.video_streams.first() else {
+            return;
+        };
+        let (Some(first), Some(last)) = (frames.first().copied(), frames.last().copied()) else {
+            return;
+        };
+        let (Some(start), Some(end)) = (
+            origin.nanoseconds(),
+            FramePosition::from(last).nanoseconds(),
+        ) else {
+            return;
+        };
+        let comparison = first.compare_position(origin);
+        if comparison == Ordering::Less
+            || (matches!(origin, FramePosition::Resolved(_)) && comparison != Ordering::Equal)
+            || end < start
+            || frames
+                .windows(2)
+                .any(|pair| pair[0].compare(pair[1]) == Ordering::Greater)
+        {
+            return;
+        }
+        if self.source_identity.as_ref() != Some(source_identity)
+            || self.video_stream_index != Some(video.stream_index)
+        {
+            self.cache.clear();
+            self.source_identity = Some(source_identity.clone());
+            self.video_stream_index = Some(video.stream_index);
+        }
+        frames.dedup_by(|left, right| left.compare(*right) == Ordering::Equal);
+        let key = FrameNeighborhoodCacheKey {
+            source_identity: source_identity.clone(),
+            video_stream_index: video.stream_index,
+            center: origin,
+            interval: FrameQueryInterval {
+                start_nanoseconds: start,
+                duration_nanoseconds: end - start,
+            },
+        };
+        let neighborhood = FrameNeighborhood {
+            frames,
+            selected: 0,
+            start_reached: start == 0,
+            end_reached,
+        };
+        self.insert_neighborhood(key, neighborhood);
+    }
+
     pub fn settle(
         &mut self,
         request: FrameIndexRequest,
@@ -552,7 +614,14 @@ impl FrameNavigator {
     }
 
     fn cache_insert(&mut self, request: &FrameIndexRequest, neighborhood: FrameNeighborhood) {
-        let key = FrameNeighborhoodCacheKey::from(request);
+        self.insert_neighborhood(FrameNeighborhoodCacheKey::from(request), neighborhood);
+    }
+
+    fn insert_neighborhood(
+        &mut self,
+        key: FrameNeighborhoodCacheKey,
+        neighborhood: FrameNeighborhood,
+    ) {
         if let Some(index) = self
             .cache
             .iter()

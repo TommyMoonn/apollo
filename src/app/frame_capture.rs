@@ -1,6 +1,4 @@
 //! Renderer-independent interactive frame state and worker ownership.
-#[cfg(any(windows, test))]
-use crate::frame_capture::playback::{PlaybackEvent, PlaybackOwner};
 use crate::frame_capture::{
     clipboard::{
         CopyFrameCompletion, CopyFrameError, CopyFrameExtractionOwner, CopyFrameRequest,
@@ -16,6 +14,11 @@ use crate::frame_capture::{
         FramePreview, PREVIEW_DEBOUNCE, PreviewCompletion, PreviewExtractionError,
         PreviewExtractionOwner, PreviewImage, PreviewRequest, decode_preview_png,
     },
+};
+#[cfg(any(windows, test))]
+use crate::frame_capture::{
+    model::ResolvedFramePosition,
+    playback::{PREVIEW_BURST_FRAMES, PlaybackEvent, PlaybackOwner},
 };
 use crate::media::{
     error::MediaError,
@@ -218,6 +221,18 @@ impl FramePreviewDecode {
     }
 }
 
+#[cfg(any(windows, test))]
+enum PreviewStreamPurpose {
+    Seek(PreviewRequest),
+    ForwardStep { source: SourceIdentity },
+}
+
+#[cfg(any(windows, test))]
+struct PreviewStream {
+    purpose: PreviewStreamPurpose,
+    positions: Vec<ResolvedFramePosition>,
+}
+
 #[derive(Default)]
 pub(crate) struct FrameCaptureWork {
     #[cfg(any(windows, test))]
@@ -225,7 +240,7 @@ pub(crate) struct FrameCaptureWork {
     #[cfg(any(windows, test))]
     preview_stream: PlaybackOwner,
     #[cfg(any(windows, test))]
-    preview_stream_request: Option<PreviewRequest>,
+    preview_stream_state: Option<PreviewStream>,
     pub(crate) frame_preview_extraction: PreviewExtractionOwner,
     pub(crate) frame_preview_decode: Option<FramePreviewDecode>,
     pub(crate) frame_index_query: FrameIndexQueryOwner,
@@ -237,6 +252,24 @@ pub(crate) struct FrameCaptureWork {
 }
 
 impl FrameCaptureEditorState {
+    #[cfg(any(windows, test))]
+    fn retain_playback_index(
+        &mut self,
+        media: &MediaFile,
+        positions: Vec<ResolvedFramePosition>,
+        end_reached: bool,
+    ) {
+        if let (Some(source), Some(first)) = (self.source_identity.as_ref(), positions.first()) {
+            self.frame_navigator.record_decoded_run(
+                source,
+                media,
+                (*first).into(),
+                positions,
+                end_reached,
+            );
+        }
+    }
+
     pub(crate) fn retire_index(&mut self) {
         self.pending_step = None;
         self.step_error = None;
@@ -457,7 +490,7 @@ impl FrameCaptureWork {
         #[cfg(any(windows, test))]
         {
             self.preview_stream.stop();
-            self.preview_stream_request = None;
+            self.preview_stream_state = None;
         }
         self.frame_preview_extraction.request_cancel();
         self.frame_index_query.request_cancel();
@@ -499,8 +532,13 @@ impl FrameCaptureWork {
         target: FramePosition,
     ) -> bool {
         use std::cmp::Ordering;
-        let (Some(origin), FramePosition::Resolved(target)) =
-            (&self.preview_stream_request, target)
+        let (
+            Some(PreviewStream {
+                purpose: PreviewStreamPurpose::Seek(origin),
+                ..
+            }),
+            FramePosition::Resolved(target),
+        ) = (&self.preview_stream_state, target)
         else {
             return false;
         };
@@ -526,7 +564,7 @@ impl FrameCaptureWork {
         #[cfg(any(windows, test))]
         {
             self.preview_stream.stop();
-            self.preview_stream_request = None;
+            self.preview_stream_state = None;
         }
         self.frame_preview_extraction.cancel();
         self.preview_session = None;
@@ -828,13 +866,22 @@ impl super::Application {
         use crate::frame_capture::preview::PreviewState;
         if let Some(position) = position {
             match editor.preview.state() {
-                PreviewState::Ready { request, .. } | PreviewState::Loading { request }
-                    if request.position == position =>
+                PreviewState::Ready { request, .. } if request.position == position => {
+                    if previous != Some(position) {
+                        work.cancel_preview();
+                    }
+                    return None;
+                }
+                PreviewState::Loading { request }
+                    if request.position == position && previous == Some(position) =>
                 {
                     return None;
                 }
                 _ => {}
             }
+        }
+        if previous == position && editor.pending_step.is_some() {
+            return None;
         }
         work.cancel_preview();
         editor.schedule_preview(media, position, settle, now)
@@ -901,6 +948,7 @@ impl super::Application {
         let Some((media, editor, work)) = self.frame_parts_mut() else {
             return false;
         };
+        editor.retain_playback_index(media, work.playback.recent_positions(), false);
         work.playback.stop();
         work.cancel_copy();
         editor.copy_status = FrameCopyStatus::Idle;
@@ -953,8 +1001,51 @@ impl super::Application {
                         editor.step_error = Some(FrameIndexError::InsufficientCoverage);
                         return;
                     }
-                    pending.queries += 1;
                     let (direction, remaining) = (pending.direction, pending.remaining);
+                    if direction == FrameDirection::Next {
+                        // Accurate input seek followed by decoding/counting in presentation
+                        // order avoids scanning timestamps and then decoding the same GOP again.
+                        let Some(source) = editor.source_identity.clone() else {
+                            editor.pending_step = None;
+                            return;
+                        };
+                        work.cancel_preview();
+                        if matches!(
+                            editor.preview.state(),
+                            crate::frame_capture::preview::PreviewState::Loading { .. }
+                        ) {
+                            editor.schedule_preview(
+                                media,
+                                editor.valid_position(media),
+                                PositionSettle::Immediate,
+                                now,
+                            );
+                        }
+                        work.cancel_index();
+                        editor.frame_navigator.invalidate();
+                        editor.frame_index_due = None;
+                        match work.preview_stream.start_preview(
+                            editor.session_id,
+                            &tools,
+                            media,
+                            &source,
+                            (anchor, remaining),
+                            wake.clone(),
+                        ) {
+                            Ok(()) => {
+                                work.preview_stream_state = Some(PreviewStream {
+                                    purpose: PreviewStreamPurpose::ForwardStep { source },
+                                    positions: Vec::new(),
+                                })
+                            }
+                            Err(error) => {
+                                editor.pending_step = None;
+                                editor.step_error = Some(FrameIndexError::Decode(error));
+                            }
+                        }
+                        return;
+                    }
+                    pending.queries += 1;
                     if editor.index_loading_at(anchor) && work.index_owned_by(editor.session_id) {
                         return;
                     }
@@ -1152,6 +1243,9 @@ impl super::Application {
             return false;
         }
         if self.frame_work.playback.active() {
+            if let Some((media, editor, work)) = self.frame_parts_mut() {
+                editor.retain_playback_index(media, work.playback.recent_positions(), false);
+            }
             self.frame_work.playback.stop();
             if let Some((media, editor, _)) = self.frame_parts_mut()
                 && matches!(
@@ -1260,7 +1354,8 @@ impl super::Application {
                         editor.preview.settle(request, Ok(image));
                     }
                 }
-                PlaybackEvent::Finished(result) => {
+                PlaybackEvent::Finished(result, positions) => {
+                    editor.retain_playback_index(media, positions, result.is_ok());
                     editor.playback_error = result.err();
                     if matches!(
                         editor.preview.state(),
@@ -1309,22 +1404,33 @@ impl super::Application {
             return changed;
         };
         let was_due = matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if now >= *ready_at);
-        if let Some(request) = editor.preview.take_due_request(now)
+        // A forward jump owns the decoder until its target settles. An unrelated
+        // due preview must not restart it while the selected position is unchanged.
+        let direct_step = matches!(
+            work.preview_stream_state
+                .as_ref()
+                .map(|stream| &stream.purpose),
+            Some(PreviewStreamPurpose::ForwardStep { .. })
+        );
+        if !direct_step
+            && let Some(request) = editor.preview.take_due_request(now)
             && !work.preview_stream_can_supply(editor, request.position)
         {
             work.cancel_preview();
-            let sender = wake.clone();
-            // Stream raw pixels and a small lookahead instead of starting a PNG encoder
-            // for every frame. The single-frame path remains a fallback for unusual media.
             match work.preview_stream.start_preview(
                 editor.session_id,
                 &tools,
                 media,
                 &request.source_identity,
-                request.position,
-                sender,
+                (request.position, 0),
+                wake.clone(),
             ) {
-                Ok(()) => work.preview_stream_request = Some(request),
+                Ok(()) => {
+                    work.preview_stream_state = Some(PreviewStream {
+                        purpose: PreviewStreamPurpose::Seek(request),
+                        positions: Vec::new(),
+                    })
+                }
                 Err(error) => {
                     editor.settle_preview(
                         editor.session_id,
@@ -1334,53 +1440,72 @@ impl super::Application {
                 }
             }
         }
-        // Prepare exact timing concurrently with the preview, not on the first arrow click.
-        // Existing neighborhoods still resolve cached steps without any new FFprobe process.
-        if was_due
-            && editor.pending_step.is_none()
-            && !work.index_owned_by(editor.session_id)
-            && let Some(position) = editor.valid_position(media)
-            && [FrameDirection::Previous, FrameDirection::Next]
-                .into_iter()
-                .any(|direction| {
-                    matches!(
-                        editor
-                            .frame_navigator
-                            .navigate(position, direction, FrameStep::One),
-                        FrameNavigation::NeedsNeighborhood(_)
-                    )
-                })
-            && let Ok(Some(request)) = editor.schedule_index(media, position)
-        {
-            let sender = wake.clone();
-            if let Err(error) = work.start_index(
-                editor.session_id,
-                &tools,
-                request.clone(),
-                MediaProcessWake::new(move |_| sender()),
-            ) {
-                editor.settle_index(editor.session_id, request, Err(error));
-            }
-        }
-        changed |= was_due;
+        changed |= was_due && !direct_step;
         while let Some((session, event)) = work.preview_stream.poll() {
-            let Some(request) = work.preview_stream_request.clone() else {
+            let Some(stream) = work.preview_stream_state.as_mut() else {
                 break;
             };
-            if session != editor.session_id
-                || editor.source_identity.as_ref() != Some(&request.source_identity)
-            {
+            let source = match &stream.purpose {
+                PreviewStreamPurpose::Seek(request) => &request.source_identity,
+                PreviewStreamPurpose::ForwardStep { source } => source,
+            };
+            if session != editor.session_id || editor.source_identity.as_ref() != Some(source) {
                 work.cancel_preview();
                 break;
             }
             match event {
                 PlaybackEvent::Frame(position, image) => {
-                    // The first frame can settle the original arbitrary seek. A newer
-                    // exact step may instead wait for its frame in the same stream.
+                    let FramePosition::Resolved(resolved) = position else {
+                        continue;
+                    };
+                    if crate::frame_capture::validation::validate_frame_position(
+                        position,
+                        media.duration,
+                    )
+                    .is_err()
+                    {
+                        continue;
+                    }
+                    // A direct jump commits the exact decoded target and pixels together.
+                    if matches!(stream.purpose, PreviewStreamPurpose::ForwardStep { .. }) {
+                        if !editor.apply_resolved_step(media, position) {
+                            work.cancel_preview();
+                            break;
+                        }
+                        editor.schedule_preview(
+                            media,
+                            Some(position),
+                            PositionSettle::Immediate,
+                            now,
+                        );
+                        let request = match editor.preview.state() {
+                            crate::frame_capture::preview::PreviewState::Ready {
+                                request, ..
+                            } => request.clone(),
+                            _ => {
+                                let Some(request) = editor.preview.take_due_request(now) else {
+                                    work.cancel_preview();
+                                    break;
+                                };
+                                editor.settle_preview(session, request.clone(), Ok(image.clone()));
+                                request
+                            }
+                        };
+                        stream.purpose = PreviewStreamPurpose::Seek(request);
+                        changed = true;
+                    }
+                    let PreviewStreamPurpose::Seek(request) = &stream.purpose else {
+                        unreachable!()
+                    };
                     let current = match editor.preview.state() {
                         crate::frame_capture::preview::PreviewState::Loading {
                             request: current,
-                        } if *current == request || current.position == position => {
+                        } if resolved.compare_position(current.position)
+                            == std::cmp::Ordering::Equal
+                            || (*current == *request
+                                && matches!(current.position, FramePosition::Requested(_))
+                                && stream.positions.is_empty()) =>
+                        {
                             Some(current.clone())
                         }
                         _ => None,
@@ -1388,78 +1513,60 @@ impl super::Application {
                     if let Some(current) = current {
                         changed |= editor.settle_preview(session, current, Ok(image.clone()));
                     }
-                    if crate::frame_capture::validation::validate_frame_position(
-                        position,
-                        media.duration,
-                    )
-                    .is_ok()
-                    {
-                        editor.preview.warm(&request, position, image);
-                    }
+                    editor.preview.warm(request, position, image);
+                    stream.positions.push(resolved);
                 }
-                PlaybackEvent::Finished(_) => {
-                    work.preview_stream_request = None;
-                    if let crate::frame_capture::preview::PreviewState::Loading {
-                        request: current,
-                    } = editor.preview.state()
-                    {
-                        start_single_preview(editor, work, &tools, current.clone(), wake.clone());
-                        changed = true;
+                PlaybackEvent::Finished(result, _) => {
+                    let Some(stream) = work.preview_stream_state.take() else {
+                        break;
+                    };
+                    match stream.purpose {
+                        PreviewStreamPurpose::ForwardStep { .. } => {
+                            editor.pending_step = None;
+                            editor.step_error = Some(match result {
+                                Ok(()) => FrameIndexError::NoFrames,
+                                Err(error) => FrameIndexError::Decode(error),
+                            });
+                            // The original preview is still selected. Any previously
+                            // deferred extraction can proceed on the next wake.
+                            wake();
+                            changed = true;
+                        }
+                        PreviewStreamPurpose::Seek(request) => {
+                            // Decoder output already supplies exact consecutive timestamps.
+                            // Only reverse/uncovered queries need FFprobe; never scan the same
+                            // media segment just to index a successful forward preview burst.
+                            if result.is_ok() {
+                                let end_reached = stream.positions.len() < PREVIEW_BURST_FRAMES;
+                                editor.frame_navigator.record_decoded_run(
+                                    &request.source_identity,
+                                    media,
+                                    request.position,
+                                    stream.positions,
+                                    end_reached,
+                                );
+                                changed = true;
+                            }
+                            if let crate::frame_capture::preview::PreviewState::Loading {
+                                request: current,
+                            } = editor.preview.state()
+                            {
+                                let error = result.err().unwrap_or_else(|| {
+                                    "The decoder did not return the requested frame".to_owned()
+                                });
+                                changed |= editor.settle_preview(
+                                    session,
+                                    current.clone(),
+                                    Err(PreviewExtractionError::Decode(error)),
+                                );
+                            }
+                        }
                     }
                     break;
                 }
             }
         }
-        if let Some((session, completion)) = work.poll_preview()
-            && editor.accepts_preview(session, &completion.request)
-        {
-            let request = completion.request;
-            let result = match completion.result {
-                Ok(bytes) => work.start_decode(session, request.clone(), bytes, wake),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                changed |= editor.settle_preview(session, request, Err(error));
-            }
-        }
-        if let Some((session, request, result)) = work.poll_decode() {
-            changed |= editor.settle_preview(session, request, result);
-        }
         changed
-    }
-}
-
-#[cfg(any(windows, test))]
-fn start_single_preview(
-    editor: &mut FrameCaptureEditorState,
-    work: &mut FrameCaptureWork,
-    tools: &MediaTools,
-    request: PreviewRequest,
-    wake: impl Fn() + Send + Sync + 'static,
-) {
-    if !SourceIdentity::read(&request.input)
-        .is_ok_and(|current| request.source_identity.is_reliably_same(&current))
-    {
-        editor.settle_preview(
-            editor.session_id,
-            request,
-            Err(PreviewExtractionError::Decode(
-                "The source has changed. Reopen it before seeking.".to_owned(),
-            )),
-        );
-        return;
-    }
-    if let Err(error) = work.start_preview(
-        editor.session_id,
-        tools,
-        request.clone(),
-        MediaProcessWake::new(move |_| wake()),
-    ) {
-        editor.settle_preview(
-            editor.session_id,
-            request,
-            Err(PreviewExtractionError::Start(error)),
-        );
     }
 }
 

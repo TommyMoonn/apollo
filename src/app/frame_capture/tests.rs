@@ -872,7 +872,10 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
     let media = crate::media::probe::probe_media(&tools, &path).unwrap();
     let source = SourceIdentity::read(&path).unwrap();
     let mut app = Application {
-        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools)),
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "ffmpeg",
+            "unavailable-ffprobe",
+        ))),
         ..Application::default()
     };
     app.source.restore(source, media.clone());
@@ -933,4 +936,57 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
             .1
             .shares_pixels(&first_pixels)
     );
+    // A completely cold forward jump must be resolved by the decoder itself.
+    // No FFprobe is available after initial source inspection.
+    let now = Instant::now();
+    app.edit_frame_position(session, None, Some(1000), PositionSettle::Debounced, now);
+    assert!(app.request_frame_step(
+        session,
+        FrameDirection::Next,
+        FrameStep::custom(15).unwrap(),
+        now,
+        wake.clone()
+    ));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while app.frame_work.preview_stream.active()
+        || app.frame_context().unwrap().1.pending_step.is_some()
+    {
+        receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        app.poll_frame_position(Instant::now(), wake.clone());
+    }
+    let editor = app.frame_context().unwrap().1;
+    assert_eq!(editor.valid_position(&media), Some(position(1600)));
+    assert_eq!(editor.preview.retained_image().unwrap().0, position(1600));
+    assert!(editor.step_error.is_none());
+    assert!(!app.frame_work.index_owned_by(session));
+    // A newer timestamp edit supersedes a cold jump without publishing its result.
+    app.edit_frame_position(
+        session,
+        None,
+        Some(600),
+        PositionSettle::Debounced,
+        Instant::now(),
+    );
+    assert!(app.request_frame_step(
+        session,
+        FrameDirection::Next,
+        FrameStep::One,
+        Instant::now(),
+        wake.clone()
+    ));
+    app.edit_frame_position(
+        session,
+        None,
+        Some(800),
+        PositionSettle::Debounced,
+        Instant::now(),
+    );
+    assert_eq!(
+        app.frame_context().unwrap().1.valid_position(&media),
+        Some(FrameTimestamp::from_milliseconds(800).into())
+    );
+    assert!(app.frame_context().unwrap().1.pending_step.is_none());
+    assert!(!app.frame_work.preview_stream.active());
 }
