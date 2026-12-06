@@ -1,0 +1,548 @@
+//! Sequential, bounded preview decoding. The selected frame is committed only by the editor.
+use std::{
+    io::{self, BufRead, BufReader, Read},
+    process::{Child, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::media::{
+    intake::SourceIdentity, model::MediaFile, process::background_command, tools::MediaTools,
+};
+
+use super::{
+    command::preview_scale_filter,
+    model::{FramePosition, FrameTimeBase, ResolvedFramePosition},
+    preview::{PREVIEW_MAXIMUM_EDGE, PreviewImage},
+};
+
+const BUFFERED_FRAMES: usize = 2;
+const CANCEL_INTERVAL: Duration = Duration::from_millis(10);
+
+pub(crate) enum PlaybackEvent {
+    Frame(FramePosition, PreviewImage),
+    Finished(Result<(), String>),
+}
+
+struct Decoder {
+    child: Mutex<Child>,
+    cancelled: AtomicBool,
+    done: AtomicBool,
+}
+
+impl Decoder {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn wait(&self) -> io::Result<std::process::ExitStatus> {
+        // Never hold the child lock across a blocking wait: pause must be able to kill it.
+        loop {
+            if let Some(status) = self
+                .child
+                .lock()
+                .map_err(|_| io::Error::other("decoder lock poisoned"))?
+                .try_wait()?
+            {
+                return Ok(status);
+            }
+            thread::sleep(CANCEL_INTERVAL);
+        }
+    }
+}
+
+struct Session {
+    editor: u64,
+    decoder: Arc<Decoder>,
+    events: Receiver<PlaybackEvent>,
+}
+
+#[derive(Default)]
+pub(crate) struct PlaybackOwner {
+    active: Option<Session>,
+    retired: Vec<Arc<Decoder>>,
+}
+
+impl PlaybackOwner {
+    pub(crate) fn active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        editor: u64,
+        tools: &MediaTools,
+        media: &MediaFile,
+        identity: &SourceIdentity,
+        position: FramePosition,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<(), String> {
+        self.stop();
+        super::validation::validate_frame_position(position, media.duration)
+            .map_err(|error| error.to_string())?;
+        if !SourceIdentity::read(&media.path)
+            .is_ok_and(|current| identity.is_reliably_same(&current))
+        {
+            return Err("The source has changed. Reopen it before playing.".to_owned());
+        }
+        let video = media.video_streams.first().ok_or("No video track")?;
+        let mut child = background_command(&tools.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-nostdin",
+                "-nostats",
+                "-loglevel",
+                "info",
+                "-copyts",
+                "-start_at_zero",
+                "-ss",
+            ])
+            .arg(position.ffmpeg_timestamp())
+            .arg("-i")
+            .arg(&media.path)
+            .arg("-map")
+            .arg(format!("0:{}", video.stream_index))
+            .args(["-an", "-sn", "-dn", "-filter_threads", "1", "-vf"])
+            .arg(format!("{},format=rgba,showinfo", preview_scale_filter()))
+            .args([
+                "-c:v",
+                "pam",
+                "-threads:v",
+                "1",
+                "-pix_fmt",
+                "rgba",
+                "-fps_mode",
+                "passthrough",
+                "-flush_packets",
+                "1",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Could not start playback: {error}"))?;
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not open decoder output".to_owned());
+        };
+        let decoder = Arc::new(Decoder {
+            child: Mutex::new(child),
+            cancelled: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+        });
+        let (send, events) = mpsc::sync_channel(BUFFERED_FRAMES);
+        let worker_decoder = decoder.clone();
+        let worker = thread::Builder::new()
+            .name("apollo-frame-playback".to_owned())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    decode_stream(stdout, stderr, &worker_decoder, &send, &wake)
+                }))
+                .unwrap_or_else(|_| {
+                    // A failed reader must never leave a child behind.
+                    if let Ok(mut child) = worker_decoder.child.lock() {
+                        let _ = child.kill();
+                    }
+                    let _ = worker_decoder.wait();
+                    Err("Playback worker stopped unexpectedly".to_owned())
+                });
+                if !worker_decoder.cancelled() {
+                    let _ = send.send(PlaybackEvent::Finished(result));
+                }
+                drop(send);
+                worker_decoder.done.store(true, Ordering::Release);
+                wake();
+            });
+        match worker {
+            Ok(_) => {
+                self.active = Some(Session {
+                    editor,
+                    decoder,
+                    events,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                decoder.cancel();
+                let _ = decoder.wait();
+                Err(format!("Could not start playback worker: {error}"))
+            }
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> Option<(u64, PlaybackEvent)> {
+        self.reap();
+        let active = self.active.as_ref()?;
+        let editor = active.editor;
+        let event = match active.events.try_recv() {
+            Ok(event) => event,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                PlaybackEvent::Finished(Err("Playback worker stopped unexpectedly".to_owned()))
+            }
+        };
+        if matches!(event, PlaybackEvent::Finished(_)) {
+            self.stop();
+        }
+        Some((editor, event))
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(active) = self.active.take() {
+            active.decoder.cancel();
+            drop(active.events);
+            self.retired.push(active.decoder);
+        }
+        self.reap();
+    }
+
+    fn reap(&mut self) {
+        self.retired
+            .retain(|decoder| !decoder.done.load(Ordering::Acquire));
+    }
+
+    pub(crate) fn settled(&mut self) -> bool {
+        self.reap();
+        self.active.is_none() && self.retired.is_empty()
+    }
+}
+
+impl Drop for PlaybackOwner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn decode_stream(
+    stdout: impl Read,
+    stderr: impl Read + Send + 'static,
+    decoder: &Decoder,
+    send: &SyncSender<PlaybackEvent>,
+    wake: &impl Fn(),
+) -> Result<(), String> {
+    let (timestamps, positions) = mpsc::sync_channel(BUFFERED_FRAMES);
+    let metadata = thread::Builder::new()
+        .name("apollo-playback-timestamps".to_owned())
+        .spawn(move || read_timestamps(BufReader::new(stderr), timestamps));
+    let result = match metadata {
+        Ok(metadata) => {
+            let result = stream_frames(BufReader::new(stdout), &positions, decoder, send, wake);
+            drop(positions);
+            if result.is_err() || decoder.cancelled() {
+                // Kill without setting the cancellation flag: genuine failures must reach the editor.
+                if let Ok(mut child) = decoder.child.lock() {
+                    let _ = child.kill();
+                }
+            }
+            let metadata_result = metadata
+                .join()
+                .map_err(|_| "Timestamp reader stopped unexpectedly".to_owned());
+            result.and(metadata_result.flatten())
+        }
+        Err(error) => {
+            if let Ok(mut child) = decoder.child.lock() {
+                let _ = child.kill();
+            }
+            Err(error.to_string())
+        }
+    };
+    let status = decoder.wait().map_err(|error| error.to_string())?;
+    result?;
+    if !status.success() {
+        return Err(format!("FFmpeg playback exited with {status}"));
+    }
+    Ok(())
+}
+
+fn stream_frames(
+    mut stdout: impl BufRead,
+    positions: &Receiver<ResolvedFramePosition>,
+    decoder: &Decoder,
+    send: &SyncSender<PlaybackEvent>,
+    wake: &impl Fn(),
+) -> Result<(), String> {
+    let mut clock = None;
+    let mut previous = None;
+    while !decoder.cancelled() {
+        let Some(image) = read_pam(&mut stdout).map_err(|error| error.to_string())? else {
+            return if previous.is_some() {
+                Ok(())
+            } else {
+                Err("No playable frames at this position".to_owned())
+            };
+        };
+        let position: FramePosition = positions
+            .recv()
+            .map_err(|_| "Missing decoded frame timestamp")?
+            .into();
+        let timestamp = position
+            .nanoseconds()
+            .filter(|timestamp| *timestamp >= 0)
+            .ok_or("Invalid decoded frame timestamp")?;
+        if previous.is_some_and(|previous| timestamp < previous) {
+            return Err("Decoded frame timestamps are out of order".to_owned());
+        }
+        previous = Some(timestamp);
+        let (first, started) = *clock.get_or_insert_with(|| (timestamp, Instant::now()));
+        let offset = Duration::from_nanos((timestamp - first) as u64);
+        // PTS, not the frame-step setting or nominal frame rate, determines presentation time.
+        while !decoder.cancelled() {
+            let remaining = offset.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(CANCEL_INTERVAL));
+        }
+        if decoder.cancelled() || send.send(PlaybackEvent::Frame(position, image)).is_err() {
+            break;
+        }
+        wake();
+    }
+    Ok(())
+}
+
+fn read_timestamps(
+    mut stderr: impl BufRead,
+    send: SyncSender<ResolvedFramePosition>,
+) -> Result<(), String> {
+    let mut time_base = None;
+    let mut next_index = 0_u64;
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if stderr
+            .by_ref()
+            .take(16 * 1024)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|error| error.to_string())?
+            == 0
+        {
+            break;
+        }
+        if !bytes.ends_with(b"\n") && bytes.len() == 16 * 1024 {
+            // Do not allocate an unbounded log line (media metadata is untrusted).
+            stderr
+                .skip_until(b'\n')
+                .map_err(|error| error.to_string())?;
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        if !line.starts_with("[Parsed_showinfo_") {
+            continue;
+        }
+        if let Some(value) = line
+            .split_once("config in time_base: ")
+            .and_then(|(_, value)| value.split(',').next())
+        {
+            let (numerator, denominator) =
+                value.split_once('/').ok_or("Invalid decoder time base")?;
+            time_base = numerator
+                .parse()
+                .ok()
+                .zip(denominator.parse().ok())
+                .and_then(|(n, d)| FrameTimeBase::new(n, d));
+            if time_base.is_none() {
+                return Err("Invalid decoder time base".to_owned());
+            }
+            // FFmpeg can reconfigure the filter if the input dimensions change.
+            next_index = 0;
+        } else if let Some((_, fields)) = line.split_once("] n:") {
+            let (index, rest) = fields
+                .split_once("pts:")
+                .ok_or("Missing decoder timestamp")?;
+            if index.trim().parse::<u64>().ok() != Some(next_index) {
+                return Err("Missing decoded frame metadata".to_owned());
+            }
+            next_index = next_index.checked_add(1).ok_or("Frame index overflow")?;
+            let pts = rest
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse().ok())
+                .ok_or("Invalid decoder timestamp")?;
+            let position =
+                ResolvedFramePosition::new(pts, time_base.ok_or("Missing decoder time base")?)
+                    .ok_or("Unrepresentable decoder timestamp")?;
+            if send.send(position).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+// PAM supplies dimensions per frame, so resizing/reconfiguration cannot corrupt framing.
+// Its uncompressed RGBA payload also avoids re-encoding/decoding PNG for every frame.
+fn read_pam(reader: &mut impl BufRead) -> io::Result<Option<PreviewImage>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid playback frame");
+    let mut line = String::new();
+    if reader.take(128).read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.trim_end() != "P7" {
+        return Err(invalid());
+    }
+    let mut width = None;
+    let mut height = None;
+    let mut rgba = false;
+    let mut depth = false;
+    let mut maxval = false;
+    for _ in 0..7 {
+        line.clear();
+        reader.take(128).read_line(&mut line)?;
+        match line.trim_end() {
+            "ENDHDR" => {
+                let (width, height) = width.zip(height).ok_or_else(invalid)?;
+                if !rgba
+                    || !depth
+                    || !maxval
+                    || width == 0
+                    || height == 0
+                    || width > PREVIEW_MAXIMUM_EDGE as usize
+                    || height > PREVIEW_MAXIMUM_EDGE as usize
+                {
+                    return Err(invalid());
+                }
+                let mut pixels = vec![0; width * height * 4];
+                reader.read_exact(&mut pixels)?;
+                return PreviewImage::from_rgba([width, height], pixels)
+                    .map(Some)
+                    .ok_or_else(invalid);
+            }
+            "DEPTH 4" => depth = true,
+            "MAXVAL 255" => maxval = true,
+            "TUPLTYPE RGB_ALPHA" => rgba = true,
+            field if field.starts_with("WIDTH ") => width = field[6..].parse::<usize>().ok(),
+            field if field.starts_with("HEIGHT ") => height = field[7..].parse::<usize>().ok(),
+            _ => return Err(invalid()),
+        }
+    }
+    Err(invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn pam_stream_preserves_frame_boundaries_and_rejects_invalid_payloads() {
+        let header = b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+        let mut bytes = header.to_vec();
+        bytes.extend([10, 20, 30, 255]);
+        bytes.extend(header);
+        bytes.extend([40, 50, 60, 255]);
+        let mut input = Cursor::new(bytes);
+        assert_eq!(
+            read_pam(&mut input).unwrap().unwrap().rgba(),
+            &[10, 20, 30, 255]
+        );
+        assert_eq!(
+            read_pam(&mut input).unwrap().unwrap().rgba(),
+            &[40, 50, 60, 255]
+        );
+        assert!(read_pam(&mut input).unwrap().is_none());
+        assert!(read_pam(&mut Cursor::new(header)).is_err());
+        let oversized = String::from_utf8(header.to_vec())
+            .unwrap()
+            .replace("WIDTH 1", "WIDTH 1000000");
+        assert!(read_pam(&mut Cursor::new(oversized)).is_err());
+    }
+
+    #[test]
+    fn timestamp_reader_retains_exact_variable_intervals_and_rejects_missing_frames() {
+        let input = b"[Parsed_showinfo_2 @ 0x1] config in time_base: 1/30000, frame_rate: 30/1\n\
+            [Parsed_showinfo_2 @ 0x1] n: 0 pts: 1001 pts_time:0.0333667\n\
+            [Parsed_showinfo_2 @ 0x1] n: 1 pts: 4004 pts_time:0.133467\n\
+            [Parsed_showinfo_2 @ 0x1] n: 3 pts: 5005 pts_time:0.166833\n";
+        let (send, receive) = mpsc::sync_channel(2);
+        assert!(read_timestamps(Cursor::new(input), send).is_err());
+        let frames: Vec<_> = receive.into_iter().collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].stream_timestamp(), 1001);
+        assert_eq!(frames[1].stream_timestamp(), 4004);
+        assert_eq!(frames[0].time_base(), FrameTimeBase::new(1, 30000).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and FFprobe on PATH"]
+    fn real_playback_decodes_variable_rate_frames_and_retires_on_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("variable.mkv");
+        let tools = MediaTools::new("ffmpeg", "ffprobe");
+        let status = background_command(&tools.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=5:duration=1.2",
+                "-vf",
+                "setpts=(N+floor(N/2))*0.2/TB",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "ffv1",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let media = crate::media::probe::probe_media(&tools, &path).unwrap();
+        let identity = SourceIdentity::read(&path).unwrap();
+        let (notify, wakes) = mpsc::channel();
+        let wake = move || {
+            let _ = notify.send(());
+        };
+        let mut owner = PlaybackOwner::default();
+        let start = crate::frame_capture::model::FrameTimestamp::from_milliseconds(200).into();
+        owner
+            .start(1, &tools, &media, &identity, start, wake.clone())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut frames = Vec::new();
+        while owner.active() {
+            wakes
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            while let Some((editor, event)) = owner.poll() {
+                assert_eq!(editor, 1);
+                match event {
+                    PlaybackEvent::Frame(position, image) => {
+                        assert_eq!(image.size(), [64, 48]);
+                        frames.push(position.display_timestamp().milliseconds());
+                    }
+                    PlaybackEvent::Finished(result) => result.unwrap(),
+                }
+            }
+        }
+        assert_eq!(frames, [200, 600, 800, 1200, 1400]);
+        owner
+            .start(2, &tools, &media, &identity, start, wake)
+            .unwrap();
+        owner.stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !owner.settled() {
+            wakes
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+        assert!(owner.poll().is_none());
+    }
+}

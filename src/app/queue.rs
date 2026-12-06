@@ -249,7 +249,9 @@ impl Application {
                 .source
                 .frame_capture
                 .as_ref()
-                .filter(|editor| editor.pending_step.is_none())
+                .filter(|editor| {
+                    editor.pending_step.is_none() && !self.frame_work.playback_active()
+                })
                 .and_then(|editor| editor.validated_request(media).ok())
                 .map(QueuedOperation::FrameCapture),
         };
@@ -520,6 +522,7 @@ impl Application {
             .as_ref()
             .is_some_and(|edit| edit.active_operation == Operation::FrameCapture)
         {
+            self.frame_work.cancel_playback();
             self.frame_work.cancel_preview();
             self.frame_work.cancel_index();
         }
@@ -605,7 +608,7 @@ impl Application {
             return false;
         }
         if edit.active_operation == Operation::FrameCapture
-            && edit.frame_capture.pending_step.is_some()
+            && (edit.frame_capture.pending_step.is_some() || self.frame_work.playback_active())
         {
             return false;
         }

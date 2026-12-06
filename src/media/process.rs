@@ -49,14 +49,14 @@ impl MediaProcessWake {
 }
 
 #[cfg(windows)]
-pub(super) fn background_command(program: impl AsRef<OsStr>) -> Command {
+pub(crate) fn background_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 
 #[cfg(not(windows))]
-pub(super) fn background_command(program: impl AsRef<OsStr>) -> Command {
+pub(crate) fn background_command(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 

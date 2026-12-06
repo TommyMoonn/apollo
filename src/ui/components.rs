@@ -33,6 +33,7 @@ pub enum ActionIcon {
     ChevronsLeft,
     ChevronsRight,
     Play,
+    Pause,
     Copy,
 }
 
@@ -52,6 +53,7 @@ impl ActionIcon {
             Self::ChevronsLeft => "icons/chevrons-left.svg",
             Self::ChevronsRight => "icons/chevrons-right.svg",
             Self::Play => "icons/play.svg",
+            Self::Pause => "icons/pause.svg",
             Self::Copy => "icons/copy.svg",
         }
     }
@@ -91,11 +93,9 @@ impl<'a> Button<'a> {
         self.measured_width_with(window.text_system(), None)
     }
 
-    fn horizontal_padding(&self, trailing_icon: bool) -> f32 {
+    fn horizontal_padding(&self) -> f32 {
         if self.tone == Tone::Quiet {
             M.tight
-        } else if trailing_icon {
-            M.compact
         } else {
             M.related
         }
@@ -103,12 +103,8 @@ impl<'a> Button<'a> {
 
     /// Icon-only buttons are square; use this height when measuring their width.
     pub(super) fn minimum_height(&self) -> Pixels {
-        let minimum = if self.tone == Tone::Primary {
-            M.primary_height
-        } else {
-            M.compact_height
-        };
-        px(minimum.max(TextRole::Control.resolve().line_height + 2. * (M.tight + M.rule)))
+        px(M.compact_height
+            .max(TextRole::Control.resolve().line_height + 2. * (M.tight + M.rule)))
     }
 
     fn measured_width_with(&self, text: &WindowTextSystem, icon: Option<ActionIcon>) -> Pixels {
@@ -121,10 +117,10 @@ impl<'a> Button<'a> {
             text,
             self.label,
             self.alternate_labels,
-            self.horizontal_padding(icon.is_some()),
+            self.horizontal_padding(),
         ) + px(icon_width))
         .max(px(
-            M.spinner_size + 2. * (self.horizontal_padding(icon.is_some()) + M.rule)
+            M.spinner_size + 2. * (self.horizontal_padding() + M.rule)
         ))
     }
 
@@ -172,7 +168,7 @@ impl<'a> Button<'a> {
         let padding = if icon_only.is_some() {
             M.tight
         } else {
-            self.horizontal_padding(icon.is_some())
+            self.horizontal_padding()
         };
         let selected = matches!(&self.state, ActionState::Selected(_));
         let click = match self.state {
@@ -651,6 +647,10 @@ const ICON_ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/play.svg",
         include_bytes!("../../assets/icons/play.svg"),
+    ),
+    (
+        "icons/pause.svg",
+        include_bytes!("../../assets/icons/pause.svg"),
     ),
     (
         "icons/copy.svg",

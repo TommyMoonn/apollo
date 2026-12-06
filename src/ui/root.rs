@@ -1587,6 +1587,8 @@ impl ApolloRoot {
         );
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
         let stepping = editor.pending_step.is_some();
+        let playing = self.core.frame_work.playback_active();
+        let playback_error = editor.playback_error.clone();
         let step_error = editor.step_error.as_ref().map(ToString::to_string);
         const STEPS: [FrameStep; 4] = [
             FrameStep::One,
@@ -1694,8 +1696,6 @@ impl ApolloRoot {
                 .aria_description(tooltip)
         });
         let [previous_quick, previous, next, next_quick] = step_buttons;
-        let play = Button::new("frame-play", "Playback not available yet", Tone::Standard)
-            .render_icon(ActionIcon::Play, palette, window);
         if self
             .frame_controls
             .as_ref()
@@ -1832,9 +1832,9 @@ impl ApolloRoot {
             .frame_controls
             .as_ref()
             .expect("frame controls initialized");
-        controls
-            .input
-            .update(cx, |input, _| input.sync(&text, enabled, palette));
+        controls.input.update(cx, |input, _| {
+            input.sync(&text, enabled && !playing, palette)
+        });
         controls.step.update(cx, |dropdown, cx| {
             dropdown.sync(step_index, enabled && tools_ready && !stepping, palette, cx)
         });
@@ -1845,6 +1845,53 @@ impl ApolloRoot {
                 palette,
             )
         });
+        let playback_label = if playing {
+            "Pause playback"
+        } else if self.core.frame_playback_allowed(session)
+            && enabled
+            && self.frame_position_committed(session, cx)
+        {
+            "Play from selected frame"
+        } else if stepping {
+            "Play: wait for frame navigation"
+        } else if !valid {
+            "Play: enter a valid timestamp first"
+        } else {
+            "Play: playback unavailable"
+        };
+        let mut play = Button::new("frame-play", playback_label, Tone::Standard);
+        if enabled
+            && (playing
+                || (self.core.frame_playback_allowed(session)
+                    && self.frame_position_committed(session, cx)))
+        {
+            play.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                if root.can_navigate()
+                    && (root.core.frame_work.playback_active()
+                        || root.frame_position_committed(session, cx))
+                {
+                    let wake = root.wake.clone();
+                    if root
+                        .core
+                        .toggle_frame_playback(session, Instant::now(), move || {
+                            background::notify(&wake)
+                        })
+                    {
+                        background::notify(&root.wake);
+                        cx.notify();
+                    }
+                }
+            })));
+        }
+        let play = play.render_icon(
+            if playing {
+                ActionIcon::Pause
+            } else {
+                ActionIcon::Play
+            },
+            palette,
+            window,
+        );
         let maximum = duration.and_then(scrubber_maximum).unwrap_or(0);
         controls.scrubber.update(cx, |scrubber, _| {
             scrubber.sync(value, maximum, enabled, palette)
@@ -1864,6 +1911,13 @@ impl ApolloRoot {
             )
         } else if stepping {
             Some("Finding nearby frames")
+        } else if playing
+            && !editor
+                .preview
+                .retained_image()
+                .is_some_and(|(position, _)| Some(position) == editor.valid_position(media))
+        {
+            Some("Starting playback")
         } else if super::frame_preview::loading(&editor.preview) {
             Some("Loading preview")
         } else {
@@ -1972,6 +2026,9 @@ impl ApolloRoot {
                     "Enter a whole-number step from 1 to 100 frames.",
                     palette,
                 )
+            }))
+            .children(playback_error.map(|error| {
+                components::inline_message(format!("Playback stopped: {error}"), palette)
             }))
             .children(step_error.map(|error| {
                 components::inline_message(
@@ -2599,6 +2656,7 @@ impl ApolloRoot {
         self.frame_position_committed(session, cx)
             && self.core.frame_context().is_some_and(|(media, editor)| {
                 editor.session_id == session
+                    && !self.core.frame_work.playback_active()
                     && editor.pending_step.is_none()
                     && editor.can_capture(media)
             })

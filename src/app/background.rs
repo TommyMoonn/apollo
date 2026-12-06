@@ -16,6 +16,7 @@ impl Application {
         let queue_changed = self.poll_media_queue(wake);
         let settlement = self.source.poll();
         if settlement == SourceSettlement::Published {
+            self.frame_work.cancel_playback();
             self.frame_work.cancel_copy();
             self.frame_work.cancel_preview();
             self.frame_work.cancel_index();

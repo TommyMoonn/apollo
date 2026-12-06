@@ -1,4 +1,6 @@
 //! Renderer-independent interactive frame state and worker ownership.
+#[cfg(any(windows, test))]
+use crate::frame_capture::playback::{PlaybackEvent, PlaybackOwner};
 use crate::frame_capture::{
     clipboard::{
         CopyFrameCompletion, CopyFrameError, CopyFrameExtractionOwner, CopyFrameRequest,
@@ -62,6 +64,7 @@ pub(crate) struct FrameCaptureEditorState {
     pub(crate) pending_step: Option<PendingFrameStep>,
     pub(crate) step_error: Option<FrameIndexError>,
     pub(crate) copy_status: FrameCopyStatus,
+    pub(crate) playback_error: Option<String>,
 }
 
 impl FrameCaptureEditorState {
@@ -80,6 +83,7 @@ impl FrameCaptureEditorState {
             pending_step: None,
             step_error: None,
             copy_status: FrameCopyStatus::Idle,
+            playback_error: None,
         }
     }
 
@@ -216,6 +220,8 @@ impl FramePreviewDecode {
 
 #[derive(Default)]
 pub(crate) struct FrameCaptureWork {
+    #[cfg(any(windows, test))]
+    playback: PlaybackOwner,
     pub(crate) frame_preview_extraction: PreviewExtractionOwner,
     pub(crate) frame_preview_decode: Option<FramePreviewDecode>,
     pub(crate) frame_index_query: FrameIndexQueryOwner,
@@ -426,7 +432,24 @@ impl FrameCaptureEditorState {
 }
 
 impl FrameCaptureWork {
+    pub(crate) fn playback_active(&self) -> bool {
+        #[cfg(any(windows, test))]
+        {
+            self.playback.active()
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn cancel_playback(&mut self) {
+        #[cfg(any(windows, test))]
+        self.playback.stop();
+    }
+
     pub(crate) fn begin_shutdown(&mut self) {
+        self.cancel_playback();
         self.frame_preview_extraction.request_cancel();
         self.frame_index_query.request_cancel();
         self.copy_frame_extraction.request_cancel();
@@ -448,6 +471,10 @@ impl FrameCaptureWork {
             .is_some_and(|worker| worker.poll().is_some())
         {
             self.copy_frame_worker = None;
+        }
+        #[cfg(any(windows, test))]
+        if !self.playback.settled() {
+            return false;
         }
         preview_settled && index_settled && copy_settled && self.copy_frame_worker.is_none()
     }
@@ -713,11 +740,17 @@ impl super::Application {
             return None;
         }
         if text.is_some() || scrub.is_some() {
+            self.frame_work.playback.stop();
             self.clear_frame_action_feedback();
+        } else if self.frame_work.playback.active() {
+            return None;
         }
         let (media, editor, work) = self.frame_parts_mut()?;
         if media.video_streams.is_empty() {
             return None;
+        }
+        if text.is_some() || scrub.is_some() {
+            editor.playback_error = None;
         }
         let previous = editor.valid_position(media);
         if let Some(milliseconds) = scrub {
@@ -765,7 +798,8 @@ impl super::Application {
 
     pub(crate) fn resume_frame_position(&mut self, now: Instant) -> Option<Instant> {
         let (media, editor) = self.frame_context()?;
-        if media.video_streams.is_empty()
+        if self.frame_work.playback.active()
+            || media.video_streams.is_empty()
             || editor.valid_position(media).is_none()
             || !matches!(
                 editor.preview.state(),
@@ -823,8 +857,10 @@ impl super::Application {
         let Some((media, editor, work)) = self.frame_parts_mut() else {
             return false;
         };
+        work.playback.stop();
         work.cancel_copy();
         editor.copy_status = FrameCopyStatus::Idle;
+        editor.playback_error = None;
         editor.request_step_by(media, direction, step);
         self.advance_frame_step(now, wake);
         true
@@ -922,6 +958,7 @@ impl super::Application {
 
     pub(crate) fn frame_copy_allowed(&self, session: u64) -> bool {
         self.active_operation() == Some(super::Operation::FrameCapture)
+            && !self.frame_work.playback.active()
             && self.clipboard_start_allowed()
             && !self.source.is_inspecting()
             && self.frame_context().is_some_and(|(media, editor)| {
@@ -1023,7 +1060,162 @@ impl super::Application {
         was_active != self.frame_work.copy_active()
     }
 
-    // Settle indexed position and preview work independently of clipboard publication.
+    pub(crate) fn frame_playback_allowed(&self, session: u64) -> bool {
+        !self.is_closing()
+            && !self.source.is_inspecting()
+            && self.discovery.ready().is_some()
+            && !self.frame_work.copy_active()
+            && self.frame_context().is_some_and(|(media, editor)| {
+                editor.session_id == session
+                    && editor.pending_step.is_none()
+                    && editor.source_identity.is_some()
+                    && editor.valid_position(media).is_some()
+                    && !media.video_streams.is_empty()
+            })
+    }
+
+    pub(crate) fn toggle_frame_playback(
+        &mut self,
+        session: u64,
+        now: Instant,
+        wake: impl Fn() + Send + 'static,
+    ) -> bool {
+        if !self
+            .frame_context()
+            .is_some_and(|(_, editor)| editor.session_id == session)
+        {
+            return false;
+        }
+        if self.frame_work.playback.active() {
+            self.frame_work.playback.stop();
+            if let Some((media, editor, _)) = self.frame_parts_mut()
+                && matches!(
+                    editor.preview.state(),
+                    crate::frame_capture::preview::PreviewState::Idle
+                )
+            {
+                editor.schedule_preview(
+                    media,
+                    editor.valid_position(media),
+                    PositionSettle::Immediate,
+                    now,
+                );
+            }
+            return true;
+        }
+        if !self.frame_playback_allowed(session) {
+            return false;
+        }
+        let Some(tools) = self.discovery.ready().cloned() else {
+            return false;
+        };
+        self.clear_frame_action_feedback();
+        let Some((media, editor, work)) = self.frame_parts_mut() else {
+            return false;
+        };
+        let (Some(source), Some(position)) = (
+            editor.source_identity.as_ref(),
+            editor.valid_position(media),
+        ) else {
+            return false;
+        };
+        editor.playback_error = None;
+        match work
+            .playback
+            .start(session, &tools, media, source, position, wake)
+        {
+            Ok(()) => {
+                work.cancel_preview();
+                work.cancel_index();
+                editor.retire_index();
+                if !matches!(
+                    editor.preview.state(),
+                    crate::frame_capture::preview::PreviewState::Ready { .. }
+                ) {
+                    editor.preview.invalidate();
+                }
+                editor.copy_status = FrameCopyStatus::Idle;
+            }
+            Err(error) => {
+                editor.playback_error = Some(error);
+                if matches!(
+                    editor.preview.state(),
+                    crate::frame_capture::preview::PreviewState::Idle
+                ) {
+                    editor.schedule_preview(media, Some(position), PositionSettle::Immediate, now);
+                }
+            }
+        }
+        true
+    }
+
+    fn poll_frame_playback(&mut self, now: Instant) -> bool {
+        let Some((media, editor, work)) = self.frame_parts_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        while let Some((session, event)) = work.playback.poll() {
+            if session != editor.session_id {
+                work.playback.stop();
+                break;
+            }
+            changed = true;
+            match event {
+                PlaybackEvent::Frame(position, image) => {
+                    if crate::frame_capture::validation::validate_frame_position(
+                        position,
+                        media.duration,
+                    )
+                    .is_err()
+                    {
+                        work.playback.stop();
+                        if matches!(
+                            editor.preview.state(),
+                            crate::frame_capture::preview::PreviewState::Idle
+                        ) {
+                            editor.schedule_preview(
+                                media,
+                                editor.valid_position(media),
+                                PositionSettle::Immediate,
+                                now,
+                            );
+                        }
+                        break;
+                    }
+                    let Some(source) = editor.source_identity.as_ref() else {
+                        work.playback.stop();
+                        break;
+                    };
+                    // Keep selection, preview pixels and generated output name in one transaction.
+                    editor.selection.set_position(media, position);
+                    editor
+                        .preview
+                        .schedule_position_immediately(source, media, position, now);
+                    if let Some(request) = editor.preview.take_due_request(now) {
+                        editor.preview.settle(request, Ok(image));
+                    }
+                }
+                PlaybackEvent::Finished(result) => {
+                    editor.playback_error = result.err();
+                    if matches!(
+                        editor.preview.state(),
+                        crate::frame_capture::preview::PreviewState::Idle
+                    ) {
+                        editor.schedule_preview(
+                            media,
+                            editor.valid_position(media),
+                            PositionSettle::Immediate,
+                            now,
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        changed
+    }
+
+    // Settle playback, indexed position and preview independently of clipboard publication.
     pub(crate) fn poll_frame_position(
         &mut self,
         now: Instant,
@@ -1035,7 +1227,10 @@ impl super::Application {
         if self.frame_context().is_none() || self.source.is_inspecting() {
             return false;
         }
-        let mut changed = false;
+        let mut changed = self.poll_frame_playback(now);
+        if self.frame_work.playback.active() {
+            return changed;
+        }
         if let Some((session, completion)) = self.frame_work.poll_index() {
             changed |= self.settle_frame_step(
                 session,

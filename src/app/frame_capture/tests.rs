@@ -795,3 +795,45 @@ fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
         assert!(editor.pending_step.is_none());
     }
 }
+
+#[test]
+fn playback_start_failure_retains_selection_and_preview() {
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.mp4");
+    std::fs::write(&path, b"disposable source").unwrap();
+    let source = SourceIdentity::read(&path).unwrap();
+    let media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            dir.path().join("missing-ffmpeg"),
+            "unused-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    app.source.restore(source, media.clone());
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    let now = Instant::now();
+    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let position = editor.valid_position(&media).unwrap();
+    editor.schedule_preview(&media, Some(position), PositionSettle::Immediate, now);
+    let request = editor.preview.take_due_request(now).unwrap();
+    let pixels = PreviewImage::from_rgba([1, 1], vec![255; 4]).unwrap();
+    assert!(editor.preview.settle(request, Ok(pixels.clone())));
+    assert!(!app.frame_playback_allowed(session + 1));
+    assert!(app.frame_playback_allowed(session));
+    assert!(app.toggle_frame_playback(session, now, || panic!("failed spawn must not wake")));
+    assert!(!app.frame_work.playback_active());
+    let (_, editor) = app.frame_context().unwrap();
+    assert!(editor.playback_error.is_some());
+    assert_eq!(editor.valid_position(&media), Some(position));
+    assert_eq!(editor.preview.retained_image(), Some((position, &pixels)));
+}

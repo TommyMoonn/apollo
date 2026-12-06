@@ -51,14 +51,18 @@ pub(crate) fn build_frame_capture_invocation_to(
     FfmpegInvocation { args }
 }
 
+pub(crate) fn preview_scale_filter() -> String {
+    format!(
+        "scale=w='min({PREVIEW_MAXIMUM_EDGE},iw)':h='min({PREVIEW_MAXIMUM_EDGE},ih)':force_original_aspect_ratio=decrease"
+    )
+}
+
 pub fn build_preview_invocation(request: &PreviewRequest) -> FfmpegInvocation {
     let mut args =
         frame_selection_args(&request.input, request.video_stream_index, request.position);
     args.extend([
         OsString::from("-vf"),
-        OsString::from(format!(
-            "scale=w='min({PREVIEW_MAXIMUM_EDGE},iw)':h='min({PREVIEW_MAXIMUM_EDGE},ih)':force_original_aspect_ratio=decrease"
-        )),
+        OsString::from(preview_scale_filter()),
         OsString::from("-pix_fmt"),
         OsString::from("rgba"),
         OsString::from("-c:v"),

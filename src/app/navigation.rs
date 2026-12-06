@@ -112,6 +112,7 @@ impl Application {
 
     fn set_navigation(&mut self, navigation: NavigationState) {
         if self.navigation != navigation {
+            self.frame_work.cancel_playback();
             if self.active_operation() == Some(Operation::FrameCapture) {
                 if let Some(editor) = self.source.frame_capture.as_mut() {
                     editor.suspend_support();

@@ -275,6 +275,7 @@ impl super::Application {
         let Some(tools) = self.discovery.ready().cloned() else {
             return;
         };
+        self.frame_work.cancel_playback();
         self.settings.remember_source(path);
         if paths.len() > 1 {
             self.start_batch_paths(paths, wake);
