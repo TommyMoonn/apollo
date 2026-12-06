@@ -213,6 +213,7 @@ fn show_format_selector(ui: &mut Ui, state: &mut AudioExtractDraft) {
 pub(super) fn ready_feedback(error: &AudioExtractReadyError) -> Option<&'static str> {
     match error {
         AudioExtractReadyError::NoAudioStreams => Some(NO_AUDIO_FEEDBACK),
+        AudioExtractReadyError::TrackRequired => Some("Select one audio track."),
         AudioExtractReadyError::Request(AudioExtractValidationError::OutputExtensionMismatch {
             actual: None,
             ..

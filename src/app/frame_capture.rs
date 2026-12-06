@@ -888,6 +888,12 @@ impl super::Application {
                 (edit.active_operation == super::Operation::FrameCapture)
                     .then_some((&edit.media, &edit.frame_capture))
             }
+            super::NavigationState::BatchEdit => {
+                let edit = self.active_batch_editor()?;
+                (matches!(edit.target, super::batch::BatchEditTarget::Item(_))
+                    && edit.active_operation == super::Operation::FrameCapture)
+                    .then_some((&edit.media, &edit.frame_capture))
+            }
             _ => None,
         }
     }
@@ -914,6 +920,16 @@ impl super::Application {
                     &mut self.frame_work,
                 ))
             }
+            super::NavigationState::BatchEdit => {
+                let edit = self.batch_edit.as_mut()?;
+                (matches!(edit.target, super::batch::BatchEditTarget::Item(_))
+                    && edit.active_operation == super::Operation::FrameCapture)
+                    .then_some((
+                        &edit.editor.media,
+                        &mut edit.editor.frame_capture,
+                        &mut self.frame_work,
+                    ))
+            }
             _ => None,
         }
     }
@@ -924,6 +940,11 @@ impl super::Application {
                 edit.error = None;
                 edit.error_details_open = false;
             }
+        } else if self.navigation() == super::NavigationState::BatchEdit {
+            if let Some(edit) = self.batch_edit.as_mut() {
+                edit.error = None;
+                edit.error_details_open = false;
+            }
         } else {
             self.queue_confirmation = None;
             self.operation_action_error = None;
@@ -931,7 +952,7 @@ impl super::Application {
     }
 
     pub(crate) fn frame_draft_mut(&mut self, session: u64) -> Option<&mut FrameCaptureDraft> {
-        if self.navigation() == super::NavigationState::BatchEdit {
+        if self.shared_defaults_editor().is_some() {
             let edit = self.shared_defaults_editor_mut(session)?;
             return (edit.active_operation == super::Operation::FrameCapture)
                 .then_some(&mut edit.frame_capture.selection);

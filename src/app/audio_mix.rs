@@ -40,7 +40,7 @@ impl Application {
                 ))
             }
             NavigationState::BatchEdit => {
-                let edit = self.shared_defaults_editor()?;
+                let edit = &self.active_batch_editor()?.editor;
                 (edit.active_operation == Operation::AudioMix).then_some((
                     edit.session_id,
                     &edit.media,
@@ -62,7 +62,7 @@ impl Application {
             return None;
         }
         if self.navigation() == NavigationState::BatchEdit {
-            let edit = self.shared_defaults_editor_mut(session)?;
+            let edit = self.batch_editor_mut(session)?;
             return Some((&edit.media, &mut edit.audio_mix));
         }
         if matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
@@ -83,6 +83,10 @@ impl Application {
         self.audio_mix_context()?;
         if matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
             let edit = &mut self.queue_edit_mut()?.editor;
+            return Some(edit.audio_mix.validation(&edit.media).clone());
+        }
+        if self.navigation() == NavigationState::BatchEdit {
+            let edit = &mut self.batch_edit.as_mut()?.editor;
             return Some(edit.audio_mix.validation(&edit.media).clone());
         }
         let (media, draft) = self.source.audio_mix_mut()?;

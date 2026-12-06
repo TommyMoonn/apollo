@@ -535,9 +535,6 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
         append_error: None,
     });
     app.core.show_batch_setup();
-    let context = egui::Context::default();
-    fonts::install(&context);
-    theme::install(&context);
 
     assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
     let defaults = app.core.batch_edit.as_ref().unwrap();
@@ -556,16 +553,22 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
         item_edit.frame_capture.preview.state(),
         PreviewState::Debouncing { .. }
     ));
-    let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
-    output.textures_delta.clear();
-    assert!(output_contains_text(&output, "1 frame"));
-    assert!(!output_contains_text(&output, "Timestamp"));
+    let (item_media, editor) = app.core.frame_context().expect("native item frame context");
+    assert_eq!(item_media.path, path);
+    let session = editor.session_id;
+    assert!(!app.core.frame_copy_allowed(session));
     seed_frame_neighborhood(
         &mut app,
         FrameTimestamp::from_milliseconds(100).into(),
         br#"{"frames":[{"best_effort_timestamp":100},{"best_effort_timestamp":170}],"streams":[{"time_base":"1/1000"}]}"#,
     );
-    app.request_frame_step(FrameDirection::Next);
+    assert!(app.core.request_frame_step(
+        session,
+        FrameDirection::Next,
+        crate::frame_capture::frame_index::FrameStep::One,
+        Instant::now(),
+        || {}
+    ));
     let selected = app
         .core
         .batch_edit
@@ -582,6 +585,12 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
         panic!("batch item must save a Frame Capture request");
     };
     assert_eq!(saved.position, selected);
+    assert_eq!(saved.position.display_timestamp().milliseconds(), 170);
+    assert!(matches!(saved.position, FramePosition::Resolved(_)));
+    assert!(app.core.frame_context().is_none());
+    assert!(!app.core.frame_work.index_owned_by(session));
+    assert!(!app.core.frame_work.playback_active());
+    assert!(app.core.frame_draft_mut(session).is_none());
     assert!(!app.core.source.is_inspecting());
     fs::remove_dir_all(directory).unwrap();
 }

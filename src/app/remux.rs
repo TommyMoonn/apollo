@@ -24,7 +24,7 @@ impl Application {
                 ))
             }
             NavigationState::BatchEdit => {
-                let edit = self.shared_defaults_editor()?;
+                let edit = &self.active_batch_editor()?.editor;
                 (edit.active_operation == Operation::Remux).then_some((
                     edit.session_id,
                     &edit.media,
@@ -40,7 +40,7 @@ impl Application {
             return None;
         }
         if self.navigation() == NavigationState::BatchEdit {
-            return Some(&mut self.shared_defaults_editor_mut(session)?.remux);
+            return Some(&mut self.batch_editor_mut(session)?.remux);
         }
         match self.navigation() {
             NavigationState::QueueEdit { .. } => {

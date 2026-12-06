@@ -112,6 +112,7 @@ pub fn page(
     body: Div,
     footer: Div,
     whole_page_scroll: Rc<Cell<bool>>,
+    retained_scroll: Option<&gpui::ScrollHandle>,
 ) -> Stateful<Div> {
     let scroll_page = whole_page_scroll.get();
     let body = div()
@@ -125,7 +126,9 @@ pub fn page(
     let body = if scroll_page {
         body.flex_auto().flex_shrink_0()
     } else {
-        body.min_h_0().overflow_y_scroll()
+        body.min_h_0()
+            .overflow_y_scroll()
+            .when_some(retained_scroll, |body, handle| body.track_scroll(handle))
     };
     let content = div()
         .flex()
@@ -151,7 +154,9 @@ pub fn page(
         });
     let page = div().id("shell-page").size_full();
     if scroll_page {
-        page.overflow_y_scroll().child(content.min_h_full())
+        page.overflow_y_scroll()
+            .when_some(retained_scroll, |page, handle| page.track_scroll(handle))
+            .child(content.min_h_full())
     } else {
         page.child(content.h_full())
     }

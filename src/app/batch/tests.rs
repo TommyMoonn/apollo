@@ -977,3 +977,173 @@ fn shared_audio_and_container_changes_route_to_the_batch_only() {
     assert_no_batch_execution(&app);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn native_item_editors_route_to_the_selected_source_and_preserve_other_rows() {
+    use crate::{
+        app::audio_mix::MixerAction, audio_mix::model::TrackGain,
+        upscale::model::VideoEncoderSelection,
+    };
+    let (first_dir, first_path) = temp_file("native-item-editor-first");
+    let (second_dir, second_path) = temp_file("native-item-editor-second");
+    let first = media(&first_path);
+    let mut second = parse_ffprobe_json(
+        &second_path,
+        include_bytes!("../../../tests/fixtures/ffprobe/multiple_audio.json"),
+    )
+    .unwrap();
+    second.video_streams[0].width = Some(1920);
+    second.video_streams[0].height = Some(1080);
+    let mut app = app();
+    app.batch_setup = Some(BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::FrameCapture,
+        defaults: None,
+        items: [(BatchItemId(4), first), (BatchItemId(17), second)]
+            .into_iter()
+            .map(|(id, media)| BatchItem {
+                id,
+                path: media.path.clone(),
+                included: true,
+                source: ready_batch_source(media),
+                operation: None,
+                readiness: BatchReadiness::Inspecting,
+                reason: None,
+                overridden: false,
+            })
+            .collect(),
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    for operation in [
+        Operation::AudioMix,
+        Operation::AudioExtract,
+        Operation::Remux,
+        Operation::VideoUpscale,
+        Operation::FrameCapture,
+    ] {
+        app.select_batch_operation(operation);
+        let before = app.batch_setup.as_ref().unwrap().items[0].clone();
+        let id = BatchItemId(17);
+        assert!(app.begin_batch_edit(BatchEditTarget::Item(id)));
+        let edit = app.active_batch_editor().unwrap();
+        let session = edit.session_id;
+        assert_eq!(edit.media.path, second_path);
+        assert!(app.shared_defaults_editor().is_none());
+        match operation {
+            Operation::AudioMix => {
+                let gain = TrackGain::from_tenths_db(-60);
+                assert!(app.edit_audio_mix(session, MixerAction::Toggle(1)));
+                assert!(app.edit_audio_mix(session, MixerAction::Gain(3, gain)));
+                assert!(app.audio_mix_validation().unwrap().is_ok());
+            }
+            Operation::AudioExtract => {
+                assert_eq!(
+                    app.audio_extract_context()
+                        .unwrap()
+                        .2
+                        .selected_stream_index(),
+                    None
+                );
+                assert!(!app.save_batch_edit());
+                assert!(
+                    app.batch_setup.as_ref().unwrap().items[1]
+                        .operation
+                        .is_none()
+                );
+                let (media, draft) = app.audio_extract_draft_mut(session).unwrap();
+                assert!(draft.select_stream(media, 7));
+                draft.set_format(AudioExtractFormat::Flac);
+            }
+            Operation::Remux => {
+                assert_eq!(app.remux_context().unwrap().1.path, second_path);
+                let draft = app.remux_draft_mut(session).unwrap();
+                draft.set_container(MediaContainer::Matroska);
+                draft.set_custom_output_path(second_dir.join("custom.mkv"));
+            }
+            Operation::VideoUpscale => {
+                assert!(app.select_upscale_target(
+                    session,
+                    UpscaleTarget::Custom {
+                        max_width: 0,
+                        max_height: 0
+                    }
+                ));
+                assert!(app.set_upscale_boundary(session, 2560, 1440));
+                assert!(app.select_upscale_encoder(session, VideoEncoderSelection::Cpu));
+            }
+            Operation::FrameCapture => {
+                assert_eq!(app.frame_context().unwrap().0.path, second_path);
+                assert!(app.resume_frame_position(Instant::now()).is_some());
+                app.edit_frame_position(
+                    session,
+                    None,
+                    Some(1000),
+                    super::super::frame_capture::PositionSettle::Immediate,
+                    Instant::now(),
+                );
+                assert!(!app.frame_copy_allowed(session));
+            }
+        }
+        assert!(app.save_batch_edit(), "save failed for {operation:?}");
+        let batch = app.batch_setup.as_ref().unwrap();
+        assert_eq!(batch.items[0], before);
+        assert!(batch.items[1].overridden);
+        assert_eq!(batch.items[1].readiness, BatchReadiness::Ready);
+        let saved = batch.items[1].operation.as_ref().unwrap();
+        assert_eq!(Operation::from(saved), operation);
+        match saved {
+            QueuedOperation::AudioMix(request) => {
+                assert!(
+                    !request
+                        .selected_tracks
+                        .iter()
+                        .any(|track| track.stream_index == 1)
+                );
+                assert!(
+                    request
+                        .selected_tracks
+                        .iter()
+                        .any(|track| track.stream_index == 3
+                            && track.gain == TrackGain::from_tenths_db(-60))
+                );
+            }
+            QueuedOperation::AudioExtract(request) => {
+                assert_eq!(request.audio_stream_index, 7);
+                assert_eq!(request.format, AudioExtractFormat::Flac);
+            }
+            QueuedOperation::Remux(request) => {
+                assert_eq!(request.output, second_dir.join("custom.mkv"))
+            }
+            QueuedOperation::Upscale(request) => assert_eq!(
+                request.target,
+                UpscaleTarget::Custom {
+                    max_width: 2560,
+                    max_height: 1440
+                }
+            ),
+            QueuedOperation::FrameCapture(request) => {
+                assert_eq!(request.position.display_timestamp().milliseconds(), 1000)
+            }
+        }
+        assert!(app.active_batch_editor().is_none());
+        assert!(app.frame_context().is_none());
+        assert!(app.batch_editor_mut(session).is_none());
+        assert!(app.begin_batch_edit(BatchEditTarget::Item(id)));
+        assert_ne!(app.active_batch_editor().unwrap().session_id, session);
+        assert!(app.batch_editor_mut(session).is_none());
+        assert!(app.can_reset_batch_override());
+        assert!(app.reset_batch_override());
+        let batch = app.batch_setup.as_ref().unwrap();
+        assert_eq!(batch.items[0], before);
+        assert!(!batch.items[1].overridden);
+        if operation == Operation::AudioExtract {
+            assert_eq!(batch.items[1].readiness, BatchReadiness::NeedsAttention);
+            assert!(batch.items[1].operation.is_none());
+        }
+    }
+    assert_no_batch_execution(&app);
+    fs::remove_dir_all(first_dir).unwrap();
+    fs::remove_dir_all(second_dir).unwrap();
+}

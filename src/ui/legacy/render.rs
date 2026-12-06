@@ -121,12 +121,8 @@ impl ApolloApp {
             return;
         };
         let active_operation = match route {
-            NavigationState::BatchEdit => {
-                self.show_batch_edit(ui);
-                return;
-            }
-            // The GPUI batch workspace replaced this retained paint surface in U06.1.
-            NavigationState::BatchSetup => return,
+            // Batch presentation is now owned by GPUI.
+            NavigationState::BatchEdit | NavigationState::BatchSetup => return,
             NavigationState::QueueEdit { .. } => {
                 self.show_queue_edit(ui);
                 return;

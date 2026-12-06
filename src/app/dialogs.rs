@@ -384,7 +384,14 @@ impl Application {
         use super::NavigationState;
         let editor = match self.navigation() {
             NavigationState::QueueEdit { .. } => self.queue_edit_mut().map(|edit| &mut edit.editor),
-            NavigationState::BatchEdit => self.batch_edit.as_mut().map(|edit| &mut edit.editor),
+            NavigationState::BatchEdit => self
+                .batch_edit
+                .as_mut()
+                .filter(|edit| {
+                    matches!(edit.target, super::batch::BatchEditTarget::Item(_))
+                        && edit.active_operation == operation
+                })
+                .map(|edit| &mut edit.editor),
             _ => None,
         };
         let Some(editor) = editor.filter(|edit| edit.session_id == session_id) else {

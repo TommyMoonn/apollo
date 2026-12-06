@@ -109,7 +109,6 @@ pub(crate) struct BatchInspectionSession {
     item_ids: Vec<BatchItemId>,
 }
 
-// Per-item GPUI entry follows in U06.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BatchEditTarget {
     #[cfg_attr(
@@ -118,8 +117,8 @@ pub(crate) enum BatchEditTarget {
     )]
     Defaults,
     #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "Per-item entry follows in U06.3")
+        not(any(windows, test)),
+        allow(dead_code, reason = "GPUI entry is Windows-only")
     )]
     Item(BatchItemId),
 }
@@ -447,17 +446,40 @@ impl Application {
         } else if let Some(defaults) = defaults.as_ref() {
             apply_batch_defaults(&mut editor, defaults);
         }
+        if matches!(target, BatchEditTarget::Item(_))
+            && operation == Operation::AudioExtract
+            && request.is_none()
+            && editor.media.audio_streams.len() > 1
+        {
+            editor.audio_extract.clear_stream_selection(&editor.media);
+        }
         self.batch_edit = Some(BatchEditState { target, editor });
         self.show_batch_edit();
         true
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn active_batch_editor(&self) -> Option<&BatchEditState> {
+        self.batch_edit
+            .as_ref()
+            .filter(|_| self.navigation() == NavigationState::BatchEdit)
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn shared_defaults_editor(&self) -> Option<&OperationEditorState> {
-        let edit = self.batch_edit.as_ref()?;
-        (self.navigation() == NavigationState::BatchEdit
-            && edit.target == BatchEditTarget::Defaults)
-            .then_some(&edit.editor)
+        let edit = self.active_batch_editor()?;
+        (edit.target == BatchEditTarget::Defaults).then_some(&edit.editor)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn batch_editor_mut(&mut self, session: u64) -> Option<&mut OperationEditorState> {
+        if self.is_closing() || self.active_batch_editor()?.session_id != session {
+            return None;
+        }
+        let edit = &mut self.batch_edit.as_mut()?.editor;
+        edit.error = None;
+        edit.error_details_open = false;
+        Some(edit)
     }
 
     #[cfg(any(windows, test))]
@@ -465,23 +487,31 @@ impl Application {
         &mut self,
         session: u64,
     ) -> Option<&mut OperationEditorState> {
-        if self.is_closing() || self.shared_defaults_editor()?.session_id != session {
-            return None;
-        }
-        self.batch_edit.as_mut().map(|edit| &mut edit.editor)
+        self.shared_defaults_editor()?;
+        self.batch_editor_mut(session)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn finish_batch_edit(&mut self) -> bool {
         if !matches!(self.navigation(), NavigationState::BatchEdit) {
             return false;
+        }
+        if self.batch_edit.as_ref().is_some_and(|edit| {
+            matches!(edit.target, BatchEditTarget::Item(_))
+                && edit.active_operation == Operation::FrameCapture
+        }) {
+            self.frame_work.cancel_playback();
+            self.frame_work.cancel_preview();
+            self.frame_work.cancel_index();
         }
         self.batch_edit = None;
         self.show_batch_setup();
         true
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn save_batch_edit(&mut self) -> bool {
-        if self.navigation() != NavigationState::BatchEdit {
+        if self.is_closing() || self.navigation() != NavigationState::BatchEdit {
             return false;
         }
         let capabilities = self.discovery.upscale_capabilities();
@@ -501,8 +531,18 @@ impl Application {
                 refresh_batch_items(batch, capabilities);
             }
             BatchEditTarget::Item(index) => {
-                let Some(operation) = edit.editor.validated_request(capabilities) else {
+                if edit.active_operation == Operation::FrameCapture
+                    && (edit.frame_capture.pending_step.is_some()
+                        || self.frame_work.playback_active())
+                {
                     return false;
+                }
+                let operation = match edit.editor.validated_request_with_reason(capabilities) {
+                    Ok(operation) => operation,
+                    Err(reason) => {
+                        edit.error = Some(MediaError::invalid_request(reason));
+                        return false;
+                    }
                 };
                 let Some(item) = batch.items.iter_mut().find(|item| item.id == index) else {
                     return false;
@@ -513,6 +553,41 @@ impl Application {
                 item.reason = None;
             }
         }
+        self.finish_batch_edit()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn can_reset_batch_override(&self) -> bool {
+        let Some(BatchEditTarget::Item(id)) = self.active_batch_editor().map(|edit| edit.target)
+        else {
+            return false;
+        };
+        self.batch_setup.as_ref().is_some_and(|batch| {
+            batch
+                .items
+                .iter()
+                .any(|item| item.id == id && item.overridden)
+        })
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reset_batch_override(&mut self) -> bool {
+        if self.is_closing() || !self.can_reset_batch_override() {
+            return false;
+        }
+        let Some(BatchEditTarget::Item(id)) = self.active_batch_editor().map(|edit| edit.target)
+        else {
+            return false;
+        };
+        let capabilities = self.discovery.upscale_capabilities();
+        let Some(batch) = self.batch_setup.as_mut() else {
+            return false;
+        };
+        let Some(item) = batch.items.iter_mut().find(|item| item.id == id) else {
+            return false;
+        };
+        item.overridden = false;
+        refresh_batch_item(item, batch.operation, batch.defaults.as_ref(), capabilities);
         self.finish_batch_edit()
     }
 
@@ -840,51 +915,59 @@ pub(crate) fn refresh_batch_items(
     batch: &mut BatchSetupState,
     capabilities: Option<UpscaleEncoderCapabilities<'_>>,
 ) {
-    let defaults = batch.defaults.clone();
     for item in &mut batch.items {
-        if item.overridden {
-            continue;
+        refresh_batch_item(item, batch.operation, batch.defaults.as_ref(), capabilities);
+    }
+}
+
+fn refresh_batch_item(
+    item: &mut BatchItem,
+    operation: Operation,
+    defaults: Option<&BatchDefaults>,
+    capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+) {
+    if item.overridden {
+        return;
+    }
+    let BatchSourceState::Ready { media, .. } = &item.source else {
+        return;
+    };
+    let media = media.clone();
+    item.operation = None;
+    item.reason = None;
+    let incompatible = match operation {
+        Operation::AudioMix | Operation::AudioExtract => media.audio_streams.is_empty(),
+        Operation::VideoUpscale | Operation::FrameCapture => media.video_streams.is_empty(),
+        Operation::Remux => media.streams.is_empty(),
+    };
+    if incompatible {
+        item.readiness = BatchReadiness::Incompatible;
+        item.reason = Some(match operation {
+            Operation::AudioMix | Operation::AudioExtract => "No audio tracks.".to_owned(),
+            Operation::VideoUpscale | Operation::FrameCapture => "No video track.".to_owned(),
+            Operation::Remux => "No media streams.".to_owned(),
+        });
+        return;
+    }
+    if operation == Operation::AudioExtract && media.audio_streams.len() > 1 {
+        item.readiness = BatchReadiness::NeedsAttention;
+        item.reason = Some("Select one audio track.".to_owned());
+        return;
+    }
+    let mut editor = OperationEditorState::new(0, None, media, operation);
+    if let Some(defaults) = defaults
+        && defaults.operation() == operation
+    {
+        apply_batch_defaults(&mut editor, defaults);
+    }
+    match editor.validated_request_with_reason(capabilities) {
+        Ok(operation) => {
+            item.operation = Some(operation);
+            item.readiness = BatchReadiness::Ready;
         }
-        let BatchSourceState::Ready { media, .. } = &item.source else {
-            continue;
-        };
-        let media = media.clone();
-        item.operation = None;
-        item.reason = None;
-        let incompatible = match batch.operation {
-            Operation::AudioMix | Operation::AudioExtract => media.audio_streams.is_empty(),
-            Operation::VideoUpscale | Operation::FrameCapture => media.video_streams.is_empty(),
-            Operation::Remux => media.streams.is_empty(),
-        };
-        if incompatible {
-            item.readiness = BatchReadiness::Incompatible;
-            item.reason = Some(match batch.operation {
-                Operation::AudioMix | Operation::AudioExtract => "No audio tracks.".to_owned(),
-                Operation::VideoUpscale | Operation::FrameCapture => "No video track.".to_owned(),
-                Operation::Remux => "No media streams.".to_owned(),
-            });
-            continue;
-        }
-        if batch.operation == Operation::AudioExtract && media.audio_streams.len() > 1 {
+        Err(reason) => {
             item.readiness = BatchReadiness::NeedsAttention;
-            item.reason = Some("Select one audio track.".to_owned());
-            continue;
-        }
-        let mut editor = OperationEditorState::new(0, None, media, batch.operation);
-        if let Some(defaults) = defaults.as_ref()
-            && defaults.operation() == batch.operation
-        {
-            apply_batch_defaults(&mut editor, defaults);
-        }
-        match editor.validated_request_with_reason(capabilities) {
-            Ok(operation) => {
-                item.operation = Some(operation);
-                item.readiness = BatchReadiness::Ready;
-            }
-            Err(reason) => {
-                item.readiness = BatchReadiness::NeedsAttention;
-                item.reason = Some(reason);
-            }
+            item.reason = Some(reason);
         }
     }
 }

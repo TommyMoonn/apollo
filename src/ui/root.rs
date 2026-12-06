@@ -194,6 +194,9 @@ struct ApolloRoot {
     batch_operation_modal: ConfirmationModal,
     batch_operation_focus: [FocusHandle; Operation::ALL.len()],
     batch_defaults_focus: FocusHandle,
+    batch_item_focus: HashMap<crate::app::BatchItemId, FocusHandle>,
+    batch_scroll: gpui::ScrollHandle,
+    batch_whole_page_scroll: Rc<Cell<bool>>,
     mixer_controls: Option<MixerControls>,
     upscale_controls: Option<UpscaleControls>,
     upscale_encoding_controls: Option<UpscaleEncodingControls>,
@@ -258,6 +261,9 @@ impl ApolloRoot {
                 cx.focus_handle().tab_stop(true).tab_index(0)
             }),
             batch_defaults_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            batch_item_focus: HashMap::new(),
+            batch_scroll: gpui::ScrollHandle::new(),
+            batch_whole_page_scroll: Rc::new(Cell::new(true)),
             mixer_controls: None,
             upscale_controls: None,
             upscale_encoding_controls: None,
@@ -728,7 +734,7 @@ impl ApolloRoot {
                 return;
             }
             NavigationState::BatchEdit => {
-                self.finish_shared_defaults(false, window, cx);
+                self.finish_batch_edit(false, window, cx);
                 return;
             }
             NavigationState::BatchSetup => {
@@ -2337,20 +2343,39 @@ impl ApolloRoot {
         Some(div().flex_shrink_0().child(format))
     }
 
-    fn finish_shared_defaults(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_navigate() || self.core.shared_defaults_editor().is_none() {
+    fn finish_batch_edit(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_navigate() {
             return;
         }
+        let Some(target) = self.core.active_batch_editor().map(|edit| edit.target) else {
+            return;
+        };
         let done = if apply {
             self.core.save_batch_edit()
         } else {
             self.core.finish_batch_edit()
         };
         if done {
-            self.invalidate_drag();
-            window.focus(&self.batch_defaults_focus, cx);
+            self.restore_batch_focus(target, window, cx);
         }
         cx.notify();
+    }
+
+    fn restore_batch_focus(
+        &mut self,
+        target: crate::app::batch::BatchEditTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.invalidate_drag();
+        self.resume_frame_position(cx);
+        let focus = match target {
+            crate::app::batch::BatchEditTarget::Defaults => &self.batch_defaults_focus,
+            crate::app::batch::BatchEditTarget::Item(id) => {
+                self.batch_item_focus.get(&id).unwrap_or(&self.focus)
+            }
+        };
+        window.focus(focus, cx);
     }
 
     fn shared_defaults_ready(&self, session: u64, cx: &App) -> bool {
@@ -2495,15 +2520,14 @@ impl ApolloRoot {
             Tone::Primary,
         );
         if enabled {
-            cancel.state =
-                ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                    root.finish_shared_defaults(false, window, cx)
-                })));
+            cancel.state = ActionState::Enabled(Box::new(
+                cx.listener(|root, _, window, cx| root.finish_batch_edit(false, window, cx)),
+            ));
             if ready && self.shared_defaults_ready(session, cx) {
                 apply.state =
                     ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                         if root.shared_defaults_ready(session, cx) {
-                            root.finish_shared_defaults(true, window, cx);
+                            root.finish_batch_edit(true, window, cx);
                         }
                     })));
             }
@@ -2534,7 +2558,9 @@ impl ApolloRoot {
             text_input::{Changed, TextInput},
         };
         use crate::app::{dialogs::OutputDraft, queue::QueueSubmission};
-        let editing = matches!(self.core.navigation(), NavigationState::QueueEdit { .. });
+        let batch_editing = self.core.navigation() == NavigationState::BatchEdit;
+        let editing =
+            batch_editing || matches!(self.core.navigation(), NavigationState::QueueEdit { .. });
         let mixer_sections = if operation == Operation::AudioMix {
             Some([
                 self.mixer_tracks(palette, window, cx),
@@ -2612,6 +2638,7 @@ impl ApolloRoot {
                         .unwrap_or_else(|| match error {
                             crate::audio_extract::draft::AudioExtractReadyError::Request(error) => error.to_string(),
                             crate::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => super::audio_extract::NO_AUDIO_FEEDBACK.to_owned(),
+                            crate::audio_extract::draft::AudioExtractReadyError::TrackRequired => "Select one audio track.".to_owned(),
                         })
                 });
                 let format = super::audio_extract::FORMATS.iter().position(|format| *format == draft.format()).expect("supported format");
@@ -2816,7 +2843,11 @@ impl ApolloRoot {
             .when(browse_enabled, |button| {
                 button.track_focus(&self.browse_focus)
             });
-        let error = if editing {
+        let error = if batch_editing {
+            self.core
+                .active_batch_editor()
+                .and_then(|edit| edit.error.as_ref())
+        } else if editing {
             self.core.queue_edit().and_then(|edit| edit.error.as_ref())
         } else {
             self.core
@@ -2881,21 +2912,33 @@ impl ApolloRoot {
         if editing {
             let mut cancel = Button::new(
                 "cancel-queue-edit",
-                super::CANCEL_QUEUE_EDIT_LABEL,
+                if batch_editing {
+                    super::CANCEL_BATCH_EDIT_LABEL
+                } else {
+                    super::CANCEL_QUEUE_EDIT_LABEL
+                },
                 Tone::Standard,
             );
             if self.can_navigate() {
                 cancel.state =
-                    ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                        root.finish_queue_edit(false, window, cx)
+                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                        if batch_editing {
+                            root.finish_batch_edit(false, window, cx);
+                        } else {
+                            root.finish_queue_edit(false, window, cx);
+                        }
                     })));
             }
             let mut save = Button::new(
                 "save-queue-edit",
-                super::SAVE_QUEUE_CHANGES_LABEL,
+                if batch_editing {
+                    super::SAVE_BATCH_OVERRIDE_LABEL
+                } else {
+                    super::SAVE_QUEUE_CHANGES_LABEL
+                },
                 Tone::Primary,
             );
-            if ready && self.core.queue.scheduler().can_edit() {
+            if ready && (batch_editing || self.core.queue.scheduler().can_edit()) {
                 save.state =
                     ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                         if root.operation_session(operation) == Some(session)
@@ -2905,9 +2948,38 @@ impl ApolloRoot {
                             && (operation != Operation::VideoUpscale
                                 || root.upscale_fields_valid(session, cx))
                         {
-                            root.finish_queue_edit(true, window, cx);
+                            if batch_editing {
+                                root.finish_batch_edit(true, window, cx);
+                            } else {
+                                root.finish_queue_edit(true, window, cx);
+                            }
                         }
                     })));
+            }
+            if batch_editing && self.core.can_reset_batch_override() {
+                let mut reset = Button::new(
+                    "reset-batch-override",
+                    "Use shared settings",
+                    Tone::Standard,
+                );
+                if self.can_navigate() {
+                    reset.state =
+                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                            if !root.can_navigate()
+                                || root.operation_session(operation) != Some(session)
+                            {
+                                return;
+                            }
+                            if let Some(target) =
+                                root.core.active_batch_editor().map(|edit| edit.target)
+                                && root.core.reset_batch_override()
+                            {
+                                root.restore_batch_focus(target, window, cx);
+                                cx.notify();
+                            }
+                        })));
+                }
+                actions.push(components::with_tooltip(reset.render(palette, window), "Discard individual settings and use the current shared settings for this file.", palette));
             }
             actions.extend([cancel.render(palette, window), save.render(palette, window)]);
         } else {
@@ -3447,6 +3519,11 @@ impl Render for ApolloRoot {
         if self.core.navigation() != NavigationState::BatchSetup {
             self.pending_batch_operation = None;
         }
+        if self.core.batch_setup.is_none() {
+            self.batch_item_focus.clear();
+            self.batch_scroll = gpui::ScrollHandle::new();
+            self.batch_whole_page_scroll.set(true);
+        }
         if self.mixer_controls.as_ref().is_some_and(|controls| {
             self.core.audio_mix_context().map(|context| context.0) != Some(controls.session)
         }) {
@@ -3657,6 +3734,13 @@ impl Render for ApolloRoot {
                     palette,
                 );
                 if let Some(batch) = self.core.batch_setup.as_ref() {
+                    for item in &batch.items {
+                        if item.can_edit() {
+                            self.batch_item_focus
+                                .entry(item.id)
+                                .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
+                        }
+                    }
                     let selector =
                         components::selector(Operation::ALL.into_iter().enumerate().map(
                             |(index, operation)| {
@@ -3720,6 +3804,25 @@ impl Render for ApolloRoot {
                             },
                             palette,
                             window,
+                            |id| {
+                                (
+                                    ActionState::Enabled(Box::new(cx.listener(
+                                        move |root, _, window, cx| {
+                                            if root.can_navigate()
+                                                && root.core.begin_batch_edit(
+                                                    crate::app::batch::BatchEditTarget::Item(id),
+                                                )
+                                            {
+                                                root.invalidate_drag();
+                                                root.resume_frame_position(cx);
+                                                window.focus(&root.focus, cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))),
+                                    self.batch_item_focus.get(&id).cloned(),
+                                )
+                            },
                             |id| {
                                 ActionState::Enabled(Box::new(cx.listener(
                                     move |root, _, _, cx| {
@@ -4010,23 +4113,48 @@ impl Render for ApolloRoot {
                 }
             }
             NavigationState::BatchEdit => {
-                let operation = self
-                    .core
-                    .shared_defaults_editor()
-                    .map(|edit| edit.active_operation);
+                let edit = self.core.active_batch_editor();
+                let shared = self.core.shared_defaults_editor().is_some();
+                let operation = edit.map(|edit| edit.active_operation);
+                let subtitle = edit.filter(|_| !shared).map(|edit| {
+                    let presentation = super::workspace::WorkspacePresentation::new(&edit.media);
+                    match presentation.metadata {
+                        Some(metadata) => format!("{} · {metadata}", presentation.file_name),
+                        None => presentation.file_name,
+                    }
+                });
                 let header = shell::header(
                     shell::header_row(
                         Some(back.render_icon(components::ActionIcon::Back, palette, window)),
-                        "Edit shared settings",
+                        if shared {
+                            "Edit shared settings"
+                        } else {
+                            "Edit settings"
+                        },
                         TextRole::PageTitle,
-                        None,
+                        subtitle,
                         div(),
                         palette,
                     ),
                     operation.map(|operation| div().child(components::heading(operation.label()))),
                     palette,
                 );
-                let (body, actions) = self.shared_defaults_form(palette, window, cx);
+                let (body, actions) = if shared {
+                    self.shared_defaults_form(palette, window, cx)
+                } else if let Some(operation) = operation {
+                    self.operation_form(operation, palette, window, cx)
+                } else {
+                    (
+                        components::centered_state(
+                            components::StateIcon::Unavailable,
+                            "Item editor unavailable",
+                            "Return to Batch setup and choose a file.",
+                            None,
+                            palette,
+                        ),
+                        div(),
+                    )
+                };
                 (header, body, actions)
             }
         };
@@ -4099,7 +4227,17 @@ impl Render for ApolloRoot {
                     }
                     feedback
                 }));
-            shell::page(header, surface, footer, self.whole_page_scroll.clone())
+            shell::page(
+                header,
+                surface,
+                footer,
+                if route == NavigationState::BatchSetup {
+                    self.batch_whole_page_scroll.clone()
+                } else {
+                    self.whole_page_scroll.clone()
+                },
+                (route == NavigationState::BatchSetup).then_some(&self.batch_scroll),
+            )
         } else {
             div().id("exit-page").size_full().overflow_y_scroll().child(
                 div()

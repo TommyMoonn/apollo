@@ -21,7 +21,7 @@ impl Application {
                 ))
             }
             NavigationState::BatchEdit => {
-                let edit = self.shared_defaults_editor()?;
+                let edit = &self.active_batch_editor()?.editor;
                 (edit.active_operation == Operation::AudioExtract).then_some((
                     edit.session_id,
                     &edit.media,
@@ -43,7 +43,7 @@ impl Application {
             return None;
         }
         if self.navigation() == NavigationState::BatchEdit {
-            let edit = self.shared_defaults_editor_mut(session)?;
+            let edit = self.batch_editor_mut(session)?;
             return Some((&edit.media, &mut edit.audio_extract));
         }
         if matches!(self.navigation(), NavigationState::QueueEdit { .. }) {

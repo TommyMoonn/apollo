@@ -106,6 +106,7 @@ impl OperationEditorState {
                 .map(QueuedOperation::AudioExtract)
                 .map_err(|error| match error {
                     AudioExtractReadyError::NoAudioStreams => "No audio tracks.".to_owned(),
+                    AudioExtractReadyError::TrackRequired => "Select one audio track.".to_owned(),
                     AudioExtractReadyError::Request(error) => error.to_string(),
                 }),
             Operation::FrameCapture => self

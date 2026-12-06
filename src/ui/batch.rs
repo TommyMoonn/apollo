@@ -41,7 +41,7 @@ mod view {
             design::{METRICS as M, Palette, TextRole},
         },
     };
-    use gpui::{Div, Pixels, Role, Window, div, prelude::*, px, rgba, svg};
+    use gpui::{Div, FocusHandle, Pixels, Role, Window, div, prelude::*, px, rgba, svg};
     use std::path::Path;
 
     const EDIT: &str = "Edit settings";
@@ -163,6 +163,7 @@ mod view {
         state: BodyState,
         palette: Palette,
         window: &Window,
+        mut edit_state: impl FnMut(BatchItemId) -> (ActionState, Option<FocusHandle>),
         mut toggle_state: impl FnMut(BatchItemId) -> ActionState,
     ) -> Div {
         if batch.items.is_empty() {
@@ -271,13 +272,38 @@ mod view {
                     None => group,
                 }
             };
-            // Edit is deliberately not available until U06.3. Reserve the slot without a control.
             let mut actions = div()
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(px(M.action_gap))
-                .child(div().w(plan.edit).flex_shrink_0());
+                .gap(px(M.action_gap));
+            let mut edit = Button::new("edit-settings", EDIT, Tone::Standard);
+            let focus = if state.interactive && item.can_edit() {
+                let (action, focus) = edit_state(id);
+                edit.state = action;
+                focus
+            } else {
+                None
+            };
+            let edit = edit
+                .render(palette, window)
+                .w(plan.edit)
+                .aria_label(format!("Edit settings for {}", name(&item.path)));
+            let edit = if let Some(focus) = focus {
+                edit.track_focus(&focus)
+            } else {
+                edit
+            };
+            if item.can_edit() {
+                actions = actions.child(edit);
+            } else {
+                // Disabled actions have a reason without adding a tab stop.
+                actions = actions.child(components::with_tooltip(
+                    div().id("edit-unavailable").child(edit),
+                    reason.unwrap_or("Wait for file inspection to finish."),
+                    palette,
+                ));
+            }
             if item.can_toggle_included() {
                 let mut button = Button::new(
                     "toggle-inclusion",
@@ -375,7 +401,7 @@ mod view {
                     ),
             )
             .child(components::inline_message(
-                "Individual settings and batch submission are not yet available.",
+                "Batch submission is not yet available.",
                 palette,
             ))
     }

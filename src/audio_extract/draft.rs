@@ -58,6 +58,17 @@ impl AudioExtractDraft {
         self.selected_stream_index
     }
 
+    /// Batch review requires a deliberate track choice for unconfigured multi-track sources.
+    #[cfg(any(windows, test))]
+    pub(crate) fn clear_stream_selection(&mut self, media: &MediaFile) {
+        self.selected_stream_index = None;
+        self.output_name.set_generated_stem(default_output_stem(
+            &media.path,
+            media.audio_streams.len(),
+            None,
+        ));
+    }
+
     pub fn select_stream(&mut self, media: &MediaFile, stream_index: u32) -> bool {
         if !media
             .audio_streams
@@ -130,7 +141,11 @@ impl AudioExtractDraft {
     ) -> Result<AudioExtractRequest, AudioExtractReadyError> {
         let request = self
             .request(media)
-            .ok_or(AudioExtractReadyError::NoAudioStreams)?;
+            .ok_or(if media.audio_streams.is_empty() {
+                AudioExtractReadyError::NoAudioStreams
+            } else {
+                AudioExtractReadyError::TrackRequired
+            })?;
         validate_audio_extract_request(&request, media).map_err(AudioExtractReadyError::Request)?;
         Ok(request)
     }
@@ -158,6 +173,7 @@ fn default_output_stem(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioExtractReadyError {
     NoAudioStreams,
+    TrackRequired,
     Request(AudioExtractValidationError),
 }
 
