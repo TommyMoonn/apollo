@@ -18,7 +18,7 @@ use crate::frame_capture::{
 #[cfg(any(windows, test))]
 use crate::frame_capture::{
     model::ResolvedFramePosition,
-    playback::{PREVIEW_LOOKAHEAD, PlaybackEvent, PlaybackOwner},
+    playback::{PREVIEW_LOOKAHEAD, PlaybackEvent, PlaybackHistory, PlaybackOwner},
 };
 use crate::media::{
     error::MediaError,
@@ -328,12 +328,23 @@ pub(crate) struct FrameCaptureWork {
 
 impl FrameCaptureEditorState {
     #[cfg(any(windows, test))]
-    fn retain_playback_index(
+    fn retain_playback_history(
         &mut self,
         media: &MediaFile,
-        positions: Vec<ResolvedFramePosition>,
+        history: PlaybackHistory,
         end_reached: bool,
     ) {
+        let PlaybackHistory { positions, frames } = history;
+        // The selected preview remains authoritative. Warm exact decoded frames
+        // on either side, including decoded-ahead and skipped presentation frames.
+        if let crate::frame_capture::preview::PreviewState::Ready { request, .. } =
+            self.preview.state()
+        {
+            let request = request.clone();
+            for (position, image) in frames {
+                self.preview.warm(&request, position, image);
+            }
+        }
         if let (Some(source), Some(first)) = (self.source_identity.as_ref(), positions.first()) {
             self.frame_navigator.record_decoded_run(
                 source,
@@ -946,6 +957,11 @@ impl super::Application {
             return None;
         }
         if text.is_some() || scrub.is_some() {
+            if self.frame_work.playback.active()
+                && let Some((media, editor, work)) = self.frame_parts_mut()
+            {
+                editor.retain_playback_history(media, work.playback.recent_history(), false);
+            }
             self.frame_work.playback.stop();
             self.clear_frame_action_feedback();
         } else if self.frame_work.playback.active() {
@@ -1021,12 +1037,20 @@ impl super::Application {
         {
             work.cancel_preview();
         }
-        let deadline = editor.schedule_preview(media, position, settle, now);
+        let deadline = if scrub.is_some()
+            && settle == PositionSettle::Debounced
+            && let (Some(position), Some(source)) = (position, editor.source_identity.as_ref())
+        {
+            editor.preview.schedule_scrub(source, media, position, now)
+        } else {
+            editor.schedule_preview(media, position, settle, now)
+        };
         if let Some(position) = position {
             if let Some(exact) = work
                 .preview_stream_state
                 .as_ref()
                 .and_then(|stream| stream.resolved_at(position))
+                .or_else(|| editor.frame_navigator.resolve_cached_timestamp(position))
                 && editor.preview.settle_cached_request(exact.into())
             {
                 work.extend_preview_at(exact.into());
@@ -1105,7 +1129,7 @@ impl super::Application {
             editor.queued_steps.push_back((direction, step));
             return true;
         }
-        editor.retain_playback_index(media, work.playback.recent_positions(), false);
+        editor.retain_playback_history(media, work.playback.recent_history(), false);
         work.playback.stop();
         work.cancel_copy();
         editor.copy_status = FrameCopyStatus::Idle;
@@ -1408,7 +1432,7 @@ impl super::Application {
         }
         if self.frame_work.playback.active() {
             if let Some((media, editor, work)) = self.frame_parts_mut() {
-                editor.retain_playback_index(media, work.playback.recent_positions(), false);
+                editor.retain_playback_history(media, work.playback.recent_history(), false);
             }
             self.frame_work.playback.stop();
             if let Some((media, editor, _)) = self.frame_parts_mut()
@@ -1518,8 +1542,8 @@ impl super::Application {
                         editor.preview.settle(request, Ok(image));
                     }
                 }
-                PlaybackEvent::Finished(result, positions) => {
-                    editor.retain_playback_index(media, positions, result.is_ok());
+                PlaybackEvent::Finished(result, history) => {
+                    editor.retain_playback_history(media, history, result.is_ok());
                     editor.playback_error = result.err();
                     if matches!(
                         editor.preview.state(),
@@ -1586,9 +1610,13 @@ impl super::Application {
             let origin = if editor.preview.retained_image().is_some_and(|(old, _)| {
                 matches!(old, FramePosition::Resolved(old) if old.compare_position(request.position) == std::cmp::Ordering::Greater)
             }) {
-                match editor.frame_navigator.navigate(request.position, FrameDirection::Previous, FrameStep::Ten) {
-                    FrameNavigation::Resolved(previous) => previous.into(),
-                    _ => request.position,
+                match editor.frame_navigator.navigate_remaining(request.position, FrameDirection::Previous, PREVIEW_LOOKAHEAD - 1) {
+                    (FrameNavigation::Resolved(previous), _) => previous.into(),
+                    (FrameNavigation::NeedsNeighborhood(previous), traversed) if traversed > 0 => previous,
+                    _ => match editor.frame_navigator.navigate(request.position, FrameDirection::Previous, FrameStep::Ten) {
+                        FrameNavigation::Resolved(previous) => previous.into(),
+                        _ => request.position,
+                    },
                 }
             } else { request.position };
             match work.preview_stream.start_preview(
@@ -1618,7 +1646,7 @@ impl super::Application {
         let mut received = 0;
         let mut indexed = false;
         let mut stream_failed = false;
-        while received < 8
+        while received < PREVIEW_LOOKAHEAD
             && let Some((session, event)) = work.preview_stream.poll()
         {
             received += 1;
@@ -1766,7 +1794,7 @@ impl super::Application {
                 }
             }
         }
-        if received == 8 {
+        if received == PREVIEW_LOOKAHEAD {
             wake();
         }
         if indexed
@@ -1802,8 +1830,13 @@ impl super::Application {
             )
             && (indexed || received > 0);
         if retry_forward {
+            // An internal cursor advance is not a visible change. Do not rebuild
+            // the whole screen for each intermediate decoder batch.
+            let before = editor.valid_position(media);
             self.advance_frame_step(now, wake.clone());
-            changed = true;
+            changed |= self.frame_context().is_some_and(|(media, editor)| {
+                editor.valid_position(media) != before || editor.pending_step.is_none()
+            });
         }
         // Preserve each click's exact step (including direction changes and
         // boundaries), but drain already-cached clicks in one foreground pass.

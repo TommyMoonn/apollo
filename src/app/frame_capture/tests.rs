@@ -852,6 +852,101 @@ fn playback_start_failure_retains_selection_and_preview() {
 }
 
 #[test]
+fn paused_playback_reuses_decoded_frames_for_stepping_and_scrubbing() {
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
+    };
+    use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let source = SourceIdentity::read(&path).unwrap();
+    let media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "unavailable-ffmpeg",
+            "unavailable-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    app.source.restore(source, media.clone());
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    let now = Instant::now();
+    let position =
+        |ticks| ResolvedFramePosition::new(ticks, FrameTimeBase::new(1, 1000).unwrap()).unwrap();
+    let pixels = |red| PreviewImage::from_rgba([1, 1], vec![red, 0, 0, 255]).unwrap();
+    let previous = pixels(10);
+    let selected = pixels(20);
+    let upcoming = pixels(30);
+    let editor = app.source.frame_capture.as_mut().unwrap();
+    editor.selection.set_position(&media, position(120).into());
+    editor.schedule_preview(
+        &media,
+        Some(position(120).into()),
+        PositionSettle::Immediate,
+        now,
+    );
+    let request = editor.preview.take_due_request(now).unwrap();
+    editor.preview.settle(request, Ok(selected.clone()));
+    editor.retain_playback_history(
+        &media,
+        PlaybackHistory {
+            positions: vec![position(80), position(120), position(200)],
+            frames: vec![
+                (position(80).into(), previous.clone()),
+                (position(120).into(), selected.clone()),
+                (position(200).into(), upcoming.clone()),
+            ],
+        },
+        false,
+    );
+    assert_eq!(
+        editor.preview.retained_image(),
+        Some((position(120).into(), &selected))
+    );
+    assert!(app.request_frame_step(session, FrameDirection::Next, FrameStep::One, now, || {}));
+    assert_eq!(
+        app.frame_context().unwrap().1.preview.retained_image(),
+        Some((position(200).into(), &upcoming))
+    );
+    // A scrub between two PTS values selects the actual next decoded frame even
+    // though neither decoder remains active. Its requested timestamp is preserved.
+    assert_eq!(
+        app.edit_frame_position(session, None, Some(75), PositionSettle::Immediate, now),
+        Some(now)
+    );
+    // The history does not cover 75 ms, so this must not guess a frame.
+    assert!(matches!(
+        app.frame_context().unwrap().1.preview.state(),
+        PreviewState::Debouncing { .. }
+    ));
+    assert_eq!(
+        app.edit_frame_position(session, None, Some(100), PositionSettle::Immediate, now),
+        None
+    );
+    let editor = app.frame_context().unwrap().1;
+    assert_eq!(
+        editor.preview.retained_image(),
+        Some((FrameTimestamp::from_milliseconds(100).into(), &selected))
+    );
+    assert_eq!(
+        app.edit_frame_position(session, None, Some(80), PositionSettle::Immediate, now),
+        None
+    );
+    assert_eq!(
+        app.frame_context().unwrap().1.preview.retained_image(),
+        Some((FrameTimestamp::from_milliseconds(80).into(), &previous))
+    );
+    assert!(!app.frame_work.preview_stream.active());
+    assert!(!app.frame_work.index_owned_by(session));
+}
+
+#[test]
 #[ignore = "requires FFmpeg and FFprobe on PATH"]
 fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoders() {
     use crate::app::{

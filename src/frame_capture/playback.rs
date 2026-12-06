@@ -25,7 +25,9 @@ use super::{
 const BUFFERED_FRAMES: usize = 2;
 // Keep a small forward window decoded, without restarting FFmpeg at its edge.
 pub(crate) const PREVIEW_LOOKAHEAD: usize = 24;
-const PLAYBACK_DECODE_AHEAD: usize = 6;
+const PLAYBACK_DECODE_AHEAD: usize = 8;
+const PLAYBACK_PREROLL: usize = 3;
+const PLAYBACK_PIXEL_HISTORY: usize = 24;
 
 struct PreviewDemand {
     remaining: Mutex<usize>,
@@ -84,7 +86,7 @@ const CANCEL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub(crate) enum PlaybackEvent {
     Frame(FramePosition, PreviewImage),
-    Finished(Result<(), String>, Vec<ResolvedFramePosition>),
+    Finished(Result<(), String>, PlaybackHistory),
 }
 
 struct Decoder {
@@ -159,27 +161,44 @@ impl Decoder {
     }
 }
 
-// Keep exact timing for backward steps even when presentation drops late frames.
-// Timing records are tiny; pixel memory remains limited to a single pending frame.
+// Exact timing and a small pixel history include decoded, not merely presented,
+// frames. Pause/step can reuse even the frames skipped by a busy foreground.
 const PLAYBACK_TIMING_HISTORY: usize = 256;
+
+#[derive(Default)]
+pub(crate) struct PlaybackHistory {
+    pub(crate) positions: Vec<ResolvedFramePosition>,
+    pub(crate) frames: Vec<(FramePosition, PreviewImage)>,
+}
 
 #[derive(Default)]
 struct PlaybackMailbox {
     frame: Option<(FramePosition, PreviewImage)>,
     positions: VecDeque<ResolvedFramePosition>,
+    frames: VecDeque<(FramePosition, PreviewImage)>,
 }
 
 impl PlaybackMailbox {
-    fn publish(&mut self, position: ResolvedFramePosition, image: PreviewImage) -> bool {
+    fn remember(&mut self, position: ResolvedFramePosition, image: &PreviewImage) {
         if self.positions.len() == PLAYBACK_TIMING_HISTORY {
             self.positions.pop_front();
         }
         self.positions.push_back(position);
+        if self.frames.len() == PLAYBACK_PIXEL_HISTORY {
+            self.frames.pop_front();
+        }
+        self.frames.push_back((position.into(), image.clone()));
+    }
+
+    fn publish(&mut self, position: ResolvedFramePosition, image: PreviewImage) -> bool {
         self.frame.replace((position.into(), image)).is_none()
     }
 
-    fn positions(&self) -> Vec<ResolvedFramePosition> {
-        self.positions.iter().copied().collect()
+    fn history(&self) -> PlaybackHistory {
+        PlaybackHistory {
+            positions: self.positions.iter().copied().collect(),
+            frames: self.frames.iter().cloned().collect(),
+        }
     }
 }
 
@@ -309,7 +328,10 @@ impl PlaybackOwner {
             done: AtomicBool::new(false),
             demand: matches!(mode, DecodeMode::Preview { .. }).then(PreviewDemand::new),
         });
-        let (send, events) = mpsc::sync_channel(BUFFERED_FRAMES);
+        let (send, events) = mpsc::sync_channel(match mode {
+            DecodeMode::Playback => BUFFERED_FRAMES,
+            DecodeMode::Preview { .. } => PREVIEW_LOOKAHEAD,
+        });
         // Playback is a latest-frame presentation mailbox, not a lossless UI queue.
         // Preview read-ahead still delivers every frame for exact stepping and caching.
         let latest: Option<LatestFrame> = matches!(mode, DecodeMode::Playback)
@@ -345,13 +367,16 @@ impl PlaybackOwner {
                     Err("Playback worker stopped unexpectedly".to_owned())
                 });
                 if !worker_decoder.cancelled() {
-                    let positions = worker_latest.as_ref().map_or_else(Vec::new, |latest| {
-                        latest
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .positions()
-                    });
-                    let _ = send.send(PlaybackEvent::Finished(result, positions));
+                    let history =
+                        worker_latest
+                            .as_ref()
+                            .map_or_else(PlaybackHistory::default, |latest| {
+                                latest
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .history()
+                            });
+                    let _ = send.send(PlaybackEvent::Finished(result, history));
                 }
                 drop(send);
                 worker_decoder.done.store(true, Ordering::Release);
@@ -389,7 +414,7 @@ impl PlaybackOwner {
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => PlaybackEvent::Finished(
                 Err("Playback worker stopped unexpectedly".to_owned()),
-                Vec::new(),
+                PlaybackHistory::default(),
             ),
         };
         drop(latest);
@@ -421,15 +446,15 @@ impl PlaybackOwner {
         }
     }
 
-    pub(crate) fn recent_positions(&self) -> Vec<ResolvedFramePosition> {
+    pub(crate) fn recent_history(&self) -> PlaybackHistory {
         self.active
             .as_ref()
             .and_then(|session| session.latest.as_ref())
-            .map_or_else(Vec::new, |latest| {
+            .map_or_else(PlaybackHistory::default, |latest| {
                 latest
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
-                    .positions()
+                    .history()
             })
     }
 
@@ -520,23 +545,48 @@ fn stream_frames(
             let (frames, decoded) = mpsc::sync_channel(PLAYBACK_DECODE_AHEAD);
             let reader = scope.spawn(move || {
                 read_frames(stdout, positions, decoder, |position, image| {
+                    latest
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .remember(position, &image);
                     frames.send((position, image)).is_ok()
                 })
             });
-            let mut clock = None;
             let result: Result<(), String> = (|| {
-                while !decoder.cancelled() {
-                    let Ok((resolved, image)) = decoded.recv() else {
-                        break;
-                    };
-                    let timestamp = FramePosition::from(resolved)
+                // Start the presentation clock only after a small preroll. This
+                // absorbs decoder/pipe startup jitter without adding a timer.
+                let mut initial = VecDeque::with_capacity(PLAYBACK_PREROLL);
+                for _ in 0..PLAYBACK_PREROLL {
+                    let Ok(frame) = decoded.recv() else { break };
+                    initial.push_back(frame);
+                }
+                let Some((first, _)) = initial.front() else {
+                    return Ok(());
+                };
+                let first = FramePosition::from(*first)
+                    .nanoseconds()
+                    .ok_or("Invalid decoded frame timestamp")?;
+                let started = Instant::now();
+                let mut pending = None;
+                let offset = |position: ResolvedFramePosition| -> Result<Duration, String> {
+                    let timestamp = FramePosition::from(position)
                         .nanoseconds()
                         .ok_or("Invalid decoded frame timestamp")?;
-                    let (first, started) =
-                        *clock.get_or_insert_with(|| (timestamp, Instant::now()));
-                    let offset = Duration::from_nanos((timestamp - first) as u64);
+                    Ok(Duration::from_nanos(
+                        timestamp.saturating_sub(first).max(0) as u64
+                    ))
+                };
+                while !decoder.cancelled() {
+                    let Some(mut frame) = pending
+                        .take()
+                        .or_else(|| initial.pop_front())
+                        .or_else(|| decoded.recv().ok())
+                    else {
+                        break;
+                    };
+                    let due = offset(frame.0)?;
                     while !decoder.cancelled() {
-                        let remaining = offset.saturating_sub(started.elapsed());
+                        let remaining = due.saturating_sub(started.elapsed());
                         if remaining.is_zero() {
                             break;
                         }
@@ -545,10 +595,20 @@ fn stream_frames(
                     if decoder.cancelled() {
                         break;
                     }
+                    // If multiple decoded frames are already late, present only
+                    // the newest due frame. Never wake the UI for a catch-up burst.
+                    let elapsed = started.elapsed();
+                    while let Some(next) = initial.pop_front().or_else(|| decoded.try_recv().ok()) {
+                        if offset(next.0)? > elapsed {
+                            pending = Some(next);
+                            break;
+                        }
+                        frame = next;
+                    }
                     let was_empty = latest
                         .lock()
                         .map_err(|_| "Playback mailbox poisoned")?
-                        .publish(resolved, image);
+                        .publish(frame.0, frame.1);
                     if was_empty {
                         wake();
                     }
@@ -775,6 +835,7 @@ mod tests {
         for tick in 0..=PLAYBACK_TIMING_HISTORY {
             let position = ResolvedFramePosition::new(tick as i64, time_base).unwrap();
             let image = PreviewImage::from_rgba([1, 1], vec![tick as u8, 0, 0, 255]).unwrap();
+            mailbox.remember(position, &image);
             assert_eq!(mailbox.publish(position, image), tick == 0);
         }
         let (position, _) = mailbox.frame.take().unwrap();
@@ -782,8 +843,11 @@ mod tests {
             position.display_timestamp().milliseconds(),
             PLAYBACK_TIMING_HISTORY as i64
         );
-        assert_eq!(mailbox.positions().len(), PLAYBACK_TIMING_HISTORY);
-        assert_eq!(mailbox.positions()[0].stream_timestamp(), 1);
+        let history = mailbox.history();
+        assert_eq!(history.positions.len(), PLAYBACK_TIMING_HISTORY);
+        assert_eq!(history.positions[0].stream_timestamp(), 1);
+        assert_eq!(history.frames.len(), PLAYBACK_PIXEL_HISTORY);
+        assert_eq!(history.frames.last().unwrap().0, position);
         let next = ResolvedFramePosition::new(1000, time_base).unwrap();
         assert!(mailbox.publish(next, PreviewImage::from_rgba([1, 1], vec![0; 4]).unwrap()));
     }
@@ -901,10 +965,11 @@ mod tests {
                         assert_eq!(image.size(), [64, 48]);
                         frames.push(position.display_timestamp().milliseconds());
                     }
-                    PlaybackEvent::Finished(result, positions) => {
+                    PlaybackEvent::Finished(result, history) => {
                         result.unwrap();
                         assert_eq!(
-                            positions
+                            history
+                                .positions
                                 .iter()
                                 .map(|p| p.display_timestamp().milliseconds())
                                 .collect::<Vec<_>>(),
@@ -940,7 +1005,7 @@ mod tests {
             matches!(owner.poll(), Some((2, PlaybackEvent::Frame(position, _))) if position.display_timestamp().milliseconds() == 1400)
         );
         assert!(
-            matches!(owner.poll(), Some((2, PlaybackEvent::Finished(Ok(()), positions))) if positions.iter().map(|p| p.display_timestamp().milliseconds()).collect::<Vec<_>>() == expected)
+            matches!(owner.poll(), Some((2, PlaybackEvent::Finished(Ok(()), history))) if history.positions.iter().map(|p| p.display_timestamp().milliseconds()).collect::<Vec<_>>() == expected)
         );
         owner
             .start(3, &tools, &media, &identity, start, wake)

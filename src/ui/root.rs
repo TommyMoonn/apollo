@@ -184,7 +184,7 @@ struct ApolloRoot {
     upscale_quality: Option<UpscaleQualityControl>,
     frame_controls: Option<FramePositionControls>,
     frame_preview: super::frame_preview::view::PreviewSurface,
-    frame_deadline: Option<Task<()>>,
+    frame_deadline: Option<(Instant, Task<()>)>,
     browse_focus: FocusHandle,
     browse_pending: bool,
     file_dialog: FileDialogOwner,
@@ -1501,15 +1501,32 @@ impl ApolloRoot {
     }
 
     fn arm_frame_deadline(&mut self, deadline: Option<Instant>, cx: &mut Context<Self>) {
-        self.frame_deadline = deadline.map(|deadline| {
+        let now = Instant::now();
+        if deadline.is_some_and(|deadline| {
+            deadline > now
+                && self
+                    .frame_deadline
+                    .as_ref()
+                    .is_some_and(|(existing, _)| *existing == deadline)
+        }) {
+            return;
+        }
+        self.frame_deadline = deadline.and_then(|deadline| {
+            if deadline <= now {
+                background::notify(&self.wake);
+                return None;
+            }
             let timer = cx
                 .background_executor()
-                .timer(deadline.saturating_duration_since(Instant::now()));
+                .timer(deadline.saturating_duration_since(now));
             let wake = self.wake.clone();
-            cx.spawn(async move |_, _| {
-                timer.await;
-                background::notify(&wake);
-            })
+            Some((
+                deadline,
+                cx.spawn(async move |_, _| {
+                    timer.await;
+                    background::notify(&wake);
+                }),
+            ))
         });
     }
 

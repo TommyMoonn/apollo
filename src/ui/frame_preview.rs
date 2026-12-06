@@ -19,12 +19,7 @@ fn preview_error(preview: &FramePreview<PreviewImage>) -> Option<&'static str> {
 // GPUI's static decoder uses straight-alpha BGRA, preserving row order.
 fn bgra_pixels(image: &PreviewImage) -> image::RgbaImage {
     let [width, height] = image.size();
-    let mut pixels = image.rgba().to_vec();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        // Fixed-size assignment avoids per-pixel bounds checks in debug builds.
-        let [red, green, blue, alpha] = *pixel;
-        *pixel = [blue, green, red, alpha];
-    }
+    let pixels = image.bgra().to_vec();
     image::RgbaImage::from_raw(width as u32, height as u32, pixels)
         .expect("PreviewImage validates dimensions and pixel length")
 }
@@ -38,39 +33,62 @@ pub(super) mod view {
         design::{METRICS as M, Palette, TextRole},
     };
     use gpui::{RenderImage, Window, div, img, prelude::*, px, rgba};
-    use std::sync::Arc;
+    use std::{collections::VecDeque, sync::Arc};
 
     pub(crate) struct PreviewOverlay<'a> {
         pub dimensions: Option<(u32, u32)>,
         pub busy: Option<&'a str>,
     }
 
-    /// One presentation resource, never a second preview cache.
+    // Keep recently used atlas entries warm for back-and-forth stepping. Only
+    // accepted images enter this cache, and all entries belong to one editor.
+    const RENDER_HISTORY: usize = 8;
+    type Presentation = (u64, PreviewImage, Arc<RenderImage>);
+
     #[derive(Default)]
     pub(crate) struct PreviewSurface {
-        image: Option<(u64, PreviewImage, Arc<RenderImage>)>,
+        images: VecDeque<Presentation>,
     }
 
     impl PreviewSurface {
         pub(crate) fn sync(&mut self, accepted: Option<(u64, &PreviewImage)>, window: &mut Window) {
-            if let Some(retired) = self.replace(accepted) {
+            for retired in self.replace(accepted) {
                 let _ = window.drop_image(retired);
             }
         }
 
-        fn replace(&mut self, accepted: Option<(u64, &PreviewImage)>) -> Option<Arc<RenderImage>> {
-            if let Some((session, pixels)) = accepted
-                && self.image.as_ref().is_some_and(|(owner, previous, _)| {
-                    *owner == session && previous.shares_pixels(pixels)
-                })
+        fn replace(&mut self, accepted: Option<(u64, &PreviewImage)>) -> Vec<Arc<RenderImage>> {
+            let mut retired = Vec::new();
+            let Some((session, pixels)) = accepted else {
+                retired.extend(self.images.drain(..).map(|(_, _, handle)| handle));
+                return retired;
+            };
+            if self
+                .images
+                .back()
+                .is_some_and(|(owner, _, _)| *owner != session)
             {
-                return None;
+                retired.extend(self.images.drain(..).map(|(_, _, handle)| handle));
             }
-            let next = accepted.map(|(session, pixels)| {
-                let handle = Arc::new(RenderImage::new([image::Frame::new(bgra_pixels(pixels))]));
-                (session, pixels.clone(), handle)
-            });
-            std::mem::replace(&mut self.image, next).map(|(_, _, image)| image)
+            if let Some(index) = self
+                .images
+                .iter()
+                .position(|(_, previous, _)| previous.shares_pixels(pixels))
+            {
+                if index + 1 != self.images.len() {
+                    let existing = self.images.remove(index).expect("located render image");
+                    self.images.push_back(existing);
+                }
+                return retired;
+            }
+            let handle = Arc::new(RenderImage::new([image::Frame::new(bgra_pixels(pixels))]));
+            self.images.push_back((session, pixels.clone(), handle));
+            if self.images.len() > RENDER_HISTORY
+                && let Some((_, _, handle)) = self.images.pop_front()
+            {
+                retired.push(handle);
+            }
+            retired
         }
 
         pub(crate) fn clear(&mut self, window: &mut Window) {
@@ -96,14 +114,15 @@ pub(super) mod view {
                 .border_color(rgba(palette.separator()))
                 .rounded(px(M.radius))
                 .overflow_hidden()
+                .bg(rgba(palette.background))
                 .flex()
                 .items_center()
                 .justify_center();
-            if let Some((_, _, image)) = &self.image {
+            if let Some((_, _, image)) = self.images.back() {
                 region = region.child(
                     img(image.clone())
-                        .w(px(bounds[0]))
-                        .h(px(bounds[1]))
+                        .w_full()
+                        .h_full()
                         .object_fit(gpui::ObjectFit::Contain),
                 );
                 if let Some((position, _)) = preview.retained_image() {
@@ -144,7 +163,7 @@ pub(super) mod view {
             }
             let status = overlay
                 .busy
-                .or_else(|| self.image.as_ref().and(preview_error(preview)));
+                .or_else(|| self.images.back().and(preview_error(preview)));
             if let Some(message) = status {
                 let feedback = if overlay.busy.is_some() {
                     components::spinner("frame-work", message, palette, animate).into_any_element()
@@ -180,26 +199,32 @@ pub(super) mod view {
 
     #[cfg(test)]
     #[test]
-    fn frame_capture_render_handle_is_reused_and_retired_by_editor() {
+    fn frame_capture_render_handles_are_reused_and_retired_by_editor() {
         let mut surface = PreviewSurface::default();
         let first = PreviewImage::from_rgba([1, 1], vec![255, 0, 0, 255]).unwrap();
         let second = PreviewImage::from_rgba([1, 1], vec![0, 0, 255, 255]).unwrap();
-        assert!(surface.replace(Some((1, &first))).is_none());
-        let handle = surface.image.as_ref().unwrap().2.clone();
-        assert!(surface.replace(Some((1, &first.clone()))).is_none());
-        assert!(Arc::ptr_eq(&handle, &surface.image.as_ref().unwrap().2));
+        assert!(surface.replace(Some((1, &first))).is_empty());
+        let first_handle = surface.images.back().unwrap().2.clone();
+        assert!(surface.replace(Some((1, &second))).is_empty());
+        assert!(surface.replace(Some((1, &first))).is_empty());
         assert!(Arc::ptr_eq(
-            &handle,
-            &surface.replace(Some((1, &second))).unwrap()
+            &first_handle,
+            &surface.images.back().unwrap().2
         ));
-        let second_handle = surface.image.as_ref().unwrap().2.clone();
-        assert!(Arc::ptr_eq(
-            &second_handle,
-            &surface.replace(Some((2, &second))).unwrap()
-        ));
-        let replacement = surface.image.as_ref().unwrap().2.clone();
-        assert!(Arc::ptr_eq(&replacement, &surface.replace(None).unwrap()));
-        assert!(surface.image.is_none());
+        for value in 0..RENDER_HISTORY {
+            let pixels = PreviewImage::from_rgba([1, 1], vec![value as u8, 0, 0, 255]).unwrap();
+            surface.replace(Some((1, &pixels)));
+        }
+        assert_eq!(surface.images.len(), RENDER_HISTORY);
+        assert!(
+            !surface
+                .images
+                .iter()
+                .any(|(_, _, handle)| Arc::ptr_eq(handle, &first_handle))
+        );
+        assert_eq!(surface.replace(Some((2, &second))).len(), RENDER_HISTORY);
+        assert_eq!(surface.replace(None).len(), 1);
+        assert!(surface.images.is_empty());
     }
 }
 

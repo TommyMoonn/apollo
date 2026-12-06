@@ -50,21 +50,26 @@ pub struct PreviewRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewImage {
     size: [usize; 2],
-    rgba: Arc<[u8]>,
+    // Canonical packed BGRA, matching the native preview renderer.
+    bgra: Arc<Vec<u8>>,
 }
 
 impl PreviewImage {
-    pub fn from_rgba(size: [usize; 2], rgba: Vec<u8>) -> Option<Self> {
+    pub fn from_rgba(size: [usize; 2], mut rgba: Vec<u8>) -> Option<Self> {
         let expected_length = size[0].checked_mul(size[1])?.checked_mul(4)?;
-        (size[0] > 0
-            && size[1] > 0
-            && size[0] <= PREVIEW_MAXIMUM_EDGE as usize
-            && size[1] <= PREVIEW_MAXIMUM_EDGE as usize
-            && rgba.len() == expected_length)
-            .then(|| Self {
-                size,
-                rgba: Arc::from(rgba),
-            })
+        if size[0] == 0
+            || size[1] == 0
+            || size[0] > PREVIEW_MAXIMUM_EDGE as usize
+            || size[1] > PREVIEW_MAXIMUM_EDGE as usize
+            || rgba.len() != expected_length
+        {
+            return None;
+        }
+        swap_red_blue(&mut rgba);
+        Some(Self {
+            size,
+            bgra: Arc::new(rgba),
+        })
     }
 
     pub fn size(&self) -> [usize; 2] {
@@ -73,11 +78,26 @@ impl PreviewImage {
 
     #[cfg(any(windows, test))]
     pub(crate) fn shares_pixels(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.rgba, &other.rgba)
+        Arc::ptr_eq(&self.bgra, &other.bgra)
     }
 
-    pub fn rgba(&self) -> &[u8] {
-        &self.rgba
+    #[cfg(any(windows, test))]
+    pub(crate) fn bgra(&self) -> &[u8] {
+        &self.bgra
+    }
+
+    // The retained egui adapter expects RGBA. Only that adapter needs this conversion.
+    pub fn rgba(&self) -> Vec<u8> {
+        let mut pixels = self.bgra.as_ref().clone();
+        swap_red_blue(&mut pixels);
+        pixels
+    }
+}
+
+fn swap_red_blue(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha] = *pixel;
+        *pixel = [blue, green, red, alpha];
     }
 }
 
@@ -372,6 +392,31 @@ impl<Image: Clone> FramePreview<Image> {
         self.schedule_position_after(source_identity, media, position, now, PREVIEW_DEBOUNCE)
     }
 
+    /// Coalesce pointer movement into bounded update intervals rather than
+    /// waiting for dragging to stop. Text editing retains trailing debounce.
+    #[cfg(any(windows, test))]
+    pub(crate) fn schedule_scrub(
+        &mut self,
+        source_identity: &SourceIdentity,
+        media: &MediaFile,
+        position: FramePosition,
+        now: Instant,
+    ) -> Option<Instant> {
+        let delay = match &self.state {
+            PreviewState::Debouncing {
+                request, ready_at, ..
+            } if &request.source_identity == source_identity => ready_at
+                .saturating_duration_since(now)
+                .min(PREVIEW_DEBOUNCE),
+            _ => PREVIEW_DEBOUNCE,
+        };
+        self.schedule_position_after(source_identity, media, position, now, delay)?;
+        match self.state {
+            PreviewState::Debouncing { ready_at, .. } => Some(ready_at),
+            _ => None,
+        }
+    }
+
     pub fn schedule_position_immediately(
         &mut self,
         source_identity: &SourceIdentity,
@@ -663,6 +708,45 @@ mod tests {
             timestamp.into()
         );
         assert!(matches!(preview.state(), PreviewState::Loading { .. }));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn continuous_scrubbing_publishes_the_latest_request_at_the_original_deadline() {
+        let (directory, path, identity) = temp_source("scrub", b"source");
+        let media = media(&path, None);
+        let now = Instant::now();
+        let mut preview = FramePreview::<()>::default();
+        let deadline = now + PREVIEW_DEBOUNCE;
+        for (elapsed, target) in [(0, 100), (20, 200), (40, 300), (60, 400)] {
+            assert_eq!(
+                preview.schedule_scrub(
+                    &identity,
+                    &media,
+                    FrameTimestamp::from_milliseconds(target).into(),
+                    now + Duration::from_millis(elapsed)
+                ),
+                Some(deadline)
+            );
+        }
+        assert!(
+            preview
+                .take_due_request(deadline - Duration::from_millis(1))
+                .is_none()
+        );
+        assert_eq!(
+            preview.take_due_request(deadline).unwrap().position,
+            FrameTimestamp::from_milliseconds(400).into()
+        );
+        assert_eq!(
+            preview.schedule_scrub(
+                &identity,
+                &media,
+                FrameTimestamp::from_milliseconds(500).into(),
+                deadline
+            ),
+            Some(deadline + PREVIEW_DEBOUNCE)
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 

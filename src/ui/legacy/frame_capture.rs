@@ -377,7 +377,7 @@ impl ApolloApp {
             return;
         }
         let size = image.size();
-        let color = ColorImage::from_rgba_unmultiplied(size, image.rgba());
+        let color = ColorImage::from_rgba_unmultiplied(size, &image.rgba());
         let handle = context.load_texture(
             format!(
                 "frame-capture-preview-{}-{}",

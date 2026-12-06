@@ -479,6 +479,32 @@ impl FrameNavigator {
         true
     }
 
+    /// Resolve the first frame at or after a requested timestamp only when a
+    /// retained timing neighborhood covers it. Never approximate from nominal FPS.
+    #[cfg(any(windows, test))]
+    pub(crate) fn resolve_cached_timestamp(
+        &self,
+        position: FramePosition,
+    ) -> Option<ResolvedFramePosition> {
+        let FramePosition::Requested(_) = position else {
+            return None;
+        };
+        let timestamp = position.nanoseconds()?;
+        self.cache
+            .iter()
+            .filter(|(key, _)| {
+                key.interval.start_nanoseconds() <= timestamp
+                    && timestamp <= key.interval.end_nanoseconds()
+            })
+            .filter_map(|(_, neighborhood)| {
+                let index = neighborhood
+                    .frames
+                    .partition_point(|frame| frame.compare_position(position) == Ordering::Less);
+                neighborhood.frames.get(index).copied()
+            })
+            .min_by(|left, right| left.compare(*right))
+    }
+
     pub fn navigate(
         &self,
         current: FramePosition,
