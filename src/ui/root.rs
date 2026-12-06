@@ -1648,7 +1648,7 @@ impl ApolloRoot {
             let reason = if !enabled || !tools_ready || amount.is_none() {
                 Some("Frame navigation unavailable")
             } else if stepping {
-                Some("Finding nearby frames")
+                Some("Seeking frame")
             } else if !custom_valid {
                 Some("Enter a valid custom step")
             } else if !valid {
@@ -1910,7 +1910,7 @@ impl ApolloRoot {
                 },
             )
         } else if stepping {
-            Some("Finding nearby frames")
+            Some("Seeking frame")
         } else if playing
             && !editor
                 .preview
@@ -1919,7 +1919,7 @@ impl ApolloRoot {
         {
             Some("Starting playback")
         } else if super::frame_preview::loading(&editor.preview) {
-            Some("Loading preview")
+            Some("Seeking frame")
         } else {
             None
         };

@@ -21,7 +21,6 @@ use super::{
 };
 
 const QUERY_RADIUS_NANOSECONDS: i64 = 1_500_000_000;
-const QUERY_DURATION_NANOSECONDS: i64 = QUERY_RADIUS_NANOSECONDS * 2;
 const QUERY_STDOUT_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_NEIGHBORHOOD_FRAMES: usize = 4_096;
 pub(crate) const NEIGHBORHOOD_CACHE_CAPACITY: usize = 4;
@@ -43,9 +42,23 @@ pub struct FrameQueryInterval {
 
 impl FrameQueryInterval {
     fn around(position: FramePosition, duration: Option<Duration>) -> Option<Self> {
+        Self::with_radius(
+            position,
+            duration,
+            QUERY_RADIUS_NANOSECONDS,
+            QUERY_RADIUS_NANOSECONDS,
+        )
+    }
+
+    fn with_radius(
+        position: FramePosition,
+        duration: Option<Duration>,
+        before: i64,
+        after: i64,
+    ) -> Option<Self> {
         let center = position.nanoseconds()?.max(0);
-        let start_nanoseconds = center.saturating_sub(QUERY_RADIUS_NANOSECONDS).max(0);
-        let mut duration_nanoseconds = QUERY_DURATION_NANOSECONDS;
+        let start_nanoseconds = center.saturating_sub(before).max(0);
+        let mut duration_nanoseconds = before.saturating_add(after);
         if let Some(duration) = duration {
             let duration = i64::try_from(duration.as_nanos()).ok()?;
             duration_nanoseconds =
@@ -294,6 +307,47 @@ impl FrameNavigator {
         media: &MediaFile,
         center: FramePosition,
     ) -> Result<Option<FrameIndexRequest>, FrameIndexError> {
+        let interval = FrameQueryInterval::around(center, media.duration)
+            .ok_or(FrameIndexError::InvalidPosition)?;
+        self.schedule_interval(source_identity, media, center, interval)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn schedule_for_step(
+        &mut self,
+        source_identity: &SourceIdentity,
+        media: &MediaFile,
+        center: FramePosition,
+        direction: FrameDirection,
+        remaining: usize,
+    ) -> Result<Option<FrameIndexRequest>, FrameIndexError> {
+        // Nominal frame rate only sizes the query. Frame selection still uses exact
+        // decoded timestamps, including VFR, and can extend across cache windows.
+        let rate = media
+            .video_streams
+            .first()
+            .and_then(|video| video.frame_rate);
+        let seconds = rate.map_or(0.0, |rate| {
+            remaining as f64 * f64::from(rate.denominator) / f64::from(rate.numerator)
+        });
+        let radius =
+            ((seconds * 1.25 * 1e9) as i64).clamp(QUERY_RADIUS_NANOSECONDS, 15_000_000_000);
+        let (before, after) = match direction {
+            FrameDirection::Previous => (radius, QUERY_RADIUS_NANOSECONDS),
+            FrameDirection::Next => (QUERY_RADIUS_NANOSECONDS, radius),
+        };
+        let interval = FrameQueryInterval::with_radius(center, media.duration, before, after)
+            .ok_or(FrameIndexError::InvalidPosition)?;
+        self.schedule_interval(source_identity, media, center, interval)
+    }
+
+    fn schedule_interval(
+        &mut self,
+        source_identity: &SourceIdentity,
+        media: &MediaFile,
+        center: FramePosition,
+        interval: FrameQueryInterval,
+    ) -> Result<Option<FrameIndexRequest>, FrameIndexError> {
         let video_stream_index = media
             .video_streams
             .first()
@@ -302,8 +356,6 @@ impl FrameNavigator {
         if validate_frame_position(center, media.duration).is_err() {
             return Err(FrameIndexError::InvalidPosition);
         }
-        let interval = FrameQueryInterval::around(center, media.duration)
-            .ok_or(FrameIndexError::InvalidPosition)?;
 
         if self.source_identity.as_ref() != Some(source_identity)
             || self.video_stream_index != Some(video_stream_index)
@@ -378,23 +430,35 @@ impl FrameNavigator {
         let Some(coverage) = self.contiguous_coverage(current) else {
             return (FrameNavigation::NeedsNeighborhood(current), 0);
         };
-        let mut frames = self
+        let mut covered = self
             .cache
             .iter()
             .enumerate()
-            .filter(|(index, _)| coverage[*index])
-            .flat_map(|(_, (_, neighborhood))| neighborhood.frames.iter().copied())
-            .collect::<Vec<_>>();
-        frames.sort_by(|left, right| left.compare(*right));
-        frames.dedup_by(|left, right| left.compare(*right) == Ordering::Equal);
+            .filter(|(index, _)| coverage[*index]);
+        let Some((_, (_, first))) = covered.next() else {
+            return (FrameNavigation::NeedsNeighborhood(current), 0);
+        };
+        let merged;
+        let frames = if let Some((_, (_, second))) = covered.next() {
+            let mut frames = first.frames.clone();
+            frames.extend_from_slice(&second.frames);
+            for (_, (_, neighborhood)) in covered {
+                frames.extend_from_slice(&neighborhood.frames);
+            }
+            frames.sort_by(|left, right| left.compare(*right));
+            frames.dedup_by(|left, right| left.compare(*right) == Ordering::Equal);
+            merged = frames;
+            merged.as_slice()
+        } else {
+            first.frames.as_slice()
+        };
         if frames.is_empty() {
             return (FrameNavigation::NeedsNeighborhood(current), 0);
         }
 
         let selected = frames
-            .iter()
-            .position(|frame| frame.compare_position(current) != Ordering::Less)
-            .unwrap_or(frames.len() - 1);
+            .partition_point(|frame| frame.compare_position(current) == Ordering::Less)
+            .min(frames.len() - 1);
         let target = match direction {
             FrameDirection::Previous => selected.checked_sub(count),
             FrameDirection::Next => selected
@@ -940,6 +1004,33 @@ mod tests {
         assert_eq!(
             navigator.navigate(requested(6_500), FrameDirection::Next, FrameStep::Ten),
             FrameNavigation::NeedsNeighborhood(resolved(6500, 1, 1000).into())
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn large_steps_resolve_from_one_directional_query_without_using_nominal_rate_as_position() {
+        let (directory, mut media, identity) = source("directional-jump");
+        media.video_streams[0].frame_rate = crate::media::model::FrameRate::new(25, 1);
+        let mut navigator = FrameNavigator::default();
+        let origin = requested(20_000);
+        let request = navigator
+            .schedule_for_step(&identity, &media, origin, FrameDirection::Next, 200)
+            .unwrap()
+            .unwrap();
+        // Alternating 30/50ms intervals have a 25fps average, but selection must
+        // count the actual frames rather than interpolate an output timestamp.
+        let mut timestamps = vec![20_000];
+        for index in 0..200 {
+            timestamps.push(timestamps.last().unwrap() + if index % 2 == 0 { 30 } else { 50 });
+        }
+        // Make the final frame irregular so an average-rate estimate is wrong.
+        *timestamps.last_mut().unwrap() += 7;
+        let expected = *timestamps.last().unwrap();
+        assert!(navigator.settle(request, Ok(frame_json("1/1000", &timestamps))));
+        assert_eq!(
+            navigator.navigate_remaining(origin, FrameDirection::Next, 200),
+            (FrameNavigation::Resolved(resolved(expected, 1, 1000)), 200)
         );
         fs::remove_dir_all(directory).unwrap();
     }

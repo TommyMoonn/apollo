@@ -837,3 +837,100 @@ fn playback_start_failure_retains_selection_and_preview() {
     assert_eq!(editor.valid_position(&media), Some(position));
     assert_eq!(editor.preview.retained_image(), Some((position, &pixels)));
 }
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe on PATH"]
+fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoders() {
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
+    };
+    use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("lookahead.mkv");
+    let tools = MediaTools::new("ffmpeg", "ffprobe");
+    assert!(
+        crate::media::process::background_command(&tools.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x48:rate=25:duration=2",
+                "-c:v",
+                "ffv1"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let media = crate::media::probe::probe_media(&tools, &path).unwrap();
+    let source = SourceIdentity::read(&path).unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools)),
+        ..Application::default()
+    };
+    app.source.restore(source, media.clone());
+    app.enter_workspace(Operation::FrameCapture);
+    let session = app.source.session_id().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let wake = move || {
+        let _ = sender.send(());
+    };
+    let now = Instant::now();
+    app.resume_frame_position(now).unwrap();
+    app.poll_frame_position(now, wake.clone());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while app.frame_work.preview_stream.active() || app.frame_work.index_owned_by(session) {
+        receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        app.poll_frame_position(Instant::now(), wake.clone());
+    }
+    let editor = app.frame_context().unwrap().1;
+    assert!(matches!(editor.preview.state(), PreviewState::Ready { .. }));
+    assert_eq!(
+        editor.preview.retained_image().unwrap().0,
+        FrameTimestamp::ZERO.into()
+    );
+    assert_eq!(
+        editor.valid_position(&media),
+        Some(FrameTimestamp::ZERO.into())
+    );
+    let first_pixels = editor.preview.retained_image().unwrap().1.clone();
+    let position = |ticks| {
+        FramePosition::from(
+            ResolvedFramePosition::new(ticks, FrameTimeBase::new(1, 1000).unwrap()).unwrap(),
+        )
+    };
+    for (direction, step, expected) in [
+        (FrameDirection::Next, FrameStep::Ten, position(400)),
+        (FrameDirection::Previous, FrameStep::Ten, position(0)),
+    ] {
+        assert!(app.request_frame_step(session, direction, step, Instant::now(), wake.clone()));
+        let editor = app.frame_context().unwrap().1;
+        assert_eq!(editor.valid_position(&media), Some(expected));
+        assert!(
+            matches!(editor.preview.state(), PreviewState::Ready { request, .. } if request.position == expected)
+        );
+        assert_eq!(editor.preview.retained_image().unwrap().0, expected);
+        app.poll_frame_position(Instant::now(), wake.clone());
+        assert!(!app.frame_work.preview_stream.active());
+        assert!(!app.frame_work.index_owned_by(session));
+    }
+    assert!(
+        app.frame_context()
+            .unwrap()
+            .1
+            .preview
+            .retained_image()
+            .unwrap()
+            .1
+            .shares_pixels(&first_pixels)
+    );
+}

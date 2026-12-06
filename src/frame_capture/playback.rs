@@ -22,6 +22,14 @@ use super::{
 };
 
 const BUFFERED_FRAMES: usize = 2;
+// One ordinary ten-frame jump plus its starting frame, without unbounded lookahead.
+pub(crate) const PREVIEW_BURST_FRAMES: usize = 11;
+
+#[derive(Clone, Copy)]
+enum DecodeMode {
+    Playback,
+    Preview,
+}
 const CANCEL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub(crate) enum PlaybackEvent {
@@ -89,6 +97,44 @@ impl PlaybackOwner {
         position: FramePosition,
         wake: impl Fn() + Send + 'static,
     ) -> Result<(), String> {
+        self.start_decode(
+            editor,
+            tools,
+            media,
+            identity,
+            (position, DecodeMode::Playback),
+            wake,
+        )
+    }
+
+    pub(crate) fn start_preview(
+        &mut self,
+        editor: u64,
+        tools: &MediaTools,
+        media: &MediaFile,
+        identity: &SourceIdentity,
+        position: FramePosition,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<(), String> {
+        self.start_decode(
+            editor,
+            tools,
+            media,
+            identity,
+            (position, DecodeMode::Preview),
+            wake,
+        )
+    }
+
+    fn start_decode(
+        &mut self,
+        editor: u64,
+        tools: &MediaTools,
+        media: &MediaFile,
+        identity: &SourceIdentity,
+        (position, mode): (FramePosition, DecodeMode),
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<(), String> {
         self.stop();
         super::validation::validate_frame_position(position, media.duration)
             .map_err(|error| error.to_string())?;
@@ -98,7 +144,8 @@ impl PlaybackOwner {
             return Err("The source has changed. Reopen it before playing.".to_owned());
         }
         let video = media.video_streams.first().ok_or("No video track")?;
-        let mut child = background_command(&tools.ffmpeg)
+        let mut command = background_command(&tools.ffmpeg);
+        command
             .args([
                 "-hide_banner",
                 "-nostdin",
@@ -127,10 +174,12 @@ impl PlaybackOwner {
                 "passthrough",
                 "-flush_packets",
                 "1",
-                "-f",
-                "image2pipe",
-                "pipe:1",
-            ])
+            ]);
+        if matches!(mode, DecodeMode::Preview) {
+            command.args(["-frames:v", &PREVIEW_BURST_FRAMES.to_string()]);
+        }
+        let mut child = command
+            .args(["-f", "image2pipe", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -152,7 +201,7 @@ impl PlaybackOwner {
             .name("apollo-frame-playback".to_owned())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    decode_stream(stdout, stderr, &worker_decoder, &send, &wake)
+                    decode_stream(stdout, stderr, &worker_decoder, &send, &wake, mode)
                 }))
                 .unwrap_or_else(|_| {
                     // A failed reader must never leave a child behind.
@@ -235,6 +284,7 @@ fn decode_stream(
     decoder: &Decoder,
     send: &SyncSender<PlaybackEvent>,
     wake: &impl Fn(),
+    mode: DecodeMode,
 ) -> Result<(), String> {
     let (timestamps, positions) = mpsc::sync_channel(BUFFERED_FRAMES);
     let metadata = thread::Builder::new()
@@ -242,7 +292,14 @@ fn decode_stream(
         .spawn(move || read_timestamps(BufReader::new(stderr), timestamps));
     let result = match metadata {
         Ok(metadata) => {
-            let result = stream_frames(BufReader::new(stdout), &positions, decoder, send, wake);
+            let result = stream_frames(
+                BufReader::new(stdout),
+                &positions,
+                decoder,
+                send,
+                wake,
+                mode,
+            );
             drop(positions);
             if result.is_err() || decoder.cancelled() {
                 // Kill without setting the cancellation flag: genuine failures must reach the editor.
@@ -276,6 +333,7 @@ fn stream_frames(
     decoder: &Decoder,
     send: &SyncSender<PlaybackEvent>,
     wake: &impl Fn(),
+    mode: DecodeMode,
 ) -> Result<(), String> {
     let mut clock = None;
     let mut previous = None;
@@ -299,15 +357,17 @@ fn stream_frames(
             return Err("Decoded frame timestamps are out of order".to_owned());
         }
         previous = Some(timestamp);
-        let (first, started) = *clock.get_or_insert_with(|| (timestamp, Instant::now()));
-        let offset = Duration::from_nanos((timestamp - first) as u64);
-        // PTS, not the frame-step setting or nominal frame rate, determines presentation time.
-        while !decoder.cancelled() {
-            let remaining = offset.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                break;
+        if matches!(mode, DecodeMode::Playback) {
+            let (first, started) = *clock.get_or_insert_with(|| (timestamp, Instant::now()));
+            let offset = Duration::from_nanos((timestamp - first) as u64);
+            // PTS, not the frame-step setting or nominal frame rate, determines presentation time.
+            while !decoder.cancelled() {
+                let remaining = offset.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                thread::sleep(remaining.min(CANCEL_INTERVAL));
             }
-            thread::sleep(remaining.min(CANCEL_INTERVAL));
         }
         if decoder.cancelled() || send.send(PlaybackEvent::Frame(position, image)).is_err() {
             break;

@@ -24,10 +24,10 @@ use super::{
     validation::validate_frame_position,
 };
 
-pub const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(200);
+pub const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(75);
 pub const PREVIEW_MAXIMUM_EDGE: u32 = 720;
 const PREVIEW_STDOUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
-const PREVIEW_CACHE_CAPACITY: usize = 8;
+const PREVIEW_CACHE_CAPACITY: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PreviewGeneration(u64);
@@ -408,15 +408,21 @@ impl<Image: Clone> FramePreview<Image> {
         }
 
         let generation = self.advance_generation();
-        self.state = PreviewState::Debouncing {
-            request: PreviewRequest {
-                generation,
-                source_identity: source_identity.clone(),
-                input: media.path.clone(),
-                video_stream_index: video_stream.stream_index,
-                position,
-            },
-            ready_at: now + delay,
+        let request = PreviewRequest {
+            generation,
+            source_identity: source_identity.clone(),
+            input: media.path.clone(),
+            video_stream_index: video_stream.stream_index,
+            position,
+        };
+        // A hit needs neither a debounce timer nor a worker wake to publish pixels.
+        self.state = if let Some(image) = self.cached(&request) {
+            PreviewState::Ready { request, image }
+        } else {
+            PreviewState::Debouncing {
+                request,
+                ready_at: now + delay,
+            }
         };
         Some(generation)
     }
@@ -438,6 +444,29 @@ impl<Image: Clone> FramePreview<Image> {
             request: request.clone(),
         };
         Some(request)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn has_cached_position(&self, position: FramePosition) -> bool {
+        self.cache.iter().any(|(key, _)| key.position == position)
+    }
+
+    // Warmed frames must not change the accepted preview or its timestamp.
+    #[cfg(any(windows, test))]
+    pub(crate) fn warm(&mut self, request: &PreviewRequest, position: FramePosition, image: Image) {
+        if !self.source_video.as_ref().is_some_and(|(source, stream)| {
+            source == &request.source_identity && *stream == request.video_stream_index
+        }) || self.cache.is_empty()
+            || self.has_cached_position(position)
+        {
+            return;
+        }
+        let mut key = PreviewCacheKey::from(request);
+        key.position = position;
+        self.cache.insert(self.cache.len() - 1, (key, image));
+        if self.cache.len() > PREVIEW_CACHE_CAPACITY {
+            self.cache.pop_front();
+        }
     }
 
     pub fn is_loading(&self, request: &PreviewRequest) -> bool {
@@ -973,6 +1002,42 @@ mod tests {
             preview.state(),
             PreviewState::Ready { image: 1, .. }
         ));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn warmed_pixels_do_not_replace_selection_and_cache_hits_publish_immediately() {
+        let (directory, path, identity) = temp_source("warm-cache", b"source");
+        let media = media(&path, None);
+        let now = Instant::now();
+        let mut preview = FramePreview::<usize>::default();
+        let origin = FrameTimestamp::ZERO.into();
+        let target = FrameTimestamp::from_milliseconds(40).into();
+        preview
+            .schedule_position_immediately(&identity, &media, origin, now)
+            .unwrap();
+        let request = preview.take_due_request(now).unwrap();
+        assert!(preview.settle(request.clone(), Ok(1)));
+        preview.warm(&request, target, 2);
+        assert_eq!(preview.retained_image(), Some((origin, &1)));
+        preview
+            .schedule_position(&identity, &media, target, now)
+            .unwrap();
+        assert_eq!(preview.retained_image(), Some((target, &2)));
+        assert!(matches!(
+            preview.state(),
+            PreviewState::Ready { image: 2, .. }
+        ));
+        assert!(preview.take_due_request(now).is_none());
+        fs::write(&path, b"replacement").unwrap();
+        let replacement = SourceIdentity::read(&path).unwrap();
+        preview
+            .schedule_position_immediately(&replacement, &media, origin, now)
+            .unwrap();
+        let current = preview.take_due_request(now).unwrap();
+        assert!(preview.settle(current, Ok(3)));
+        preview.warm(&request, target, 2);
+        assert!(!preview.has_cached_position(target));
         fs::remove_dir_all(directory).unwrap();
     }
 

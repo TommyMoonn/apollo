@@ -1,39 +1,17 @@
 //! Presentation of accepted preview pixels; extraction and caching remain in the core.
-use crate::frame_capture::{
-    model::FramePosition,
-    preview::{FramePreview, PreviewImage, PreviewState},
-};
+use crate::frame_capture::preview::{FramePreview, PreviewImage, PreviewState};
 
 pub(super) fn loading(preview: &FramePreview<PreviewImage>) -> bool {
-    matches!(
-        preview.state(),
-        PreviewState::Debouncing { .. } | PreviewState::Loading { .. }
-    )
+    matches!(preview.state(), PreviewState::Loading { .. })
+        || (preview.retained_image().is_none()
+            && matches!(preview.state(), PreviewState::Debouncing { .. }))
 }
 
-fn caption(preview: &FramePreview<PreviewImage>, selected: Option<FramePosition>) -> String {
-    let failed = matches!(preview.state(), PreviewState::Failed { .. });
-    match preview.retained_image() {
-        Some((position, _)) => {
-            let timestamp = if selected.is_some_and(|selected| {
-                selected != position && selected.display_timestamp() == position.display_timestamp()
-            }) {
-                position.ffmpeg_timestamp()
-            } else {
-                position.to_string()
-            };
-            if failed {
-                format!("Showing {timestamp} · Preview unavailable; seek to retry")
-            } else if selected != Some(position) {
-                format!("Showing {timestamp} · Previous preview")
-            } else {
-                format!("Preview at {timestamp}")
-            }
-        }
-        None if failed => "Preview unavailable · Seek to try again".to_owned(),
-        None if !loading(preview) && selected.is_none() => "Enter a valid timestamp".to_owned(),
-        None => String::new(),
-    }
+// The timestamp badge already identifies retained pixels. Only terminal errors
+// need additional feedback; loading is handled by the single overlay.
+fn preview_error(preview: &FramePreview<PreviewImage>) -> Option<&'static str> {
+    matches!(preview.state(), PreviewState::Failed { .. })
+        .then_some("Preview unavailable; seek to retry")
 }
 
 // GPUI's static decoder uses straight-alpha BGRA, preserving row order.
@@ -50,6 +28,7 @@ fn bgra_pixels(image: &PreviewImage) -> image::RgbaImage {
 #[cfg(windows)]
 pub(super) mod view {
     use super::*;
+    use crate::frame_capture::model::FramePosition;
     use crate::ui::{
         components,
         design::{METRICS as M, Palette, TextRole},
@@ -152,20 +131,22 @@ pub(super) mod view {
                     );
                 }
             } else if overlay.busy.is_none() {
-                let message = caption(preview, selected);
-                region = region.child(
-                    components::inline_message(
-                        if message.is_empty() {
-                            "No preview".to_owned()
-                        } else {
-                            message
-                        },
-                        palette,
-                    )
-                    .text_center(),
-                );
+                let message = preview_error(preview).unwrap_or(if selected.is_none() {
+                    "Enter a valid timestamp"
+                } else {
+                    "No preview"
+                });
+                region = region.child(components::inline_message(message, palette).text_center());
             }
-            if let Some(message) = overlay.busy {
+            let status = overlay
+                .busy
+                .or_else(|| self.image.as_ref().and(preview_error(preview)));
+            if let Some(message) = status {
+                let feedback = if overlay.busy.is_some() {
+                    components::spinner("frame-work", message, palette, animate).into_any_element()
+                } else {
+                    components::inline_message(message, palette).into_any_element()
+                };
                 region = region.child(
                     div()
                         .id("frame-work-status")
@@ -180,44 +161,16 @@ pub(super) mod view {
                                 .bg(rgba(palette.background))
                                 .rounded(px(M.radius))
                                 .p(px(M.tight))
-                                .child(components::spinner(
-                                    "frame-work",
-                                    message,
-                                    palette,
-                                    animate,
-                                )),
+                                .child(feedback),
                         ),
                 );
             }
-            // Reserve the caption even during initial loading to keep controls stable.
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .w_full()
-                .gap(px(M.tight))
                 .child(region)
-                .child(
-                    TextRole::Secondary
-                        .apply(div())
-                        .w_full()
-                        .h(px(TextRole::Secondary.resolve().line_height))
-                        .text_color(rgba(palette.secondary()))
-                        .text_center()
-                        .truncate()
-                        .child(
-                            if self.image.is_some()
-                                && (matches!(preview.state(), PreviewState::Failed { .. })
-                                    || preview
-                                        .retained_image()
-                                        .is_some_and(|(position, _)| selected != Some(position)))
-                            {
-                                caption(preview, selected)
-                            } else {
-                                String::new()
-                            },
-                        ),
-                )
         }
     }
 
@@ -287,27 +240,29 @@ mod tests {
         assert!(loading(&preview));
         let image = PreviewImage::from_rgba([1, 1], vec![255, 0, 0, 255]).unwrap();
         assert!(preview.settle(request.clone(), Ok(image.clone())));
-        assert_eq!(caption(&preview, Some(first)), "Preview at 00:00:00.000");
+        assert_eq!(preview_error(&preview), None);
         preview
             .schedule_position_immediately(&source, &media, second, now)
             .unwrap();
         let next = preview.take_due_request(now).unwrap();
         assert!(loading(&preview));
-        assert!(caption(&preview, Some(second)).contains("Previous preview"));
+        assert_eq!(preview_error(&preview), None);
+        assert_eq!(preview.retained_image().unwrap().0, first);
         assert!(!preview.settle(request, Ok(image.clone())));
         assert!(preview.settle(
             next,
             Err(crate::frame_capture::preview::PreviewExtractionError::Cancelled)
         ));
         assert!(!loading(&preview));
-        assert!(caption(&preview, Some(second)).contains("Showing 00:00:00.000"));
+        assert!(preview_error(&preview).is_some());
+        assert_eq!(preview.retained_image().unwrap().0, first);
         preview.invalidate();
-        assert!(caption(&preview, None).contains("Previous preview"));
+        assert_eq!(preview_error(&preview), None);
         preview
             .schedule_position_immediately(&source, &media, first, now)
             .unwrap();
         assert!(preview.take_due_request(now).is_none());
         assert!(preview.retained_image().unwrap().1.shares_pixels(&image));
-        assert_eq!(caption(&preview, Some(first)), "Preview at 00:00:00.000");
+        assert_eq!(preview_error(&preview), None);
     }
 }

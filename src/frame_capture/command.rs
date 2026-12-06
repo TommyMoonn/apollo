@@ -67,6 +67,8 @@ pub fn build_preview_invocation(request: &PreviewRequest) -> FfmpegInvocation {
         OsString::from("rgba"),
         OsString::from("-c:v"),
         OsString::from("png"),
+        OsString::from("-compression_level"),
+        OsString::from("1"),
         OsString::from("-nostats"),
         OsString::from("-f"),
         OsString::from("image2pipe"),
