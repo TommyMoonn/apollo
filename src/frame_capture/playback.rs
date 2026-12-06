@@ -2,9 +2,9 @@
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read},
-    process::{Child, Stdio},
+    process::{Child, ChildStderr, ChildStdout, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -23,8 +23,57 @@ use super::{
 };
 
 const BUFFERED_FRAMES: usize = 2;
-// One ordinary ten-frame jump plus its starting frame, without unbounded lookahead.
-pub(crate) const PREVIEW_BURST_FRAMES: usize = 11;
+// Keep a small forward window decoded, without restarting FFmpeg at its edge.
+pub(crate) const PREVIEW_LOOKAHEAD: usize = 24;
+const PLAYBACK_DECODE_AHEAD: usize = 6;
+
+struct PreviewDemand {
+    remaining: Mutex<usize>,
+    ready: Condvar,
+}
+
+impl PreviewDemand {
+    fn new() -> Self {
+        Self {
+            remaining: Mutex::new(PREVIEW_LOOKAHEAD),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn reserve(&self, cancelled: &AtomicBool) -> bool {
+        let Ok(mut remaining) = self.ready.wait_while(
+            self.remaining
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+            |remaining| *remaining == 0 && !cancelled.load(Ordering::Acquire),
+        ) else {
+            return false;
+        };
+        if cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        *remaining -= 1;
+        true
+    }
+
+    fn extend(&self, count: usize) {
+        let mut remaining = self
+            .remaining
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *remaining += count;
+        self.ready.notify_one();
+    }
+
+    fn cancel(&self) {
+        // Synchronize with the wait predicate to avoid a missed cancellation wake.
+        let _remaining = self
+            .remaining
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.ready.notify_all();
+    }
+}
 
 #[derive(Clone, Copy)]
 enum DecodeMode {
@@ -39,17 +88,53 @@ pub(crate) enum PlaybackEvent {
 }
 
 struct Decoder {
-    child: Mutex<Child>,
+    child: Mutex<Option<Child>>,
     cancelled: AtomicBool,
     done: AtomicBool,
+    demand: Option<PreviewDemand>,
 }
 
 impl Decoder {
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        if let Ok(mut child) = self.child.lock() {
+        if let Some(demand) = &self.demand {
+            demand.cancel();
+        }
+        self.kill();
+    }
+
+    fn kill(&self) {
+        if let Ok(mut child) = self.child.lock()
+            && let Some(child) = child.as_mut()
+        {
             let _ = child.kill();
         }
+    }
+
+    fn launch(&self, mut command: Command) -> Result<(ChildStdout, ChildStderr), String> {
+        if self.cancelled() {
+            return Err("Decoder cancelled".to_owned());
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Could not start playback: {error}"))?;
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not open decoder output".to_owned());
+        };
+        // Cancellation may have raced with process creation. Install ownership
+        // before rechecking the flag so even that child is killed and reaped.
+        *self
+            .child
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(child);
+        if self.cancelled() {
+            self.kill();
+            let _ = self.wait();
+            return Err("Decoder cancelled".to_owned());
+        }
+        Ok((stdout, stderr))
     }
 
     fn cancelled(&self) -> bool {
@@ -63,6 +148,8 @@ impl Decoder {
                 .child
                 .lock()
                 .map_err(|_| io::Error::other("decoder lock poisoned"))?
+                .as_mut()
+                .ok_or_else(|| io::Error::other("decoder was not launched"))?
                 .try_wait()?
             {
                 return Ok(status);
@@ -166,11 +253,6 @@ impl PlaybackOwner {
         self.stop();
         super::validation::validate_frame_position(position, media.duration)
             .map_err(|error| error.to_string())?;
-        if !SourceIdentity::read(&media.path)
-            .is_ok_and(|current| identity.is_reliably_same(&current))
-        {
-            return Err("The source has changed. Reopen it before playing.".to_owned());
-        }
         let video = media.video_streams.first().ok_or("No video track")?;
         let mut command = background_command(&tools.ffmpeg);
         let scale = format!("{}:flags=fast_bilinear,format=rgba", preview_scale_filter());
@@ -214,29 +296,22 @@ impl PlaybackOwner {
                 "-flush_packets",
                 "1",
             ]);
-        if matches!(mode, DecodeMode::Preview { .. }) {
-            command.args(["-frames:v", &PREVIEW_BURST_FRAMES.to_string()]);
-        }
-        let mut child = command
+        command
             .args(["-f", "image2pipe", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("Could not start playback: {error}"))?;
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Could not open decoder output".to_owned());
-        };
+            .stderr(Stdio::piped());
+        let input = media.path.clone();
+        let identity = identity.clone();
         let decoder = Arc::new(Decoder {
-            child: Mutex::new(child),
+            child: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             done: AtomicBool::new(false),
+            demand: matches!(mode, DecodeMode::Preview { .. }).then(PreviewDemand::new),
         });
         let (send, events) = mpsc::sync_channel(BUFFERED_FRAMES);
         // Playback is a latest-frame presentation mailbox, not a lossless UI queue.
-        // Preview bursts still deliver every frame for exact stepping and caching.
+        // Preview read-ahead still delivers every frame for exact stepping and caching.
         let latest: Option<LatestFrame> = matches!(mode, DecodeMode::Playback)
             .then(|| Arc::new(Mutex::new(PlaybackMailbox::default())));
         let worker_latest = latest.clone();
@@ -245,6 +320,14 @@ impl PlaybackOwner {
             .name("apollo-frame-playback".to_owned())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // File identity checks and OS process creation can block on
+                    // Windows or slow storage. Neither belongs on the UI thread.
+                    if !SourceIdentity::read(&input)
+                        .is_ok_and(|current| identity.is_reliably_same(&current))
+                    {
+                        return Err("The source has changed. Reopen it before playing.".to_owned());
+                    }
+                    let (stdout, stderr) = worker_decoder.launch(command)?;
                     decode_stream(
                         stdout,
                         stderr,
@@ -257,9 +340,7 @@ impl PlaybackOwner {
                 }))
                 .unwrap_or_else(|_| {
                     // A failed reader must never leave a child behind.
-                    if let Ok(mut child) = worker_decoder.child.lock() {
-                        let _ = child.kill();
-                    }
+                    worker_decoder.kill();
                     let _ = worker_decoder.wait();
                     Err("Playback worker stopped unexpectedly".to_owned())
                 });
@@ -286,11 +367,7 @@ impl PlaybackOwner {
                 });
                 Ok(())
             }
-            Err(error) => {
-                decoder.cancel();
-                let _ = decoder.wait();
-                Err(format!("Could not start playback worker: {error}"))
-            }
+            Err(error) => Err(format!("Could not start playback worker: {error}")),
         }
     }
 
@@ -320,6 +397,28 @@ impl PlaybackOwner {
             self.stop();
         }
         Some((editor, event))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_decoder_pid(&self) -> Option<u32> {
+        self.active
+            .as_ref()?
+            .decoder
+            .child
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(Child::id)
+    }
+
+    pub(crate) fn extend_preview(&self, count: usize) {
+        if let Some(demand) = self
+            .active
+            .as_ref()
+            .and_then(|session| session.decoder.demand.as_ref())
+        {
+            demand.extend(count);
+        }
     }
 
     pub(crate) fn recent_positions(&self) -> Vec<ResolvedFramePosition> {
@@ -361,7 +460,7 @@ impl Drop for PlaybackOwner {
 }
 
 fn decode_stream(
-    stdout: impl Read,
+    stdout: impl Read + Send,
     stderr: impl Read + Send + 'static,
     decoder: &Decoder,
     send: &SyncSender<PlaybackEvent>,
@@ -369,7 +468,7 @@ fn decode_stream(
     latest: Option<&LatestFrame>,
     direct_step: Option<(FramePosition, usize)>,
 ) -> Result<(), String> {
-    let (timestamps, positions) = mpsc::sync_channel(BUFFERED_FRAMES);
+    let (timestamps, mut positions) = mpsc::sync_channel(BUFFERED_FRAMES);
     let metadata = thread::Builder::new()
         .name("apollo-playback-timestamps".to_owned())
         .spawn(move || read_timestamps(BufReader::new(stderr), timestamps, direct_step));
@@ -377,7 +476,7 @@ fn decode_stream(
         Ok(metadata) => {
             let result = stream_frames(
                 BufReader::new(stdout),
-                &positions,
+                &mut positions,
                 decoder,
                 send,
                 wake,
@@ -386,9 +485,7 @@ fn decode_stream(
             drop(positions);
             if result.is_err() || decoder.cancelled() {
                 // Kill without setting the cancellation flag: genuine failures must reach the editor.
-                if let Ok(mut child) = decoder.child.lock() {
-                    let _ = child.kill();
-                }
+                decoder.kill();
             }
             let metadata_result = metadata
                 .join()
@@ -396,9 +493,7 @@ fn decode_stream(
             metadata_result.flatten().and(result)
         }
         Err(error) => {
-            if let Ok(mut child) = decoder.child.lock() {
-                let _ = child.kill();
-            }
+            decoder.kill();
             Err(error.to_string())
         }
     };
@@ -411,16 +506,92 @@ fn decode_stream(
 }
 
 fn stream_frames(
-    mut stdout: impl BufRead,
-    positions: &Receiver<ResolvedFramePosition>,
+    stdout: impl BufRead + Send,
+    positions: &mut Receiver<ResolvedFramePosition>,
     decoder: &Decoder,
     send: &SyncSender<PlaybackEvent>,
     wake: &impl Fn(),
     latest: Option<&LatestFrame>,
 ) -> Result<(), String> {
-    let mut clock = None;
+    if let Some(latest) = latest {
+        // Decode ahead independently of presentation time. A short bounded queue
+        // absorbs decode jitter without allowing the renderer to throttle FFmpeg.
+        return thread::scope(|scope| {
+            let (frames, decoded) = mpsc::sync_channel(PLAYBACK_DECODE_AHEAD);
+            let reader = scope.spawn(move || {
+                read_frames(stdout, positions, decoder, |position, image| {
+                    frames.send((position, image)).is_ok()
+                })
+            });
+            let mut clock = None;
+            let result: Result<(), String> = (|| {
+                while !decoder.cancelled() {
+                    let Ok((resolved, image)) = decoded.recv() else {
+                        break;
+                    };
+                    let timestamp = FramePosition::from(resolved)
+                        .nanoseconds()
+                        .ok_or("Invalid decoded frame timestamp")?;
+                    let (first, started) =
+                        *clock.get_or_insert_with(|| (timestamp, Instant::now()));
+                    let offset = Duration::from_nanos((timestamp - first) as u64);
+                    while !decoder.cancelled() {
+                        let remaining = offset.saturating_sub(started.elapsed());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        thread::sleep(remaining.min(CANCEL_INTERVAL));
+                    }
+                    if decoder.cancelled() {
+                        break;
+                    }
+                    let was_empty = latest
+                        .lock()
+                        .map_err(|_| "Playback mailbox poisoned")?
+                        .publish(resolved, image);
+                    if was_empty {
+                        wake();
+                    }
+                }
+                Ok(())
+            })();
+            drop(decoded);
+            if result.is_err() {
+                decoder.kill();
+            }
+            reader
+                .join()
+                .map_err(|_| "Frame reader stopped unexpectedly".to_owned())?
+                .and(result)
+        });
+    }
+    read_frames(stdout, positions, decoder, |position, image| {
+        if send
+            .send(PlaybackEvent::Frame(position.into(), image))
+            .is_err()
+        {
+            return false;
+        }
+        wake();
+        true
+    })
+}
+
+fn read_frames(
+    mut stdout: impl BufRead,
+    positions: &Receiver<ResolvedFramePosition>,
+    decoder: &Decoder,
+    mut publish: impl FnMut(ResolvedFramePosition, PreviewImage) -> bool,
+) -> Result<(), String> {
     let mut previous = None;
     while !decoder.cancelled() {
+        if decoder
+            .demand
+            .as_ref()
+            .is_some_and(|demand| !demand.reserve(&decoder.cancelled))
+        {
+            break;
+        }
         let Some(image) = read_pam(&mut stdout).map_err(|error| error.to_string())? else {
             return if previous.is_some() {
                 Ok(())
@@ -431,8 +602,7 @@ fn stream_frames(
         let resolved = positions
             .recv()
             .map_err(|_| "Missing decoded frame timestamp")?;
-        let position: FramePosition = resolved.into();
-        let timestamp = position
+        let timestamp = FramePosition::from(resolved)
             .nanoseconds()
             .filter(|timestamp| *timestamp >= 0)
             .ok_or("Invalid decoded frame timestamp")?;
@@ -440,34 +610,8 @@ fn stream_frames(
             return Err("Decoded frame timestamps are out of order".to_owned());
         }
         previous = Some(timestamp);
-        if latest.is_some() {
-            let (first, started) = *clock.get_or_insert_with(|| (timestamp, Instant::now()));
-            let offset = Duration::from_nanos((timestamp - first) as u64);
-            // PTS, not the frame-step setting or nominal frame rate, determines presentation time.
-            while !decoder.cancelled() {
-                let remaining = offset.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
-                    break;
-                }
-                thread::sleep(remaining.min(CANCEL_INTERVAL));
-            }
-        }
-        if decoder.cancelled() {
+        if decoder.cancelled() || !publish(resolved, image) {
             break;
-        }
-        if let Some(latest) = latest {
-            let was_empty = latest
-                .lock()
-                .map_err(|_| "Playback mailbox poisoned")?
-                .publish(resolved, image);
-            if was_empty {
-                wake();
-            }
-        } else {
-            if send.send(PlaybackEvent::Frame(position, image)).is_err() {
-                break;
-            }
-            wake();
         }
     }
     Ok(())

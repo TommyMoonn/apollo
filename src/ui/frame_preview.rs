@@ -2,9 +2,11 @@
 use crate::frame_capture::preview::{FramePreview, PreviewImage, PreviewState};
 
 pub(super) fn loading(preview: &FramePreview<PreviewImage>) -> bool {
-    matches!(preview.state(), PreviewState::Loading { .. })
-        || (preview.retained_image().is_none()
-            && matches!(preview.state(), PreviewState::Debouncing { .. }))
+    preview.retained_image().is_none()
+        && matches!(
+            preview.state(),
+            PreviewState::Loading { .. } | PreviewState::Debouncing { .. }
+        )
 }
 
 // The timestamp badge already identifies retained pixels. Only terminal errors
@@ -247,7 +249,7 @@ mod tests {
             .schedule_position_immediately(&source, &media, second, now)
             .unwrap();
         let next = preview.take_due_request(now).unwrap();
-        assert!(loading(&preview));
+        assert!(!loading(&preview));
         assert_eq!(preview_error(&preview), None);
         assert_eq!(preview.retained_image().unwrap().0, first);
         assert!(!preview.settle(request, Ok(image.clone())));

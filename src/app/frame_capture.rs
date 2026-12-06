@@ -18,7 +18,7 @@ use crate::frame_capture::{
 #[cfg(any(windows, test))]
 use crate::frame_capture::{
     model::ResolvedFramePosition,
-    playback::{PREVIEW_BURST_FRAMES, PlaybackEvent, PlaybackOwner},
+    playback::{PREVIEW_LOOKAHEAD, PlaybackEvent, PlaybackOwner},
 };
 use crate::media::{
     error::MediaError,
@@ -28,6 +28,7 @@ use crate::media::{
     tools::MediaTools,
 };
 use std::{
+    collections::VecDeque,
     io,
     ops::{Deref, DerefMut},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -65,6 +66,7 @@ pub(crate) struct FrameCaptureEditorState {
     pub(crate) frame_navigator: FrameNavigator,
     pub(crate) frame_index_due: Option<(FramePosition, Instant)>,
     pub(crate) pending_step: Option<PendingFrameStep>,
+    queued_steps: VecDeque<(FrameDirection, FrameStep)>,
     pub(crate) step_error: Option<FrameIndexError>,
     pub(crate) copy_status: FrameCopyStatus,
     pub(crate) playback_error: Option<String>,
@@ -84,6 +86,7 @@ impl FrameCaptureEditorState {
             frame_navigator: FrameNavigator::default(),
             frame_index_due: None,
             pending_step: None,
+            queued_steps: VecDeque::new(),
             step_error: None,
             copy_status: FrameCopyStatus::Idle,
             playback_error: None,
@@ -230,8 +233,80 @@ enum PreviewStreamPurpose {
 #[cfg(any(windows, test))]
 struct PreviewStream {
     purpose: PreviewStreamPurpose,
+    origin: FramePosition,
     positions: Vec<ResolvedFramePosition>,
+    decoded: usize,
+    limit: usize,
 }
+
+#[cfg(any(windows, test))]
+impl PreviewStream {
+    fn new(purpose: PreviewStreamPurpose, origin: FramePosition) -> Self {
+        Self {
+            purpose,
+            origin,
+            positions: Vec::new(),
+            decoded: 0,
+            limit: PREVIEW_LOOKAHEAD,
+        }
+    }
+
+    fn ordinal(&self, position: FramePosition) -> Option<usize> {
+        use std::cmp::Ordering;
+        if self.decoded == self.positions.len() && position == self.origin {
+            return Some(1);
+        }
+        self.positions
+            .iter()
+            .position(|frame| frame.compare_position(position) == Ordering::Equal)
+            .map(|index| self.decoded - self.positions.len() + index + 1)
+    }
+
+    // A manual timestamp means the first actual frame at or after it. Only
+    // reuse pixels when this continuous decoded run proves that relationship.
+    fn resolved_at(&self, position: FramePosition) -> Option<ResolvedFramePosition> {
+        use std::cmp::Ordering;
+        let FramePosition::Requested(requested) = position else {
+            return None;
+        };
+        if !matches!(self.purpose, PreviewStreamPurpose::Seek(_)) {
+            return None;
+        }
+        let covered = match self.origin {
+            FramePosition::Requested(origin) => origin.milliseconds() <= requested.milliseconds(),
+            FramePosition::Resolved(origin) => {
+                origin.compare_position(position) != Ordering::Greater
+            }
+        };
+        if !covered {
+            return None;
+        }
+        let index = self
+            .positions
+            .partition_point(|frame| frame.compare_position(position) == Ordering::Less);
+        self.positions.get(index).copied()
+    }
+
+    fn record(&mut self, position: ResolvedFramePosition) {
+        self.decoded += 1;
+        self.positions.push(position);
+        if self.positions.len() > 256 {
+            self.positions.drain(..128);
+            self.origin = self.positions[0].into();
+        }
+    }
+
+    fn grant(&mut self, owner: &PlaybackOwner, ordinal: usize) {
+        let limit = ordinal.saturating_add(PREVIEW_LOOKAHEAD - 1);
+        if limit > self.limit {
+            owner.extend_preview(limit - self.limit);
+            self.limit = limit;
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+const MAX_QUEUED_STEPS: usize = 128;
 
 #[derive(Default)]
 pub(crate) struct FrameCaptureWork {
@@ -272,6 +347,7 @@ impl FrameCaptureEditorState {
 
     pub(crate) fn retire_index(&mut self) {
         self.pending_step = None;
+        self.queued_steps.clear();
         self.step_error = None;
         self.frame_navigator.invalidate();
         self.frame_index_due = None;
@@ -294,6 +370,7 @@ impl FrameCaptureEditorState {
         }
         self.frame_index_due = None;
         self.pending_step = None;
+        self.queued_steps.clear();
     }
 
     pub(crate) fn retire_support(&mut self) {
@@ -378,6 +455,7 @@ impl FrameCaptureEditorState {
             true
         } else {
             self.pending_step = None;
+            self.queued_steps.clear();
             false
         }
     }
@@ -424,12 +502,13 @@ impl FrameCaptureEditorState {
     ) -> bool {
         self.source_identity.is_some()
             && !media.video_streams.is_empty()
-            && self.pending_step.is_none()
+            && self.queued_steps.len() < MAX_QUEUED_STEPS
             && self.valid_position(media).is_some_and(|position| {
-                !matches!(
-                    self.frame_navigator.navigate(position, direction, step),
-                    FrameNavigation::Boundary
-                )
+                self.pending_step.is_some()
+                    || !matches!(
+                        self.frame_navigator.navigate(position, direction, step),
+                        FrameNavigation::Boundary
+                    )
             })
     }
 
@@ -526,38 +605,83 @@ impl FrameCaptureWork {
     }
 
     #[cfg(any(windows, test))]
+    fn extend_preview_at(&mut self, position: FramePosition) {
+        if let Some(stream) = self.preview_stream_state.as_mut()
+            && matches!(stream.purpose, PreviewStreamPurpose::Seek(_))
+            && let Some(ordinal) = stream.ordinal(position)
+        {
+            stream.grant(&self.preview_stream, ordinal);
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn wait_for_forward_preview(&mut self, anchor: FramePosition, remaining: usize) -> bool {
+        if !self.preview_stream.active() || remaining >= PREVIEW_LOOKAHEAD {
+            return false;
+        }
+        let Some(stream) = self.preview_stream_state.as_mut() else {
+            return false;
+        };
+        if !matches!(stream.purpose, PreviewStreamPurpose::Seek(_)) {
+            return false;
+        }
+        let Some(ordinal) = stream.ordinal(anchor) else {
+            return false;
+        };
+        // The pending cursor is covered by this live decoder. Grant just enough
+        // forward work to reach it and keep the subsequent navigation warm.
+        stream.grant(&self.preview_stream, ordinal + remaining);
+        true
+    }
+
+    #[cfg(any(windows, test))]
     fn preview_stream_can_supply(
-        &self,
+        &mut self,
         editor: &FrameCaptureEditorState,
         target: FramePosition,
     ) -> bool {
         use std::cmp::Ordering;
-        let (
-            Some(PreviewStream {
-                purpose: PreviewStreamPurpose::Seek(origin),
-                ..
-            }),
-            FramePosition::Resolved(target),
-        ) = (&self.preview_stream_state, target)
-        else {
+        let Some(stream) = self.preview_stream_state.as_mut() else {
+            return false;
+        };
+        let PreviewStreamPurpose::Seek(origin) = &stream.purpose else {
             return false;
         };
         if !self.preview_stream.active()
             || editor.source_identity.as_ref() != Some(&origin.source_identity)
-            || target.compare_position(origin.position) != Ordering::Greater
         {
             return false;
         }
-        // The burst decodes its initial frame and ten successors. Never rely on
-        // nominal FPS to decide whether an exact target belongs to that sequence.
-        match editor
-            .frame_navigator
-            .navigate(origin.position, FrameDirection::Next, FrameStep::Ten)
-        {
-            FrameNavigation::Resolved(end) => target.compare(end) != Ordering::Greater,
-            FrameNavigation::Boundary => true,
-            FrameNavigation::NeedsNeighborhood(_) => false,
+        if matches!(target, FramePosition::Requested(_)) {
+            // An arbitrary timestamp between PTS values must not leave a
+            // request waiting for an exact timestamp the decoder cannot emit.
+            return stream.decoded == 0 && target == stream.origin;
         }
+        let Some(last) = stream.positions.last().copied() else {
+            return target == stream.origin;
+        };
+        if last.compare_position(target) != Ordering::Less {
+            return false;
+        }
+        // Reuse only when exact indexed coverage proves the target is near the
+        // decoder. Large or disjoint jumps must seek, not decode an entire video.
+        let (outcome, traversed) = editor.frame_navigator.navigate_remaining(
+            last.into(),
+            FrameDirection::Next,
+            PREVIEW_LOOKAHEAD - 1,
+        );
+        let end = match outcome {
+            FrameNavigation::Resolved(end) => end,
+            FrameNavigation::NeedsNeighborhood(FramePosition::Resolved(end)) if traversed > 0 => {
+                end
+            }
+            _ => return false,
+        };
+        if end.compare_position(target) == Ordering::Less {
+            return false;
+        }
+        stream.grant(&self.preview_stream, stream.decoded + PREVIEW_LOOKAHEAD - 1);
+        true
     }
 
     pub(crate) fn cancel_preview(&mut self) {
@@ -868,7 +992,7 @@ impl super::Application {
             match editor.preview.state() {
                 PreviewState::Ready { request, .. } if request.position == position => {
                     if previous != Some(position) {
-                        work.cancel_preview();
+                        work.extend_preview_at(position);
                     }
                     return None;
                 }
@@ -883,8 +1007,37 @@ impl super::Application {
         if previous == position && editor.pending_step.is_some() {
             return None;
         }
-        work.cancel_preview();
-        editor.schedule_preview(media, position, settle, now)
+        // During scrubbing, keep the accepted image and decoder alive until
+        // the newest request actually becomes due. Obsolete direct jumps must
+        // still be retired immediately because they own selection settlement.
+        if position.is_none()
+            || matches!(
+                work.preview_stream_state
+                    .as_ref()
+                    .map(|stream| &stream.purpose),
+                Some(PreviewStreamPurpose::ForwardStep { .. })
+            )
+            || work.preview_stream_state.is_none()
+        {
+            work.cancel_preview();
+        }
+        let deadline = editor.schedule_preview(media, position, settle, now);
+        if let Some(position) = position {
+            if let Some(exact) = work
+                .preview_stream_state
+                .as_ref()
+                .and_then(|stream| stream.resolved_at(position))
+                && editor.preview.settle_cached_request(exact.into())
+            {
+                work.extend_preview_at(exact.into());
+                return None;
+            }
+            if editor.preview.has_cached_position(position) {
+                work.extend_preview_at(position);
+                return None;
+            }
+        }
+        deadline
     }
 
     pub(crate) fn resume_frame_position(&mut self, now: Instant) -> Option<Instant> {
@@ -948,6 +1101,10 @@ impl super::Application {
         let Some((media, editor, work)) = self.frame_parts_mut() else {
             return false;
         };
+        if editor.pending_step.is_some() {
+            editor.queued_steps.push_back((direction, step));
+            return true;
+        }
         editor.retain_playback_index(media, work.playback.recent_positions(), false);
         work.playback.stop();
         work.cancel_copy();
@@ -984,6 +1141,7 @@ impl super::Application {
                             PositionSettle::Immediate,
                             now,
                         );
+                        work.extend_preview_at(position.into());
                     }
                     return;
                 }
@@ -998,11 +1156,15 @@ impl super::Application {
                         || matches!(editor.frame_navigator.state(), FrameIndexState::Ready { request, .. } if pending.queries > 0 && request.center == anchor)
                     {
                         editor.pending_step = None;
+                        editor.queued_steps.clear();
                         editor.step_error = Some(FrameIndexError::InsufficientCoverage);
                         return;
                     }
                     let (direction, remaining) = (pending.direction, pending.remaining);
                     if direction == FrameDirection::Next {
+                        if work.wait_for_forward_preview(anchor, remaining) {
+                            return;
+                        }
                         // Accurate input seek followed by decoding/counting in presentation
                         // order avoids scanning timestamps and then decoding the same GOP again.
                         let Some(source) = editor.source_identity.clone() else {
@@ -1033,13 +1195,14 @@ impl super::Application {
                             wake.clone(),
                         ) {
                             Ok(()) => {
-                                work.preview_stream_state = Some(PreviewStream {
-                                    purpose: PreviewStreamPurpose::ForwardStep { source },
-                                    positions: Vec::new(),
-                                })
+                                work.preview_stream_state = Some(PreviewStream::new(
+                                    PreviewStreamPurpose::ForwardStep { source },
+                                    anchor,
+                                ))
                             }
                             Err(error) => {
                                 editor.pending_step = None;
+                                editor.queued_steps.clear();
                                 editor.step_error = Some(FrameIndexError::Decode(error));
                             }
                         }
@@ -1074,6 +1237,7 @@ impl super::Application {
                         Ok(None) => continue,
                         Err(error) => {
                             editor.pending_step = None;
+                            editor.queued_steps.clear();
                             editor.step_error = Some(error);
                             return;
                         }
@@ -1417,19 +1581,29 @@ impl super::Application {
             && !work.preview_stream_can_supply(editor, request.position)
         {
             work.cancel_preview();
+            // A cold backward jump should also warm its preceding frames, not
+            // restart at each previous-frame click. Use exact indexed positions.
+            let origin = if editor.preview.retained_image().is_some_and(|(old, _)| {
+                matches!(old, FramePosition::Resolved(old) if old.compare_position(request.position) == std::cmp::Ordering::Greater)
+            }) {
+                match editor.frame_navigator.navigate(request.position, FrameDirection::Previous, FrameStep::Ten) {
+                    FrameNavigation::Resolved(previous) => previous.into(),
+                    _ => request.position,
+                }
+            } else { request.position };
             match work.preview_stream.start_preview(
                 editor.session_id,
                 &tools,
                 media,
                 &request.source_identity,
-                (request.position, 0),
+                (origin, 0),
                 wake.clone(),
             ) {
                 Ok(()) => {
-                    work.preview_stream_state = Some(PreviewStream {
-                        purpose: PreviewStreamPurpose::Seek(request),
-                        positions: Vec::new(),
-                    })
+                    work.preview_stream_state = Some(PreviewStream::new(
+                        PreviewStreamPurpose::Seek(request),
+                        origin,
+                    ))
                 }
                 Err(error) => {
                     editor.settle_preview(
@@ -1441,7 +1615,13 @@ impl super::Application {
             }
         }
         changed |= was_due && !direct_step;
-        while let Some((session, event)) = work.preview_stream.poll() {
+        let mut received = 0;
+        let mut indexed = false;
+        let mut stream_failed = false;
+        while received < 8
+            && let Some((session, event)) = work.preview_stream.poll()
+        {
+            received += 1;
             let Some(stream) = work.preview_stream_state.as_mut() else {
                 break;
             };
@@ -1464,7 +1644,22 @@ impl super::Application {
                     )
                     .is_err()
                     {
-                        continue;
+                        if let crate::frame_capture::preview::PreviewState::Loading { request } =
+                            editor.preview.state()
+                        {
+                            changed |= editor.settle_preview(
+                                session,
+                                request.clone(),
+                                Err(PreviewExtractionError::Decode(
+                                    "Decoder returned a frame outside the source duration"
+                                        .to_owned(),
+                                )),
+                            );
+                        }
+                        work.cancel_preview();
+                        indexed = false;
+                        stream_failed = true;
+                        break;
                     }
                     // A direct jump commits the exact decoded target and pixels together.
                     if matches!(stream.purpose, PreviewStreamPurpose::ForwardStep { .. }) {
@@ -1492,6 +1687,7 @@ impl super::Application {
                             }
                         };
                         stream.purpose = PreviewStreamPurpose::Seek(request);
+                        stream.origin = position;
                         changed = true;
                     }
                     let PreviewStreamPurpose::Seek(request) = &stream.purpose else {
@@ -1502,19 +1698,24 @@ impl super::Application {
                             request: current,
                         } if resolved.compare_position(current.position)
                             == std::cmp::Ordering::Equal
-                            || (*current == *request
+                            || (current.position == stream.origin
                                 && matches!(current.position, FramePosition::Requested(_))
-                                && stream.positions.is_empty()) =>
+                                && stream.decoded == 0) =>
                         {
                             Some(current.clone())
                         }
                         _ => None,
                     };
+                    let accepted = current.is_some();
                     if let Some(current) = current {
                         changed |= editor.settle_preview(session, current, Ok(image.clone()));
                     }
                     editor.preview.warm(request, position, image);
-                    stream.positions.push(resolved);
+                    stream.record(resolved);
+                    if accepted {
+                        stream.grant(&work.preview_stream, stream.decoded);
+                    }
+                    indexed = true;
                 }
                 PlaybackEvent::Finished(result, _) => {
                     let Some(stream) = work.preview_stream_state.take() else {
@@ -1523,6 +1724,7 @@ impl super::Application {
                     match stream.purpose {
                         PreviewStreamPurpose::ForwardStep { .. } => {
                             editor.pending_step = None;
+                            editor.queued_steps.clear();
                             editor.step_error = Some(match result {
                                 Ok(()) => FrameIndexError::NoFrames,
                                 Err(error) => FrameIndexError::Decode(error),
@@ -1533,20 +1735,18 @@ impl super::Application {
                             changed = true;
                         }
                         PreviewStreamPurpose::Seek(request) => {
-                            // Decoder output already supplies exact consecutive timestamps.
-                            // Only reverse/uncovered queries need FFprobe; never scan the same
-                            // media segment just to index a successful forward preview burst.
-                            if result.is_ok() {
-                                let end_reached = stream.positions.len() < PREVIEW_BURST_FRAMES;
-                                editor.frame_navigator.record_decoded_run(
-                                    &request.source_identity,
-                                    media,
-                                    request.position,
-                                    stream.positions,
-                                    end_reached,
-                                );
-                                changed = true;
-                            }
+                            // EOF is definitive only for a successfully completed
+                            // continuous decoder, not a paused read-ahead window.
+                            editor.frame_navigator.record_decoded_run(
+                                &request.source_identity,
+                                media,
+                                stream.origin,
+                                stream.positions,
+                                result.is_ok(),
+                            );
+                            indexed = false;
+                            stream_failed = result.is_err();
+                            changed = true;
                             if let crate::frame_capture::preview::PreviewState::Loading {
                                 request: current,
                             } = editor.preview.state()
@@ -1565,6 +1765,62 @@ impl super::Application {
                     break;
                 }
             }
+        }
+        if received == 8 {
+            wake();
+        }
+        if indexed
+            && let Some(stream) = work.preview_stream_state.as_ref()
+            && let PreviewStreamPurpose::Seek(request) = &stream.purpose
+        {
+            editor.frame_navigator.record_decoded_run(
+                &request.source_identity,
+                media,
+                stream.origin,
+                stream.positions.clone(),
+                false,
+            );
+        }
+        if stream_failed
+            && editor
+                .pending_step
+                .is_some_and(|pending| pending.direction == FrameDirection::Next)
+        {
+            editor.pending_step = None;
+            editor.step_error = Some(FrameIndexError::InsufficientCoverage);
+            editor.queued_steps.clear();
+            changed = true;
+        }
+        let retry_forward = editor
+            .pending_step
+            .is_some_and(|pending| pending.direction == FrameDirection::Next)
+            && !matches!(
+                work.preview_stream_state
+                    .as_ref()
+                    .map(|stream| &stream.purpose),
+                Some(PreviewStreamPurpose::ForwardStep { .. })
+            )
+            && (indexed || received > 0);
+        if retry_forward {
+            self.advance_frame_step(now, wake.clone());
+            changed = true;
+        }
+        // Preserve each click's exact step (including direction changes and
+        // boundaries), but drain already-cached clicks in one foreground pass.
+        while let Some((media, editor, _)) = self.frame_parts_mut() {
+            if editor.pending_step.is_some() {
+                break;
+            }
+            let Some((direction, step)) = editor.queued_steps.pop_front() else {
+                break;
+            };
+            editor.request_step_by(media, direction, step);
+            self.advance_frame_step(now, wake.clone());
+            changed = true;
+        }
+        if !matches!(self.frame_work.preview_stream_state.as_ref().map(|stream| &stream.purpose), Some(PreviewStreamPurpose::ForwardStep { .. }))
+            && self.frame_context().is_some_and(|(_, editor)| matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if *ready_at <= now)) {
+            wake();
         }
         changed
     }

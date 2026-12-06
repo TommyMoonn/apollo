@@ -27,7 +27,7 @@ use super::{
 pub const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(75);
 pub const PREVIEW_MAXIMUM_EDGE: u32 = 720;
 const PREVIEW_STDOUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
-const PREVIEW_CACHE_CAPACITY: usize = 16;
+const PREVIEW_CACHE_CAPACITY: usize = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PreviewGeneration(u64);
@@ -449,6 +449,27 @@ impl<Image: Clone> FramePreview<Image> {
     #[cfg(any(windows, test))]
     pub(crate) fn has_cached_position(&self, position: FramePosition) -> bool {
         self.cache.iter().any(|(key, _)| key.position == position)
+    }
+
+    /// Reuse the exact decoded pixels for a manual timestamp whose next frame
+    /// has been resolved by the continuous decoder. Preserve the requested
+    /// timestamp and its capture semantics.
+    #[cfg(any(windows, test))]
+    pub(crate) fn settle_cached_request(&mut self, exact: FramePosition) -> bool {
+        let request = match &self.state {
+            PreviewState::Debouncing { request, .. } | PreviewState::Loading { request } => {
+                request.clone()
+            }
+            _ => return false,
+        };
+        let mut lookup = request.clone();
+        lookup.position = exact;
+        let Some(image) = self.cached(&lookup) else {
+            return false;
+        };
+        self.cache_insert(&request, image.clone());
+        self.state = PreviewState::Ready { request, image };
+        true
     }
 
     // Warmed frames must not change the accepted preview or its timestamp.

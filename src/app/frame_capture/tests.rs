@@ -301,7 +301,8 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
             .request(&media)
             .is_some()
     );
-    assert!(!app.request_frame_step(session, FrameDirection::Next, FrameStep::One, now, || {}));
+    assert!(app.request_frame_step(session, FrameDirection::Next, FrameStep::One, now, || {}));
+    assert_eq!(app.frame_context().unwrap().1.queued_steps.len(), 1);
     app.edit_frame_position(session, None, Some(6000), PositionSettle::Debounced, now);
     assert!(!app.settle_frame_step(
         session,
@@ -315,6 +316,8 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         Some(FrameTimestamp::from_milliseconds(6000).into())
     );
     assert!(app.frame_context().unwrap().1.pending_step.is_none());
+
+    assert!(app.frame_context().unwrap().1.queued_steps.is_empty());
 
     // A current completion resolves exactly and a query failure leaves the timestamp intact.
     let (_, editor) = app.source.frame_capture_mut().unwrap();
@@ -830,8 +833,18 @@ fn playback_start_failure_retains_selection_and_preview() {
     assert!(editor.preview.settle(request, Ok(pixels.clone())));
     assert!(!app.frame_playback_allowed(session + 1));
     assert!(app.frame_playback_allowed(session));
-    assert!(app.toggle_frame_playback(session, now, || panic!("failed spawn must not wake")));
-    assert!(!app.frame_work.playback_active());
+    let (notify, wakes) = mpsc::channel();
+    let wake = move || {
+        let _ = notify.send(());
+    };
+    assert!(app.toggle_frame_playback(session, now, wake.clone()));
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while app.frame_work.playback_active() {
+        wakes
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        app.poll_frame_position(Instant::now(), wake.clone());
+    }
     let (_, editor) = app.frame_context().unwrap();
     assert!(editor.playback_error.is_some());
     assert_eq!(editor.valid_position(&media), Some(position));
@@ -860,7 +873,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=64x48:rate=25:duration=2",
+                "testsrc2=size=64x48:rate=25:duration=12",
                 "-c:v",
                 "ffv1"
             ])
@@ -889,7 +902,13 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
     app.resume_frame_position(now).unwrap();
     app.poll_frame_position(now, wake.clone());
     let deadline = Instant::now() + Duration::from_secs(15);
-    while app.frame_work.preview_stream.active() || app.frame_work.index_owned_by(session) {
+    while app
+        .frame_work
+        .preview_stream_state
+        .as_ref()
+        .is_some_and(|stream| stream.decoded < stream.limit)
+        || app.frame_work.index_owned_by(session)
+    {
         receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
@@ -906,6 +925,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         Some(FrameTimestamp::ZERO.into())
     );
     let first_pixels = editor.preview.retained_image().unwrap().1.clone();
+    let decoder_pid = app.frame_work.preview_stream.active_decoder_pid().unwrap();
     let position = |ticks| {
         FramePosition::from(
             ResolvedFramePosition::new(ticks, FrameTimeBase::new(1, 1000).unwrap()).unwrap(),
@@ -923,7 +943,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         );
         assert_eq!(editor.preview.retained_image().unwrap().0, expected);
         app.poll_frame_position(Instant::now(), wake.clone());
-        assert!(!app.frame_work.preview_stream.active());
+        assert!(app.frame_work.preview_stream.active());
         assert!(!app.frame_work.index_owned_by(session));
     }
     assert!(
@@ -936,10 +956,91 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
             .1
             .shares_pixels(&first_pixels)
     );
+    // Submit twenty-four ten-frame jumps without waiting for any worker completion.
+    // The live decoder crosses its original read-ahead window repeatedly; all
+    // accepted clicks must settle in order without a process restart.
+    for _ in 0..24 {
+        assert!(app.request_frame_step(
+            session,
+            FrameDirection::Next,
+            FrameStep::Ten,
+            Instant::now(),
+            wake.clone()
+        ));
+    }
+    // A direction change behind pending forward work is relative to the final
+    // forward target, not the last visible position when the click occurred.
+    assert!(app.request_frame_step(
+        session,
+        FrameDirection::Previous,
+        FrameStep::Ten,
+        Instant::now(),
+        wake.clone()
+    ));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while app.frame_context().unwrap().1.pending_step.is_some()
+        || !app.frame_context().unwrap().1.queued_steps.is_empty()
+        || app
+            .frame_work
+            .preview_stream_state
+            .as_ref()
+            .is_some_and(|stream| stream.decoded < stream.limit)
+    {
+        receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        app.poll_frame_position(Instant::now(), wake.clone());
+    }
+    let editor = app.frame_context().unwrap().1;
+    assert_eq!(editor.valid_position(&media), Some(position(9200)));
+    assert_eq!(editor.preview.retained_image().unwrap().0, position(9200));
+    assert!(editor.step_error.is_none());
+    let stream = app.frame_work.preview_stream_state.as_ref().unwrap();
+    assert!(stream.decoded >= 241);
+    assert_eq!(
+        app.frame_work.preview_stream.active_decoder_pid(),
+        Some(decoder_pid)
+    );
+    assert!(!app.frame_work.index_owned_by(session));
+    // A timestamp between two decoded PTS values reuses the exact next frame,
+    // rather than launching a new seek for a different cache-key variant.
+    let exact_pixels = app
+        .frame_context()
+        .unwrap()
+        .1
+        .preview
+        .retained_image()
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        app.edit_frame_position(
+            session,
+            None,
+            Some(9190),
+            PositionSettle::Immediate,
+            Instant::now()
+        ),
+        None
+    );
+    let editor = app.frame_context().unwrap().1;
+    assert!(matches!(editor.preview.state(), PreviewState::Ready { .. }));
+    assert!(
+        editor
+            .preview
+            .retained_image()
+            .unwrap()
+            .1
+            .shares_pixels(&exact_pixels)
+    );
+    assert_eq!(
+        app.frame_work.preview_stream.active_decoder_pid(),
+        Some(decoder_pid)
+    );
     // A completely cold forward jump must be resolved by the decoder itself.
     // No FFprobe is available after initial source inspection.
     let now = Instant::now();
-    app.edit_frame_position(session, None, Some(1000), PositionSettle::Debounced, now);
+    app.edit_frame_position(session, None, Some(10800), PositionSettle::Debounced, now);
     assert!(app.request_frame_step(
         session,
         FrameDirection::Next,
@@ -948,8 +1049,12 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         wake.clone()
     ));
     let deadline = Instant::now() + Duration::from_secs(15);
-    while app.frame_work.preview_stream.active()
-        || app.frame_context().unwrap().1.pending_step.is_some()
+    while app.frame_context().unwrap().1.pending_step.is_some()
+        || app
+            .frame_work
+            .preview_stream_state
+            .as_ref()
+            .is_some_and(|stream| stream.decoded < stream.limit)
     {
         receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -957,8 +1062,8 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         app.poll_frame_position(Instant::now(), wake.clone());
     }
     let editor = app.frame_context().unwrap().1;
-    assert_eq!(editor.valid_position(&media), Some(position(1600)));
-    assert_eq!(editor.preview.retained_image().unwrap().0, position(1600));
+    assert_eq!(editor.valid_position(&media), Some(position(11400)));
+    assert_eq!(editor.preview.retained_image().unwrap().0, position(11400));
     assert!(editor.step_error.is_none());
     assert!(!app.frame_work.index_owned_by(session));
     // A newer timestamp edit supersedes a cold jump without publishing its result.

@@ -1647,8 +1647,6 @@ impl ApolloRoot {
             );
             let reason = if !enabled || !tools_ready || amount.is_none() {
                 Some("Frame navigation unavailable")
-            } else if stepping {
-                Some("Seeking frame")
             } else if !custom_valid {
                 Some("Enter a valid custom step")
             } else if !valid {
@@ -1656,9 +1654,13 @@ impl ApolloRoot {
             } else if editor.source_identity.is_none() {
                 Some("Source identity unavailable")
             } else if !amount.is_some_and(|amount| editor.can_step(media, direction, amount)) {
-                Some(match direction {
-                    FrameDirection::Previous => "Not enough previous frames",
-                    FrameDirection::Next => "Not enough following frames",
+                Some(if stepping {
+                    "Too many pending jumps"
+                } else {
+                    match direction {
+                        FrameDirection::Previous => "Not enough previous frames",
+                        FrameDirection::Next => "Not enough following frames",
+                    }
                 })
             } else {
                 None
@@ -1909,14 +1911,9 @@ impl ApolloRoot {
                     "Finishing clipboard work"
                 },
             )
-        } else if stepping {
+        } else if editor.preview.retained_image().is_none() && stepping {
             Some("Seeking frame")
-        } else if playing
-            && !editor
-                .preview
-                .retained_image()
-                .is_some_and(|(position, _)| Some(position) == editor.valid_position(media))
-        {
+        } else if editor.preview.retained_image().is_none() && playing {
             Some("Starting playback")
         } else if super::frame_preview::loading(&editor.preview) {
             Some("Seeking frame")

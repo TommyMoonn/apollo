@@ -446,6 +446,14 @@ impl FrameNavigator {
             start_reached: start == 0,
             end_reached,
         };
+        // The live decoder publishes progressively larger snapshots of the same
+        // run. Replace covered snapshots rather than evicting unrelated history.
+        self.cache.retain(|(old, previous)| {
+            old.center != key.center
+                || old.interval.start_nanoseconds() < key.interval.start_nanoseconds()
+                || old.interval.end_nanoseconds() > key.interval.end_nanoseconds()
+                || (previous.end_reached && !neighborhood.end_reached)
+        });
         self.insert_neighborhood(key, neighborhood);
     }
 
