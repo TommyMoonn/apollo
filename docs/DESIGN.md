@@ -8,7 +8,7 @@ Apollo is a compact, source-first media utility. Preserve the existing v0.7.0 wo
 
 ## Color and typography
 
-Dark is the default. Light roles are defined but not selectable yet. U07 adds appearance settings, zoom and System theme updates.
+Dark is the default. The Appearance settings route exposes Dark, Light and System. Dark and Light apply through the shared `Palette` resolver; System uses GPUI window appearance and observes native appearance changes only while selected. Explicit Dark/Light preferences override the app-level native appearance where the platform supports it. Reset appearance restores Dark without changing remembered source/output directories.
 
 | Role | Dark | Light |
 | --- | --- | --- |

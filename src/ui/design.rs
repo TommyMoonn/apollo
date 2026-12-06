@@ -1,5 +1,8 @@
 //! Semantic roles for GPUI. The retained egui views still use `theme` and `fonts`.
 
+#[cfg(any(windows, test))]
+use crate::settings::ThemePreference;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub background: u32,
@@ -15,6 +18,16 @@ impl Palette {
         background: 0xffffffff,
         foreground: 0x000000ff,
     };
+
+    #[cfg(any(windows, test))]
+    pub(crate) const fn resolve(preference: ThemePreference, system_is_light: bool) -> Self {
+        match preference {
+            ThemePreference::Dark => Self::DARK,
+            ThemePreference::Light => Self::LIGHT,
+            ThemePreference::System if system_is_light => Self::LIGHT,
+            ThemePreference::System => Self::DARK,
+        }
+    }
 
     const fn ink(self, alpha: u8) -> u32 {
         (self.foreground & 0xffffff00) | alpha as u32
@@ -189,6 +202,23 @@ pub const HOVER_MOTION_MS: u64 = 85;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_resolution_respects_explicit_and_system_preferences() {
+        assert_eq!(Palette::resolve(ThemePreference::Dark, true), Palette::DARK);
+        assert_eq!(
+            Palette::resolve(ThemePreference::Light, false),
+            Palette::LIGHT
+        );
+        assert_eq!(
+            Palette::resolve(ThemePreference::System, true),
+            Palette::LIGHT
+        );
+        assert_eq!(
+            Palette::resolve(ThemePreference::System, false),
+            Palette::DARK
+        );
+    }
 
     #[test]
     fn typography_resolves_the_default_role_contract() {

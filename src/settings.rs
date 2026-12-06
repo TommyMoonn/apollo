@@ -2,13 +2,60 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemePreference {
+    fn parse(value: &str) -> Self {
+        match value {
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::Dark,
+        }
+    }
+}
+
+fn deserialize_theme_preference<'de, D>(deserializer: D) -> Result<ThemePreference, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(ThemePreference::parse)
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
+    #[serde(default, deserialize_with = "deserialize_theme_preference")]
+    theme: ThemePreference,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
 
 impl AppSettings {
+    #[cfg(any(windows, test))]
+    pub(crate) fn theme(&self) -> ThemePreference {
+        self.theme
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_theme(&mut self, theme: ThemePreference) {
+        self.theme = theme;
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reset_appearance(&mut self) {
+        self.theme = ThemePreference::default();
+    }
+
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
         existing_directory(self.last_source_directory.as_deref())
     }
@@ -83,7 +130,7 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::AppSettings;
+    use super::{AppSettings, ThemePreference};
     use std::fs;
 
     #[test]
@@ -110,6 +157,7 @@ mod tests {
         assert_eq!(
             stored,
             serde_json::json!({
+                "theme": "dark",
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -121,6 +169,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let source = root.path();
         let settings = AppSettings {
+            theme: ThemePreference::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };
@@ -164,5 +213,100 @@ mod tests {
         fs::remove_dir_all(&path).unwrap();
         settings.save(&path).unwrap();
         assert_eq!(AppSettings::load(&path), (settings, None));
+    }
+    #[test]
+    fn theme_preference_round_trips_and_invalid_values_preserve_directory_history() {
+        use super::ThemePreference;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let output = root.path().join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(
+            &path,
+            serde_json::json!({
+                "last_source_directory": source,
+                "last_output_directory": output,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (settings, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.source_directory(), Some(source.clone()));
+        assert_eq!(settings.output_directory(root.path()), Some(output.clone()));
+
+        fs::write(
+            &path,
+            serde_json::json!({
+                "theme": "light",
+                "last_source_directory": source,
+                "last_output_directory": output,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (settings, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(settings.theme(), ThemePreference::Light);
+        assert_eq!(settings.source_directory(), Some(source.clone()));
+        assert_eq!(settings.output_directory(root.path()), Some(output.clone()));
+
+        fs::write(
+            &path,
+            serde_json::json!({
+                "theme": "ultraviolet",
+                "last_source_directory": source,
+                "last_output_directory": output,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (settings, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.source_directory(), Some(source.clone()));
+        assert_eq!(settings.output_directory(root.path()), Some(output.clone()));
+
+        fs::write(
+            &path,
+            serde_json::json!({
+                "theme": 42,
+                "last_source_directory": source,
+                "last_output_directory": output,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (settings, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.source_directory(), Some(source.clone()));
+        assert_eq!(settings.output_directory(root.path()), Some(output.clone()));
+
+        let mut settings = settings;
+        settings.set_theme(ThemePreference::System);
+        settings.save(&path).unwrap();
+        assert_eq!(AppSettings::load(&path), (settings, None));
+    }
+
+    #[test]
+    fn resetting_appearance_keeps_remembered_directories() {
+        use super::ThemePreference;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let output = root.path().join("output");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&output).unwrap();
+        let mut settings = AppSettings::default();
+        settings.remember_source(&source.join("clip.mkv"));
+        settings.remember_output(&output.join("clip.mp4"));
+        settings.set_theme(ThemePreference::Light);
+        settings.reset_appearance();
+        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.source_directory(), Some(source));
+        assert_eq!(settings.output_directory(root.path()), Some(output));
     }
 }

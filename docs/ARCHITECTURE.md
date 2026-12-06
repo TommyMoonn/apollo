@@ -167,3 +167,10 @@ Keep source inspection, preview decoding and media processing off the UI thread.
 See [Development](DEVELOPMENT.md) for setup and [Testing](TESTING.md) for verification and artifact acceptance.
 
 GPUI Upscale sizing, encoding and output use the source-owned or fixed queue-editor `UpscaleDraft` through session-guarded actions in `src/app/upscale.rs`. The root retains custom dimension text and a quality input keyed by source session, codec and effective backend, not a separate encoder configuration. Encoder discovery remains owned by `MediaToolsDiscovery`; the form resolves the selected codec through the existing request policy and rejects stale quality edits when the effective backend changes. The sizing and pixel-format domains remain authoritative. Submission and atomic waiting-job replacement use the shared queue owner and the current per-codec capability, with revalidation at execution. Retained egui controls still serve batch and legacy regression consumers.
+
+
+## Appearance settings (U07.1)
+
+`AppSettings` remains the sole persisted preference owner alongside remembered source and output directories. Its typed theme preference defaults to Dark; unknown or non-string theme values fall back to Dark without discarding valid directory history. Writes continue through the existing atomic settings-file path.
+
+`src/ui/design.rs` resolves Dark, Light and System to the single semantic `Palette`. `ApolloRoot` owns the Settings route, persists theme mutations immediately, and subscribes once to GPUI window appearance changes so System refreshes when the native appearance changes. Explicit theme choices set GPUI's app-level window appearance where supported; platforms where that API is a no-op still use the selected in-app palette. Reset changes appearance preferences only and leaves directory history and active application work intact.

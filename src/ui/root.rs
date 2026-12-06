@@ -11,9 +11,9 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FocusHandle, Task, TextRenderingMode, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, rgba,
-    size,
+    App, Bounds, Context, ExternalPaths, FocusHandle, Subscription, Task, TextRenderingMode,
+    TitlebarOptions, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgba, size,
 };
 
 use crate::app::{
@@ -29,7 +29,7 @@ use crate::{
     },
     file_dialog::{FileDialogOwner, FileDialogStartError},
     native::{self, WindowOwner},
-    settings::{self, AppSettings},
+    settings::{self, AppSettings, ThemePreference},
 };
 
 use super::{
@@ -216,6 +216,7 @@ struct ApolloRoot {
     progress_wake: MediaProgressWakeOwner,
     // Dropping the root cancels its subscription and closes the wake receiver.
     _background_task: Task<()>,
+    _appearance_subscription: Option<Subscription>,
 }
 
 impl ApolloRoot {
@@ -295,7 +296,17 @@ impl ApolloRoot {
             wake,
             progress_wake,
             _background_task: task,
+            _appearance_subscription: None,
         };
+        cx.set_window_appearance(native_window_appearance(root.core.settings.theme()));
+        let weak = cx.weak_entity();
+        root._appearance_subscription = Some(window.observe_window_appearance(move |_, app| {
+            let _ = weak.update(app, |root, cx| {
+                if root.core.settings.theme() == ThemePreference::System {
+                    cx.notify();
+                }
+            });
+        }));
         root.retry_discovery();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -3241,6 +3252,85 @@ impl ApolloRoot {
         self.persist_changed_settings(&before);
     }
 
+    fn set_theme_preference(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
+        if self.core.settings.theme() == theme {
+            return;
+        }
+        let before = self.core.settings.clone();
+        self.core.settings.set_theme(theme);
+        cx.set_window_appearance(native_window_appearance(theme));
+        self.persist_changed_settings(&before);
+        cx.notify();
+    }
+
+    fn reset_appearance(&mut self, cx: &mut Context<Self>) {
+        if self.core.settings.theme() == ThemePreference::default() {
+            return;
+        }
+        let before = self.core.settings.clone();
+        self.core.settings.reset_appearance();
+        cx.set_window_appearance(native_window_appearance(ThemePreference::Dark));
+        self.persist_changed_settings(&before);
+        cx.notify();
+    }
+
+    fn settings_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.core.settings.theme();
+        let mut choices = Vec::with_capacity(3);
+        for (theme, label) in [
+            (ThemePreference::Dark, "Dark"),
+            (ThemePreference::Light, "Light"),
+            (ThemePreference::System, "System"),
+        ] {
+            let id = match theme {
+                ThemePreference::Dark => "theme-dark",
+                ThemePreference::Light => "theme-light",
+                ThemePreference::System => "theme-system",
+            };
+            let mut button = Button::new(id, label, Tone::Standard);
+            let callback = cx.listener(move |root, _, _, cx| {
+                root.set_theme_preference(theme, cx);
+            });
+            button.state = if selected == theme {
+                ActionState::Selected(Box::new(callback))
+            } else {
+                ActionState::Enabled(Box::new(callback))
+            };
+            choices.push(button.render(palette, window));
+        }
+
+        let mut reset = Button::new("reset-appearance", "Reset appearance", Tone::Standard);
+        if selected != ThemePreference::default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+                root.reset_appearance(cx);
+            })));
+        }
+
+        div()
+            .id("settings-appearance")
+            .flex()
+            .flex_col()
+            .gap(px(M.section))
+            .p(px(M.inset))
+            .child(components::heading("Appearance"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(M.related))
+                    .child(TextRole::Body.apply(div()).child("Theme"))
+                    .child(components::selector(choices)),
+            )
+            .child(div().h(px(M.rule)).bg(rgba(palette.separator())))
+            .child(reset.render(palette, window))
+    }
+
     fn persist_changed_settings(&mut self, before: &AppSettings) {
         if &self.core.settings != before {
             self.settings_dirty = true;
@@ -3505,7 +3595,10 @@ impl ApolloRoot {
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::DARK;
+        let palette = Palette::resolve(
+            self.core.settings.theme(),
+            window.appearance() == WindowAppearance::Light,
+        );
         let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
             None
         } else {
@@ -4078,13 +4171,7 @@ impl Render for ApolloRoot {
                     None,
                     palette,
                 ),
-                components::centered_state(
-                    components::StateIcon::Unavailable,
-                    "Settings unavailable",
-                    "Appearance and preferences are not available in the new interface yet.",
-                    None,
-                    palette,
-                ),
+                div().child(self.settings_surface(palette, window, cx)),
                 div(),
             ),
             NavigationState::QueueEdit { .. } => {
@@ -4380,6 +4467,14 @@ impl Render for ApolloRoot {
         } else {
             root
         }
+    }
+}
+
+fn native_window_appearance(theme: ThemePreference) -> Option<WindowAppearance> {
+    match theme {
+        ThemePreference::Dark => Some(WindowAppearance::Dark),
+        ThemePreference::Light => Some(WindowAppearance::Light),
+        ThemePreference::System => None,
     }
 }
 
