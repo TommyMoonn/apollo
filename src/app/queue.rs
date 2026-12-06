@@ -8,8 +8,8 @@ use crate::{
         tools::MediaTools,
     },
     queue::{
-        BatchEnqueueError, JobId, MediaQueue, QueueEnqueueError, QueueJobState, QueueMutationError,
-        QueueRunState, QueuedJob, QueuedOperation, WaitingJobMove,
+        JobId, MediaQueue, QueueEnqueueError, QueueJobState, QueueMutationError, QueueRunState,
+        QueuedJob, QueuedOperation, WaitingJobMove,
     },
 };
 use std::{
@@ -92,10 +92,11 @@ impl QueueWorkflow {
         self.scheduler.enqueue(source_identity, media, operation)
     }
 
+    #[cfg(test)]
     pub(crate) fn enqueue_batch(
         &mut self,
         requests: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
-    ) -> Result<Vec<JobId>, BatchEnqueueError> {
+    ) -> Result<Vec<JobId>, crate::queue::BatchEnqueueError> {
         self.scheduler.enqueue_batch(requests)
     }
 

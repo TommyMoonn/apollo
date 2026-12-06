@@ -1,844 +1,451 @@
-use std::{cell::Cell, path::Path};
+//! Batch workspace presentation, derived from the retained batch owner.
 
-use egui::{Align, Layout, Rect, RichText, Sense, TextStyle, Ui, UiBuilder, vec2};
+#[cfg(any(windows, test))]
+use crate::app::batch::{BatchItem, BatchReadiness, BatchSetupState, BatchSourceState};
 
-use crate::{app::Operation, media::error::MediaError};
-
-use super::{fonts, layout, media_error, media_lifecycle, theme, widgets};
-
-const TITLE: &str = "Batch setup";
-const DEFAULTS_LABEL: &str = "Edit shared settings";
-const ADD_FILES_LABEL: &str = "Add files";
-const EDIT_LABEL: &str = "Edit settings";
-const SKIP_LABEL: &str = "Skip";
-const INCLUDE_LABEL: &str = "Include";
-const BACK_LABEL: &str = "Back";
-
-use crate::app::{BatchAction, BatchAvailability, BatchItemId, BatchReadiness};
-
-impl BatchReadiness {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Inspecting => "Checking",
-            Self::Ready => "Ready",
-            Self::NeedsAttention => "Needs review",
-            Self::Incompatible => "Incompatible",
+#[cfg(any(windows, test))]
+fn status(item: &BatchItem) -> &'static str {
+    if matches!(item.source, BatchSourceState::Failed) {
+        "Couldn't open"
+    } else if !item.included {
+        "Skipped"
+    } else {
+        match item.readiness {
+            BatchReadiness::Inspecting => "Checking",
+            BatchReadiness::Ready => "Ready",
+            BatchReadiness::NeedsAttention => "Needs review",
+            BatchReadiness::Incompatible => "Incompatible",
         }
     }
 }
 
-pub struct BatchItemView<'a> {
-    pub id: BatchItemId,
-    pub source: &'a Path,
-    pub output: Option<&'a Path>,
-    pub readiness: BatchReadiness,
-    pub reason: Option<&'a str>,
-    pub included: bool,
-    pub can_edit: bool,
-    pub overridden: bool,
-    pub inspection_failed: bool,
-    pub can_toggle_included: bool,
+#[cfg(any(windows, test))]
+fn counts(batch: &BatchSetupState) -> (usize, usize) {
+    let included = batch.items.iter().filter(|item| item.included);
+    (
+        included.clone().count(),
+        included
+            .filter(|item| item.readiness == BatchReadiness::Ready)
+            .count(),
+    )
 }
 
-impl BatchItemView<'_> {
-    fn status(&self) -> &'static str {
-        if self.inspection_failed {
-            "Couldn't open"
-        } else if !self.included {
-            "Skipped"
-        } else {
-            self.readiness.label()
-        }
-    }
-}
-
-pub struct BatchFeedback<'a> {
-    pub status: Option<&'a str>,
-    pub append_error: Option<&'a MediaError>,
-    pub append_error_details_open: &'a mut bool,
-}
-
-pub fn show(
-    ui: &mut Ui,
-    operation: Operation,
-    items: &[BatchItemView<'_>],
-    availability: BatchAvailability,
-    pending_queue_count: usize,
-    queue_enabled: bool,
-    feedback: BatchFeedback<'_>,
-) -> BatchAction {
-    let action = Cell::new(BatchAction::None);
-    layout::operation_surface(
-        ui,
-        |ui| {
-            show_header(
-                ui,
-                items,
-                availability.can_configure,
-                availability.can_add_files,
-                &super::queue_count_label(pending_queue_count),
-                queue_enabled,
-                &action,
-            );
-            ui.add_space(theme::SPACING.related);
-            show_operation_switcher(ui, operation, &action);
-            ui.add_space(theme::SPACING.related);
-            let action_width = batch_action_width(ui);
-            let metadata_lines = if items.iter().any(|item| item.overridden) {
-                2.0
-            } else {
-                1.0
-            };
-            let row_height = ui.text_style_height(&TextStyle::Body)
-                + (ui.text_style_height(&fonts::technical_text_style()) + theme::SPACING.tight)
-                    * metadata_lines;
-            let row_plan = layout::batch_row_plan(
-                ui.available_width(),
-                action_width,
-                batch_state_width(ui),
-                row_height,
-            );
-            if matches!(row_plan.layout, layout::BatchRowLayout::Inline) {
-                show_column_guide(ui, row_plan);
-                ui.add_space(theme::SPACING.tight);
-            }
-            for item in items {
-                widgets::separator(ui);
-                ui.add_space(theme::SPACING.compact);
-                ui.push_id(item.id.0, |ui| {
-                    show_item(ui, item.id, item, row_plan, &action)
-                });
-                ui.add_space(theme::SPACING.compact);
-            }
-            widgets::separator(ui);
-            if let Some(error) = feedback.status {
-                ui.add_space(theme::SPACING.related);
-                let _ = widgets::inline_status(ui, error, widgets::InlineStatusKind::Error);
-            }
-            if let Some(error) = feedback.append_error {
-                ui.add_space(theme::SPACING.related);
-                media_error::show_inline(ui, error, feedback.append_error_details_open);
-            }
+#[cfg(windows)]
+mod view {
+    use super::{counts, status};
+    use crate::{
+        app::batch::{BatchItemId, BatchReadiness, BatchSetupState},
+        queue::QueuedOperation,
+        ui::{
+            components::{self, ActionState, Button, Tone},
+            design::{METRICS as M, Palette, TextRole},
         },
-        |ui| {
-            let included = items.iter().filter(|item| item.included).count();
-            let label = if included == 1 {
-                "Add 1 job to queue".to_owned()
-            } else {
-                format!("Add {included} jobs to queue")
-            };
-            if widgets::primary_button_enabled(ui, &label, availability.can_enqueue).clicked() {
-                action.set(BatchAction::Enqueue);
-            }
-            if widgets::secondary_button(ui, BACK_LABEL).clicked() {
-                action.set(BatchAction::Back);
-            }
-        },
-    );
-    action.get()
-}
-
-fn show_header(
-    ui: &mut Ui,
-    items: &[BatchItemView<'_>],
-    can_configure: bool,
-    can_add_files: bool,
-    queue_label: &str,
-    queue_enabled: bool,
-    action: &Cell<BatchAction>,
-) {
-    let included = items.iter().filter(|item| item.included).count();
-    let summary = format!("{included} of {} included", items.len());
-    let heading_width = ui
-        .painter()
-        .layout_no_wrap(
-            format!("{TITLE} {summary}"),
-            TextStyle::Heading.resolve(ui.style()),
-            theme::FOREGROUND,
-        )
-        .size()
-        .x;
-    let action_width = widgets::compact_secondary_button_intrinsic_size(ui, DEFAULTS_LABEL).x
-        + widgets::compact_secondary_button_intrinsic_size(ui, ADD_FILES_LABEL).x
-        + widgets::compact_secondary_button_intrinsic_size(ui, queue_label).x
-        + theme::SPACING.related * 2.0;
-    if heading_width + action_width + theme::SPACING.related > ui.available_width() {
-        let _ = layout::collection_heading(ui, TITLE, &summary);
-        ui.add_space(theme::SPACING.compact);
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), theme::COMPACT_CONTROL_HEIGHT),
-            Layout::right_to_left(Align::Center).with_main_wrap(true),
-            |ui| {
-                show_header_actions(
-                    ui,
-                    can_configure,
-                    can_add_files,
-                    queue_label,
-                    queue_enabled,
-                    action,
-                )
-            },
-        );
-        return;
-    }
-    layout::collection_header(
-        ui,
-        |ui| {
-            let _ = layout::collection_heading(ui, TITLE, &summary);
-        },
-        |ui| {
-            show_header_actions(
-                ui,
-                can_configure,
-                can_add_files,
-                queue_label,
-                queue_enabled,
-                action,
-            )
-        },
-    );
-}
-
-fn show_header_actions(
-    ui: &mut Ui,
-    can_configure: bool,
-    can_add_files: bool,
-    queue_label: &str,
-    queue_enabled: bool,
-    action: &Cell<BatchAction>,
-) {
-    if widgets::compact_secondary_button_enabled(ui, queue_label, queue_enabled).clicked() {
-        action.set(BatchAction::OpenQueue);
-    }
-    if widgets::compact_secondary_button_enabled(ui, ADD_FILES_LABEL, can_add_files).clicked() {
-        action.set(BatchAction::AddFiles);
-    }
-    if widgets::compact_secondary_button_enabled(ui, DEFAULTS_LABEL, can_configure).clicked() {
-        action.set(BatchAction::ConfigureDefaults);
-    }
-}
-
-fn show_operation_switcher(ui: &mut Ui, active: Operation, action: &Cell<BatchAction>) {
-    let widths = Operation::ALL
-        .map(|operation| widgets::mode_button_intrinsic_size(ui, operation.label()).x);
-    let split = !layout::workspace_switcher_fits_one_line(ui.available_width(), &widths);
-    show_operation_row(
-        ui,
-        if split {
-            &Operation::ALL[..3]
-        } else {
-            &Operation::ALL
-        },
-        active,
-        action,
-    );
-    if split {
-        ui.add_space(theme::SPACING.compact);
-        show_operation_row(ui, &Operation::ALL[3..], active, action);
-    }
-}
-
-fn show_operation_row(
-    ui: &mut Ui,
-    operations: &[Operation],
-    active: Operation,
-    action: &Cell<BatchAction>,
-) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SPACING.related;
-        for &operation in operations {
-            if widgets::mode_button(ui, operation.label(), operation == active).clicked() {
-                action.set(BatchAction::SelectOperation(operation));
-            }
-        }
-    });
-}
-
-fn show_item(
-    ui: &mut Ui,
-    index: BatchItemId,
-    item: &BatchItemView<'_>,
-    plan: layout::BatchRowPlan,
-    action: &Cell<BatchAction>,
-) {
-    match plan.layout {
-        layout::BatchRowLayout::Inline => show_inline_item(ui, index, item, plan, action),
-        layout::BatchRowLayout::Stacked => show_stacked_item(ui, index, item, plan, action),
-    }
-}
-
-fn show_inline_item(
-    ui: &mut Ui,
-    index: BatchItemId,
-    item: &BatchItemView<'_>,
-    plan: layout::BatchRowPlan,
-    action: &Cell<BatchAction>,
-) {
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), plan.row_height), Sense::hover());
-    let cells = plan.columns(row);
-    show_identity_cell(ui, cells.identity, item);
-    exact_cell(
-        ui,
-        cells.state,
-        Layout::left_to_right(Align::Center),
-        |ui| show_status(ui, item),
-    );
-    show_action_cell(ui, cells.actions, index, item, action);
-}
-
-fn show_stacked_item(
-    ui: &mut Ui,
-    index: BatchItemId,
-    item: &BatchItemView<'_>,
-    plan: layout::BatchRowPlan,
-    action: &Cell<BatchAction>,
-) {
-    let (identity, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), plan.row_height), Sense::hover());
-    show_identity_cell(ui, identity, item);
-    ui.add_space(theme::SPACING.compact);
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), theme::COMPACT_CONTROL_HEIGHT),
-        Layout::left_to_right(Align::Center),
-        |ui| show_status(ui, item),
-    );
-    ui.add_space(theme::SPACING.tight);
-    let (edit, toggle) = action_sizes(ui);
-    let (row, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), edit.y.max(toggle.y)),
-        Sense::hover(),
-    );
-    let group = Rect::from_min_max(
-        egui::pos2(row.right() - plan.action_width, row.top()),
-        row.right_bottom(),
-    );
-    show_action_cell(ui, group, index, item, action);
-}
-
-fn show_identity_cell(ui: &mut Ui, rect: Rect, item: &BatchItemView<'_>) {
-    let metadata_lines =
-        usize::from(item.output.and_then(Path::file_name).is_some()) + usize::from(item.overridden);
-    let height = ui.text_style_height(&TextStyle::Body)
-        + (ui.text_style_height(&fonts::technical_text_style()) + theme::SPACING.tight)
-            * metadata_lines as f32;
-    let identity =
-        Rect::from_center_size(rect.center(), vec2(rect.width(), height.min(rect.height())));
-    exact_cell(ui, identity, Layout::top_down(Align::Min), |ui| {
-        show_identity(ui, item)
-    });
-}
-
-fn show_identity(ui: &mut Ui, item: &BatchItemView<'_>) {
-    let file_name = item
-        .source
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let output_name = item
-        .output
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy());
-    ui.spacing_mut().item_spacing.y = theme::SPACING.tight;
-    let _ = widgets::truncated_identity(
-        ui,
-        RichText::new(file_name).text_style(TextStyle::Body),
-        item.source,
-    );
-    if let (Some(output), Some(output_name)) = (item.output, output_name) {
-        let _ = widgets::truncated_identity(
-            ui,
-            RichText::new(format!("→ {output_name}"))
-                .text_style(fonts::technical_text_style())
-                .color(theme::SECONDARY_FAINT),
-            output,
-        );
-    }
-    if item.overridden {
-        ui.add(
-            egui::Label::new(
-                RichText::new("Custom settings")
-                    .text_style(fonts::technical_text_style())
-                    .color(theme::SECONDARY_FAINT),
-            )
-            .extend()
-            .selectable(false),
-        );
-    }
-}
-
-fn show_status(ui: &mut Ui, item: &BatchItemView<'_>) {
-    let status = RichText::new(item.status())
-        .text_style(TextStyle::Button)
-        .color(theme::SECONDARY);
-    let Some(reason) = item.reason.filter(|reason| !reason.is_empty()) else {
-        ui.add(egui::Label::new(status).extend().selectable(false));
-        return;
     };
+    use gpui::{Div, Pixels, Role, Window, div, prelude::*, px, rgba};
+    use std::path::Path;
 
-    let id = ui
-        .id()
-        .with(("batch-reason", item.id.0, item.source, reason));
-    // The status is a local diagnostic link, not a navigation or browser action.
-    let response = ui
-        .scope(|ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.visuals_mut().hyperlink_color = theme::SECONDARY;
-            ui.link(status)
-        })
-        .inner;
-    if response.clicked() {
-        ui.data_mut(|data| data.insert_temp(id, true));
-    }
-    if ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false)) {
-        let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
-            ui.set_max_width(400.0);
-            ui.heading(item.status());
-            media_lifecycle::diagnostic_viewport(ui, reason);
-            widgets::secondary_button(ui, "Close").clicked()
-        });
-        if modal.inner || modal.should_close() {
-            ui.data_mut(|data| data.remove::<bool>(id));
-        }
-    }
-}
-
-fn action_sizes(ui: &Ui) -> (egui::Vec2, egui::Vec2) {
-    let edit = widgets::plain_action_slot_size(ui, EDIT_LABEL);
-    let toggle = widgets::plain_action_slot_size(ui, SKIP_LABEL)
-        .max(widgets::plain_action_slot_size(ui, INCLUDE_LABEL));
-    (edit, toggle)
-}
-
-// Allocate the complete action pair from left to right so keyboard order follows visual order.
-fn show_action_cell(
-    ui: &mut Ui,
-    rect: Rect,
-    index: BatchItemId,
-    item: &BatchItemView<'_>,
-    action: &Cell<BatchAction>,
-) {
-    let mut cell = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    cell.set_min_size(rect.size());
-    let focus_outset = theme::FOCUS_OFFSET + theme::FOCUS_STROKE_WIDTH;
-    cell.set_clip_rect(ui.clip_rect().intersect(rect.expand(focus_outset)));
-    show_item_actions(&mut cell, index, item, action);
-}
-
-fn show_item_actions(
-    ui: &mut Ui,
-    index: BatchItemId,
-    item: &BatchItemView<'_>,
-    action: &Cell<BatchAction>,
-) {
-    ui.spacing_mut().item_spacing.x = theme::INLINE_ACTION_GAP;
-    let (edit, toggle) = action_sizes(ui);
-    if item.can_edit {
-        if widgets::plain_button_sized(ui, EDIT_LABEL, edit).clicked() {
-            action.set(BatchAction::EditItem(index));
-        }
-    } else {
-        ui.allocate_space(edit);
-    }
-    if item.can_toggle_included {
-        let label = if item.included {
-            SKIP_LABEL
-        } else {
-            INCLUDE_LABEL
-        };
-        if widgets::plain_button_sized(ui, label, toggle).clicked() {
-            action.set(BatchAction::ToggleIncluded(index));
-        }
-    } else {
-        ui.allocate_space(toggle);
-    }
-}
-
-fn batch_action_width(ui: &Ui) -> f32 {
-    let (edit, toggle) = action_sizes(ui);
-    (edit.x + theme::INLINE_ACTION_GAP + toggle.x).ceil()
-}
-
-fn batch_state_width(ui: &Ui) -> f32 {
-    let width = [
+    const EDIT: &str = "Edit settings";
+    const IDENTITY_MIN_WIDTH: f32 = 180.;
+    const DETAILS: &str = "Details";
+    const TOGGLES: &[&str] = &["Skip", "Include"];
+    const STATUSES: &[&str] = &[
         "Checking",
         "Ready",
         "Needs review",
         "Incompatible",
         "Skipped",
         "Couldn't open",
-    ]
-    .into_iter()
-    .map(|label| {
-        ui.painter()
-            .layout_no_wrap(
-                label.to_owned(),
-                TextStyle::Button.resolve(ui.style()),
-                theme::SECONDARY,
+    ];
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum RowAction {
+        Details,
+        ToggleIncluded,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct BodyState {
+        pub expanded: Option<BatchItemId>,
+        pub animate: bool,
+        pub interactive: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Columns {
+        status: Pixels,
+        edit: Pixels,
+        toggle: Pixels,
+        stacked: bool,
+    }
+
+    impl Columns {
+        fn new(window: &Window) -> Self {
+            let detail =
+                Button::new("measure-details", DETAILS, Tone::Quiet).measured_width(window);
+            let status = STATUSES
+                .iter()
+                .map(|label| {
+                    let text =
+                        components::text_width(window.text_system(), TextRole::Status, label);
+                    if *label == "Checking" {
+                        text + px(M.spinner_size + M.compact)
+                    } else {
+                        text + px(M.compact) + detail
+                    }
+                })
+                .fold(px(0.), |a, b| a.max(b));
+            let edit = Button::new("measure-edit", EDIT, Tone::Standard).measured_width(window);
+            let mut toggle = Button::new("measure-toggle", TOGGLES[0], Tone::Standard);
+            toggle.alternate_labels = TOGGLES;
+            let toggle = toggle.measured_width(window);
+            let content_width = window.viewport_size().width - px(2. * (M.inset + M.rule));
+            let stacked = content_width
+                < status + edit + toggle + px(IDENTITY_MIN_WIDTH + 2. * M.related + M.action_gap);
+            Self {
+                status,
+                edit,
+                toggle,
+                stacked,
+            }
+        }
+
+        fn actions(self) -> Pixels {
+            self.edit + self.toggle + px(M.action_gap)
+        }
+    }
+
+    fn name(path: &Path) -> String {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn columns(row: Div, identity: Div, status: Div, actions: Div, plan: Columns) -> Div {
+        row.flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(M.related))
+            .when(plan.stacked, |row| {
+                row.flex_col().items_start().gap(px(M.compact))
+            })
+            .when(!plan.stacked, |row| row.items_center())
+            .child(
+                identity
+                    .when(plan.stacked, |cell| cell.w_full())
+                    .when(!plan.stacked, |cell| cell.flex_1()),
             )
-            .size()
-            .x
-    })
-    .fold(0.0, f32::max);
-    width.ceil()
+            .child(
+                status
+                    .flex()
+                    .items_center()
+                    .min_h(px(M.compact_height))
+                    .w(plan.status)
+                    .flex_shrink_0(),
+            )
+            .child(
+                actions
+                    .w(plan.actions())
+                    .flex_shrink_0()
+                    .when(plan.stacked, |cell| cell.ml_auto()),
+            )
+    }
+
+    fn column_guide(plan: Columns, palette: Palette) -> Div {
+        let label = |text: &'static str| {
+            TextRole::Secondary
+                .apply(div())
+                .text_color(rgba(palette.secondary()))
+                .child(text)
+        };
+        columns(
+            div(),
+            label("File"),
+            label("Status"),
+            label("Actions").text_right(),
+            plan,
+        )
+    }
+
+    pub(crate) fn body(
+        batch: &BatchSetupState,
+        state: BodyState,
+        palette: Palette,
+        window: &Window,
+        mut action_state: impl FnMut(BatchItemId, RowAction) -> ActionState,
+    ) -> Div {
+        if batch.items.is_empty() {
+            return components::centered_state(
+                components::StateIcon::Unavailable,
+                "No files",
+                "Add files to configure a batch.",
+                None,
+                palette,
+            );
+        }
+        let plan = Columns::new(window);
+        let show_custom = batch.items.iter().any(|item| item.overridden);
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(px(M.compact));
+        if !plan.stacked {
+            content = content.child(column_guide(plan, palette));
+        }
+        for (index, item) in batch.items.iter().enumerate() {
+            let id = item.id;
+            let source = item.path.to_string_lossy().into_owned();
+            let output = item.operation.as_ref().map(QueuedOperation::output);
+            let description = match output {
+                Some(path) => format!("Source: {source}. Destination: {}", path.display()),
+                None => format!("Source: {source}. Destination not yet available."),
+            };
+            let mut identity = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(M.tight))
+                .child(components::with_tooltip(
+                    TextRole::Body
+                        .apply(div())
+                        .id("source-name")
+                        .truncate()
+                        .child(name(&item.path)),
+                    source.clone(),
+                    palette,
+                ))
+                .child(components::with_tooltip(
+                    TextRole::Secondary
+                        .apply(div())
+                        .id("output-name")
+                        .text_color(rgba(palette.secondary()))
+                        .truncate()
+                        .child(output.map_or_else(
+                            || "No destination".to_owned(),
+                            |path| format!("→ {}", name(path)),
+                        )),
+                    output.map_or_else(
+                        || "Destination not yet available".to_owned(),
+                        |path| path.to_string_lossy().into_owned(),
+                    ),
+                    palette,
+                ));
+            if show_custom {
+                identity = identity.child(
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .min_h(px(TextRole::Secondary.resolve().line_height))
+                        .children(item.overridden.then_some("Custom settings")),
+                );
+            }
+            let reason = item
+                .reason
+                .as_deref()
+                .filter(|reason| !reason.trim().is_empty());
+            let expanded = state.expanded == Some(id) && reason.is_some();
+            let details = reason.map(|reason| {
+                let mut button = Button::new("details", DETAILS, Tone::Quiet);
+                if state.interactive {
+                    button.state = match action_state(id, RowAction::Details) {
+                        ActionState::Enabled(callback) if expanded => {
+                            ActionState::Selected(callback)
+                        }
+                        state => state,
+                    };
+                }
+                button
+                    .render(palette, window)
+                    .aria_label(format!("Details for {}", name(&item.path)))
+                    .aria_description(if expanded {
+                        format!("Collapse details: {reason}")
+                    } else {
+                        format!("Expand details: {reason}")
+                    })
+            });
+            let status = if item.readiness == BatchReadiness::Inspecting {
+                div().child(
+                    components::spinner("inspection", "Checking", palette, state.animate)
+                        .justify_start(),
+                )
+            } else {
+                components::status(None, status(item), palette, details)
+            };
+            // Edit is deliberately not available until U06.3. Reserve the slot without a control.
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(M.action_gap))
+                .child(div().w(plan.edit).flex_shrink_0());
+            if item.can_toggle_included() {
+                let mut button = Button::new(
+                    "toggle-inclusion",
+                    if item.included { "Skip" } else { "Include" },
+                    Tone::Standard,
+                );
+                button.alternate_labels = TOGGLES;
+                if state.interactive {
+                    button.state = action_state(id, RowAction::ToggleIncluded);
+                }
+                actions = actions.child(button.render(palette, window).w(plan.toggle).aria_label(
+                    format!(
+                        "{} {}",
+                        if item.included { "Skip" } else { "Include" },
+                        name(&item.path)
+                    ),
+                ));
+            } else {
+                actions = actions.child(div().w(plan.toggle).flex_shrink_0());
+            }
+            content =
+                content
+                    .when(index > 0, |content| {
+                        content.child(components::separator(palette))
+                    })
+                    .child(
+                        div()
+                            .id(("batch-item", id.0))
+                            .role(Role::Group)
+                            .aria_label(format!("{}, {}", name(&item.path), super::status(item)))
+                            .aria_description(description)
+                            .flex()
+                            .flex_col()
+                            .gap(px(M.compact))
+                            .child(columns(
+                                div().min_h(px(TextRole::Body.resolve().line_height
+                                    + M.tight
+                                    + TextRole::Secondary.resolve().line_height)),
+                                identity,
+                                status,
+                                actions.min_h(px(M.compact_height)),
+                                plan,
+                            ))
+                            .children(reason.filter(|_| expanded).map(|reason| {
+                                components::inline_message(reason.to_owned(), palette)
+                            })),
+                    );
+        }
+        if batch.has_repeated_sources() {
+            content = content.child(components::inline_message("Repeated sources are kept as separate items. Included destinations must be different.", palette));
+        }
+        if let Some(error) = &batch.error {
+            content = content.child(components::inline_message(error.clone(), palette));
+        }
+        if let Some(error) = &batch.append_error {
+            let message = [Some(error.message()), error.guidance(), error.diagnostic()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n");
+            content = content.child(components::inline_message(message, palette));
+        }
+        content
+    }
+
+    pub(crate) fn footer(batch: &BatchSetupState, palette: Palette, window: &Window) -> Div {
+        let (included, ready) = counts(batch);
+        let label = format!(
+            "Add {included} {} to queue",
+            if included == 1 { "job" } else { "jobs" }
+        );
+        let summary = format!(
+            "{included} of {} included · {ready} ready",
+            batch.items.len()
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(M.action_inset))
+            .child(components::separator(palette))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(M.action_gap))
+                    .child(
+                        TextRole::Secondary
+                            .apply(div())
+                            .text_color(rgba(palette.secondary()))
+                            .flex_1()
+                            .min_w_0()
+                            .child(summary),
+                    )
+                    .child(
+                        Button::new("batch-enqueue", &label, Tone::Primary)
+                            .render(palette, window)
+                            .aria_description("Batch submission is not yet available."),
+                    ),
+            )
+            .child(components::inline_message(
+                "Shared settings, individual settings and batch submission are not yet available.",
+                palette,
+            ))
+    }
 }
 
-fn show_column_guide(ui: &mut Ui, plan: layout::BatchRowPlan) {
-    let height = ui.text_style_height(&fonts::technical_text_style());
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let cells = plan.columns(row);
-    exact_cell(
-        ui,
-        cells.identity,
-        Layout::left_to_right(Align::Center),
-        |ui| media_lifecycle::technical_faint(ui, "Source / output"),
-    );
-    exact_cell(
-        ui,
-        cells.state,
-        Layout::left_to_right(Align::Center),
-        |ui| media_lifecycle::technical_faint(ui, "Status"),
-    );
-    exact_cell(
-        ui,
-        cells.actions,
-        Layout::right_to_left(Align::Center),
-        |ui| media_lifecycle::technical_faint(ui, "Actions"),
-    );
-}
-
-fn exact_cell(ui: &mut Ui, rect: Rect, cell_layout: Layout, add_contents: impl FnOnce(&mut Ui)) {
-    let mut cell = ui.new_child(UiBuilder::new().max_rect(rect).layout(cell_layout));
-    cell.set_min_size(rect.size());
-    cell.set_clip_rect(ui.clip_rect().intersect(rect));
-    add_contents(&mut cell);
-}
+#[cfg(windows)]
+pub(crate) use view::{BodyState, RowAction, body, footer};
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use super::*;
+    use crate::app::{BatchOrigin, Operation, batch::BatchItemId};
 
-    use super::{
-        ADD_FILES_LABEL, BatchFeedback, BatchItemView, BatchReadiness, DEFAULTS_LABEL, TITLE, show,
-    };
-    use crate::{
-        app::Operation,
-        ui::{fonts, theme},
-    };
-
-    fn output_text_baseline(output: &egui::FullOutput, text: &str) -> Option<f32> {
-        for clipped in &output.shapes {
-            let mut pending = vec![&clipped.shape];
-            while let Some(shape) = pending.pop() {
-                match shape {
-                    egui::Shape::Text(shape) if shape.galley.job.text == text => {
-                        let row = shape.galley.rows.first()?;
-                        let glyph = row.glyphs.first()?;
-                        return Some(shape.pos.y + row.pos.y + glyph.pos.y);
-                    }
-                    egui::Shape::Vec(shapes) => pending.extend(shapes.iter().rev()),
-                    _ => {}
-                }
-            }
-        }
-        None
-    }
-
-    fn output_text_rects(output: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
-        let mut rects = Vec::new();
-        for clipped in &output.shapes {
-            let mut pending = vec![&clipped.shape];
-            while let Some(shape) = pending.pop() {
-                match shape {
-                    egui::Shape::Text(shape) if shape.galley.job.text == text => {
-                        rects.push(egui::Rect::from_min_size(shape.pos, shape.galley.size()));
-                    }
-                    egui::Shape::Vec(shapes) => pending.extend(shapes.iter().rev()),
-                    _ => {}
-                }
-            }
-        }
-        rects
-    }
-
-    #[test]
-    fn batch_collection_header_aligns_title_and_summary_on_one_glyph_baseline() {
-        let paths = ["first.mp4", "second.mp4", "third.mp4"];
-        let mut ids = 0..;
-        let items = paths.map(|path| BatchItemView {
-            id: crate::app::batch::BatchItemId(ids.next().unwrap()),
-            source: Path::new(path),
-            output: None,
-            readiness: BatchReadiness::Ready,
+    fn item(
+        id: usize,
+        readiness: BatchReadiness,
+        included: bool,
+        source: BatchSourceState,
+    ) -> BatchItem {
+        BatchItem {
+            id: BatchItemId(id),
+            path: format!("file-{id}.mkv").into(),
+            included,
+            source,
+            operation: None,
+            readiness,
             reason: None,
-            included: true,
-            can_edit: true,
             overridden: false,
-            inspection_failed: false,
-            can_toggle_included: true,
-        });
-        let context = egui::Context::default();
-        fonts::install(&context);
-        theme::install(&context);
-        let mut output = context.run_ui(Default::default(), |ui| {
-            ui.set_width(760.0);
-            let _ = show(
-                ui,
-                Operation::Remux,
-                &items,
-                crate::app::BatchAvailability {
-                    can_configure: true,
-                    can_add_files: true,
-                    can_enqueue: true,
-                },
-                0,
-                true,
-                BatchFeedback {
-                    status: None,
-                    append_error: None,
-                    append_error_details_open: &mut false,
-                },
-            );
-        });
-
-        let title_baseline = output_text_baseline(&output, TITLE).unwrap();
-        let summary_baseline = output_text_baseline(&output, "3 of 3 included").unwrap();
-        assert!(output_text_baseline(&output, DEFAULTS_LABEL).is_some());
-        assert!(output_text_baseline(&output, ADD_FILES_LABEL).is_some());
-        output.textures_delta.clear();
-
-        assert!(
-            (title_baseline - summary_baseline).abs() <= 1.0,
-            "title baseline={title_baseline}, summary baseline={summary_baseline}"
-        );
+        }
     }
 
     #[test]
-    fn wide_batch_rows_share_status_and_action_anchors_for_long_identities() {
-        let paths = [
-            "a.mp4",
-            "a-medium-length-source-name.mp4",
-            "an-extremely-long-source-name-that-must-truncate-inside-the-flexible-identity-column.mp4",
-        ];
-        let mut ids = 0..;
-        let items = paths.map(|path| BatchItemView {
-            id: crate::app::batch::BatchItemId(ids.next().unwrap()),
-            source: Path::new(path),
-            output: Some(Path::new(
-                "equally-long-output-name-that-must-also-truncate.mkv",
-            )),
-            readiness: BatchReadiness::Ready,
-            reason: None,
-            included: true,
-            can_edit: true,
-            overridden: false,
-            inspection_failed: false,
-            can_toggle_included: true,
-        });
-        let context = egui::Context::default();
-        fonts::install(&context);
-        theme::install(&context);
-        let mut output = context.run_ui(Default::default(), |ui| {
-            ui.set_width(730.0);
-            let _ = show(
-                ui,
-                Operation::Remux,
-                &items,
-                crate::app::BatchAvailability {
-                    can_configure: true,
-                    can_add_files: true,
-                    can_enqueue: true,
-                },
-                0,
-                true,
-                BatchFeedback {
-                    status: None,
-                    append_error: None,
-                    append_error_details_open: &mut false,
-                },
-            );
-        });
-
-        let ready = output_text_rects(&output, "Ready");
-        let exclude = output_text_rects(&output, "Skip");
-        assert_eq!(ready.len(), 3);
-        assert_eq!(exclude.len(), 3);
-        assert!(
-            ready
-                .iter()
-                .all(|rect| (rect.left() - ready[0].left()).abs() <= 1.0)
+    fn failed_inspection_is_distinct_from_user_exclusion_and_counts_exclude_skipped() {
+        let failed = item(
+            0,
+            BatchReadiness::Incompatible,
+            false,
+            BatchSourceState::Failed,
         );
-        assert!(
-            exclude
-                .iter()
-                .all(|rect| (rect.right() - exclude[0].right()).abs() <= 1.0)
+        let checking = item(
+            1,
+            BatchReadiness::Inspecting,
+            true,
+            BatchSourceState::Inspecting,
         );
-        assert!(output_text_rects(&output, "Source / output").len() == 1);
-        assert!(output_text_rects(&output, "Status").len() == 1);
-        assert!(output_text_rects(&output, "Actions").len() == 1);
-        output.textures_delta.clear();
-    }
-
-    #[test]
-    fn diagnostic_status_opens_reason_on_click_without_a_details_action() {
-        let reason = "No audio tracks.";
-        let item = BatchItemView {
-            id: crate::app::BatchItemId(0),
-            source: Path::new("silent.mp4"),
-            output: None,
-            readiness: BatchReadiness::NeedsAttention,
-            reason: Some(reason),
-            included: true,
-            can_edit: true,
-            overridden: false,
-            inspection_failed: false,
-            can_toggle_included: true,
-        };
-        let context = egui::Context::default();
-        fonts::install(&context);
-        theme::install(&context);
-        let render = |events| {
-            let mut output = context.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_width(730.0);
-                    let _ = show(
-                        ui,
-                        Operation::AudioExtract,
-                        std::slice::from_ref(&item),
-                        crate::app::BatchAvailability {
-                            can_configure: true,
-                            can_add_files: true,
-                            can_enqueue: false,
-                        },
-                        0,
-                        true,
-                        BatchFeedback {
-                            status: None,
-                            append_error: None,
-                            append_error_details_open: &mut false,
-                        },
-                    );
-                },
-            );
-            output.textures_delta.clear();
-            output
-        };
-        fn status_underlined(shape: &egui::Shape) -> bool {
-            match shape {
-                egui::Shape::Text(text) => {
-                    text.galley.job.text == "Needs review" && text.underline.width > 0.0
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().any(status_underlined),
-                _ => false,
-            }
-        }
-        let underlined = |output: &egui::FullOutput| {
-            output
-                .shapes
-                .iter()
-                .any(|shape| status_underlined(&shape.shape))
-        };
-        let idle = render(vec![]);
-        let status = output_text_rects(&idle, "Needs review")[0].center();
-        assert!(output_text_rects(&idle, "Details").is_empty());
-        assert!(output_text_rects(&idle, "1 included file needs review or inspection.").is_empty());
-        assert!(output_text_rects(&idle, reason).is_empty());
-        assert!(!underlined(&idle));
-        let hovered = render(vec![egui::Event::PointerMoved(status)]);
-        assert!(underlined(&hovered));
-        assert_eq!(
-            hovered.platform_output.cursor_icon,
-            egui::CursorIcon::PointingHand
+        let mut skipped = item(
+            2,
+            BatchReadiness::Ready,
+            false,
+            BatchSourceState::Inspecting,
         );
-        for pressed in [true, false] {
-            render(vec![egui::Event::PointerButton {
-                pos: status,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            }]);
-        }
-        let opened = render(vec![]);
-        assert!(!output_text_rects(&opened, reason).is_empty());
-        assert!(!output_text_rects(&opened, "Close").is_empty());
-    }
-
-    #[test]
-    fn mixed_batch_rows_keep_status_and_toggle_slots_aligned() {
-        use super::{action_sizes, batch_action_width, batch_state_width, show_item};
-        use crate::app::{BatchAction, BatchItemId};
-        use crate::ui::layout;
-        use std::cell::Cell;
-        let mut item = BatchItemView {
-            id: BatchItemId(0),
-            source: Path::new("a-very-long-source-name-that-must-truncate-inside-its-own-cell.mp4"),
-            output: Some(Path::new(
-                "a-very-long-output-name-that-must-truncate-inside-its-own-cell.mkv",
-            )),
-            readiness: BatchReadiness::NeedsAttention,
-            reason: Some("A detailed reason that must not occupy the status column"),
-            included: true,
-            can_edit: true,
-            overridden: true,
-            inspection_failed: false,
-            can_toggle_included: true,
+        assert_eq!(status(&failed), "Couldn't open");
+        assert_eq!(status(&checking), "Checking");
+        assert_eq!(status(&skipped), "Skipped");
+        skipped.included = true;
+        assert_eq!(status(&skipped), "Ready");
+        let batch = BatchSetupState {
+            origin: BatchOrigin::NoSource,
+            operation: Operation::Remux,
+            defaults: None,
+            items: vec![failed, checking, skipped],
+            error: None,
+            append_error: None,
         };
-        for width in [
-            layout::MAX_CONTENT_WIDTH,
-            layout::MINIMUM_CONTENT_SIZE.x - 2.0 * f32::from(layout::CONTENT_PADDING),
-        ] {
-            let context = egui::Context::default();
-            fonts::install(&context);
-            theme::install(&context);
-            let render = |item: &BatchItemView<'_>| {
-                let mut output = context.run_ui(Default::default(), |ui| {
-                    ui.set_width(width);
-                    let plan = layout::batch_row_plan(
-                        width,
-                        batch_action_width(ui),
-                        batch_state_width(ui),
-                        60.0,
-                    );
-                    let (_, toggle) = action_sizes(ui);
-                    assert!(
-                        toggle.x
-                            >= crate::ui::widgets::plain_button_intrinsic_size(ui, "Include").x
-                    );
-                    show_item(ui, item.id, item, plan, &Cell::new(BatchAction::None));
-                });
-                output.textures_delta.clear();
-                output
-            };
-            item.included = true;
-            let included = render(&item);
-            let status = output_text_rects(&included, "Needs review")[0];
-            let edit = output_text_rects(&included, "Edit settings")[0];
-            let skip = output_text_rects(&included, "Skip")[0];
-            assert!(
-                status.right() <= edit.left(),
-                "{width}: {status:?}, {edit:?}"
-            );
-            assert!(output_text_rects(&included, "Details").is_empty());
-            assert!(edit.right() <= skip.left());
-            item.included = false;
-            let skipped = render(&item);
-            let include = output_text_rects(&skipped, "Include")[0];
-            let edit_after = output_text_rects(&skipped, "Edit settings")[0];
-            assert!(
-                (skip.center() - include.center()).length() <= 1.0,
-                "{width}: {skip:?}, {include:?}"
-            );
-            assert!((edit.center() - edit_after.center()).length() <= 1.0);
-            assert_eq!(output_text_rects(&skipped, "Skipped").len(), 1);
-            assert!(output_text_rects(&skipped, "Details").is_empty());
-        }
+        assert_eq!(counts(&batch), (2, 1));
     }
 }

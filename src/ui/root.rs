@@ -33,7 +33,7 @@ use crate::{
 };
 
 use super::{
-    DEFAULT_WINDOW_DIMENSIONS, MINIMUM_CONTENT_DIMENSIONS,
+    DEFAULT_WINDOW_DIMENSIONS, MINIMUM_CONTENT_DIMENSIONS, batch,
     components::{self, ActionState, Button, ProgressState, Tone},
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY},
     file_intake,
@@ -168,9 +168,11 @@ struct ApolloRoot {
     queue_cancel_confirming: bool,
     queue_cancel_focus: FocusHandle,
     queue_back_focus: FocusHandle,
+    batch_add_focus: FocusHandle,
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
     expanded_failure: Option<JobId>,
+    batch_details: Option<crate::app::BatchItemId>,
     finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
     picker_focus: Option<FocusHandle>,
@@ -254,9 +256,11 @@ impl ApolloRoot {
             queue_cancel_confirming: false,
             queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             queue_back_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            batch_add_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             waiting_focus: HashMap::new(),
             finished_focus: HashMap::new(),
             expanded_failure: None,
+            batch_details: None,
             finished_error: None,
             exit: ExitState::Open,
             wake,
@@ -300,6 +304,33 @@ impl ApolloRoot {
                 NavigationState::NoSource | NavigationState::SourceWorkspace { .. }
             )
             && self.core.can_accept_source_paths()
+    }
+
+    fn can_append_batch_files(&self) -> bool {
+        self.can_navigate()
+            && self.core.navigation() == NavigationState::BatchSetup
+            && self.core.discovery.ready().is_some()
+            && self
+                .core
+                .batch_availability()
+                .is_some_and(|availability| availability.can_add_files)
+    }
+
+    fn can_drop_files(&self) -> bool {
+        self.can_open_files() || self.can_add_queue_files() || self.can_append_batch_files()
+    }
+
+    fn add_batch_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_append_batch_files() {
+            self.start_file_dialog(
+                FileDialogRequest::OpenSources {
+                    initial_directory: None,
+                    target: DialogTarget::BatchAppend,
+                },
+                window,
+                cx,
+            );
+        }
     }
 
     fn can_add_queue_files(&self) -> bool {
@@ -602,16 +633,21 @@ impl ApolloRoot {
         let Some(DropContext::Eligible(origin)) = self.drag_origin.take() else {
             return;
         };
-        if !self.can_open_files() || !origin.is_current(&self.core) {
+        if !self.can_drop_files() || !origin.is_current(&self.core) {
             return;
         }
-        let before = self.core.settings.clone();
-        let wake = self.wake.clone();
-        self.core
-            .accept_source_paths(origin, paths.paths().to_vec(), move || {
-                background::notify(&wake)
-            });
-        self.persist_changed_settings(&before);
+        let target = if self.core.navigation() == NavigationState::BatchSetup {
+            DialogTarget::BatchAppend
+        } else {
+            DialogTarget::BatchInput
+        };
+        self.apply_dialog(
+            origin,
+            FileDialogCompletion {
+                target,
+                outcome: DialogOutcome::SelectedMany(paths.paths().to_vec()),
+            },
+        );
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -669,6 +705,7 @@ impl ApolloRoot {
             }
             NavigationState::BatchSetup => {
                 self.core.finish_batch_setup();
+                self.batch_details = None;
             }
             _ => return,
         }
@@ -2742,8 +2779,14 @@ impl ApolloRoot {
     fn apply_dialog(&mut self, origin: InputDialogOrigin, completion: FileDialogCompletion) {
         let before = self.core.settings.clone();
         let wake = self.wake.clone();
+        let previous = self.core.navigation();
         self.core
             .settle_native_dialog(origin, completion, move || background::notify(&wake));
+        if previous != NavigationState::BatchSetup
+            && self.core.navigation() == NavigationState::BatchSetup
+        {
+            self.batch_details = None;
+        }
         self.persist_changed_settings(&before);
     }
 
@@ -2792,7 +2835,16 @@ impl ApolloRoot {
         if let Some(focus) = self.picker_focus.take() {
             if self.exit == ExitState::Open {
                 // Restore the initiating control when still actionable; otherwise use the root.
-                if self.can_open_files() || self.can_add_queue_files() || focus != self.open_focus {
+                if self.core.navigation() == NavigationState::BatchSetup {
+                    if self.can_append_batch_files() {
+                        window.focus(&self.batch_add_focus, cx);
+                    } else {
+                        window.focus(&self.focus, cx);
+                    }
+                } else if self.can_open_files()
+                    || self.can_add_queue_files()
+                    || focus != self.open_focus
+                {
                     window.focus(&focus, cx);
                 } else {
                     window.focus(&self.focus, cx);
@@ -3195,43 +3247,123 @@ impl Render for ApolloRoot {
                 }
             }
             NavigationState::BatchSetup => {
-                let count = self
-                    .core
-                    .batch_setup
-                    .as_ref()
-                    .map_or(0, |batch| batch.items.len());
-                let surface = if self.core.batch_inspecting() {
-                    components::centered_spinner(
-                        "batch-inspection",
-                        "Checking files",
-                        palette,
-                        animate,
+                let interactive = self.can_navigate();
+                let mut add = Button::new("batch-add-files", "Add files", Tone::Standard);
+                add.alternate_labels = &["Add files"];
+                if self.file_dialog.is_pending() {
+                    add.state = ActionState::Busy;
+                } else if self.can_append_batch_files() {
+                    add.state =
+                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                            window.focus(&root.batch_add_focus, cx);
+                            root.add_batch_files(window, cx);
+                        })));
+                }
+                let add = add.render(palette, window);
+                let add = if self.can_append_batch_files() {
+                    add.track_focus(&self.batch_add_focus)
+                } else {
+                    add
+                };
+                let identity = shell::header_row(
+                    Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                    "Batch setup",
+                    TextRole::PageTitle,
+                    None,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(M.action_gap))
+                        .child(add)
+                        .child(shell::navigation_actions(queue, settings, palette, window)),
+                    palette,
+                );
+                if let Some(batch) = self.core.batch_setup.as_ref() {
+                    let selector = components::selector(Operation::ALL.map(|operation| {
+                        let mut button =
+                            Button::new(operation.label(), operation.label(), Tone::Standard);
+                        if interactive {
+                            let select = Box::new(cx.listener(move |root, _, _, cx| {
+                                if root.can_navigate()
+                                    && root.core.navigation() == NavigationState::BatchSetup
+                                {
+                                    root.core.select_batch_operation(operation);
+                                    root.batch_details = None;
+                                    cx.notify();
+                                }
+                            }));
+                            button.state = if operation == batch.operation {
+                                ActionState::Selected(select)
+                            } else {
+                                ActionState::Enabled(select)
+                            };
+                        }
+                        button.render(palette, window)
+                    }));
+                    let defaults =
+                        Button::new("batch-defaults", "Edit shared settings", Tone::Standard)
+                            .render(palette, window)
+                            .aria_description("Shared settings are not yet available.");
+                    let toolbar = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(M.related))
+                        .child(selector)
+                        .child(defaults.ml_auto());
+                    (
+                        shell::header(identity, Some(toolbar), palette),
+                        batch::body(
+                            batch,
+                            batch::BodyState {
+                                expanded: self.batch_details,
+                                animate,
+                                interactive,
+                            },
+                            palette,
+                            window,
+                            |id, action| {
+                                ActionState::Enabled(Box::new(cx.listener(
+                                    move |root, _, _, cx| {
+                                        if !root.can_navigate()
+                                            || root.core.navigation() != NavigationState::BatchSetup
+                                        {
+                                            return;
+                                        }
+                                        match action {
+                                            batch::RowAction::ToggleIncluded => {
+                                                root.core.toggle_batch_item(id)
+                                            }
+                                            batch::RowAction::Details => {
+                                                root.batch_details =
+                                                    if root.batch_details == Some(id) {
+                                                        None
+                                                    } else {
+                                                        Some(id)
+                                                    };
+                                            }
+                                        }
+                                        cx.notify();
+                                    },
+                                )))
+                            },
+                        ),
+                        batch::footer(batch, palette, window),
                     )
                 } else {
-                    components::centered_state(
-                        components::StateIcon::Unavailable,
-                        "Batch setup unavailable",
-                        "Batch configuration and submission have not been migrated yet.",
-                        None,
-                        palette,
-                    )
-                };
-                (
-                    shell::header(
-                        shell::header_row(
-                            Some(back.render_icon(components::ActionIcon::Back, palette, window)),
-                            format!("{count} files selected"),
-                            TextRole::PageTitle,
+                    (
+                        shell::header(identity, None, palette),
+                        components::centered_state(
+                            components::StateIcon::Unavailable,
+                            "No batch",
+                            "Return to file selection and choose multiple files.",
                             None,
-                            shell::navigation_actions(queue, settings, palette, window),
                             palette,
                         ),
-                        None,
-                        palette,
-                    ),
-                    surface,
-                    div(),
-                )
+                        div(),
+                    )
+                }
             }
             NavigationState::Queue { .. } => {
                 let ids: HashSet<_> = self
@@ -3615,6 +3747,7 @@ impl Render for ApolloRoot {
                         NavigationState::Queue { .. }
                             | NavigationState::Settings { .. }
                             | NavigationState::QueueEdit { .. }
+                            | NavigationState::BatchSetup
                     )
                     && root.can_navigate()
                 {
@@ -3643,7 +3776,7 @@ impl Render for ApolloRoot {
                 |root, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
                     if root.drag_origin.is_none() {
                         root.drag_origin = Some(
-                            if root.can_open_files() && !event.drag(cx).paths().is_empty() {
+                            if root.can_drop_files() && !event.drag(cx).paths().is_empty() {
                                 DropContext::Eligible(InputDialogOrigin::capture(&root.core))
                             } else {
                                 DropContext::Blocked
@@ -3661,7 +3794,7 @@ impl Render for ApolloRoot {
             Some(DropContext::Blocked) => false,
             None => true,
         };
-        if self.can_open_files() && valid_drag {
+        if self.can_drop_files() && valid_drag {
             root.drag_over::<ExternalPaths>(move |style, paths, _, _| {
                 if paths.paths().is_empty() {
                     style

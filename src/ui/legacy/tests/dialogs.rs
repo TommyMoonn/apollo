@@ -507,24 +507,9 @@ fn batch_append_picker_failure_is_visible_and_never_leaks_to_intake() {
             if error.kind() == MediaErrorKind::FilePickerUnavailable
                 && error.diagnostic() == Some("native picker diagnostic")
     ));
-    let context = egui::Context::default();
-    fonts::install(&context);
-    theme::install(&context);
-    let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
-    output.textures_delta.clear();
-    assert!(output_contains_text(
-        &output,
-        "The file picker could not be opened."
-    ));
-
     assert!(app.finish_batch_setup());
     assert!(app.core.source.error().is_none());
-    let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
-    output.textures_delta.clear();
-    assert!(!output_contains_text(
-        &output,
-        "The file picker could not be opened."
-    ));
+    assert!(app.core.batch_setup.is_none());
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -557,7 +542,6 @@ fn batch_append_picker_respects_cancellation_and_original_batch_identity() {
         )),
     });
     app.core.show_batch_setup();
-    app.batch_append_error_details_open = true;
     let before = app.core.batch_setup.clone();
 
     app.settle_file_dialog(FileDialogCompletion {
@@ -566,7 +550,6 @@ fn batch_append_picker_respects_cancellation_and_original_batch_identity() {
     });
 
     assert_eq!(app.core.batch_setup, before);
-    assert!(app.batch_append_error_details_open);
     assert!(app.core.source.error().is_none());
     assert!(app.core.queue.scheduler().jobs().is_empty());
     let selected_directory = directory.join("additional");

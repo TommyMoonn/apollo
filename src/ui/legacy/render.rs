@@ -125,10 +125,8 @@ impl ApolloApp {
                 self.show_batch_edit(ui);
                 return;
             }
-            NavigationState::BatchSetup => {
-                self.show_batch_setup(ui);
-                return;
-            }
+            // The GPUI batch workspace replaced this retained paint surface in U06.1.
+            NavigationState::BatchSetup => return,
             NavigationState::QueueEdit { .. } => {
                 self.show_queue_edit(ui);
                 return;

@@ -462,6 +462,7 @@ fn inspection_append_and_atomic_enqueue_preserve_item_identity() {
         .remux
         .set_custom_output_path(output.clone());
     assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_repeated_sources());
     let retained = app.batch_setup.as_ref().unwrap().items[1].clone();
     let alias = first_dir.join(".").join(first.file_name().unwrap());
     assert!(
@@ -487,6 +488,7 @@ fn inspection_append_and_atomic_enqueue_preserve_item_identity() {
     settle_inspections(&mut app, &wake_rx);
     let batch = app.batch_setup.as_ref().unwrap();
     assert_eq!(batch.items.len(), 5);
+    assert!(batch.has_repeated_sources());
     assert_eq!(batch.items[1], retained);
     assert_eq!(batch.items[2].id, BatchItemId(2));
     assert!(!app.batch_availability().unwrap().can_enqueue);
@@ -548,6 +550,44 @@ fn inspection_append_and_atomic_enqueue_preserve_item_identity() {
     for directory in [first_dir, failed_dir, last_dir] {
         fs::remove_dir_all(directory).unwrap();
     }
+}
+
+#[test]
+fn append_worker_start_failure_preserves_rows_and_feedback_across_readiness_refresh() {
+    let (first_dir, first) = temp_file("append-start-first");
+    let (second_dir, second) = temp_file("append-start-second");
+    let mut app = app();
+    let (wake_tx, wake_rx) = mpsc::channel();
+    assert!(
+        app.start_batch_paths_with(vec![first.clone(), second.clone()], |paths| {
+            BatchInspectionOwner::spawn_with(
+                paths,
+                move || {
+                    let _ = wake_tx.send(());
+                },
+                inspected,
+            )
+        })
+    );
+    settle_inspections(&mut app, &wake_rx);
+    app.toggle_batch_item(BatchItemId(0));
+    let before = app.batch_setup.as_ref().unwrap().items.clone();
+    assert!(
+        !app.append_batch_paths_with(vec![first], |_| Err(std::io::Error::other(
+            "fixture worker unavailable"
+        )))
+    );
+    app.refresh_batch_admission();
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert_eq!(batch.items, before);
+    assert!(batch.append_error.as_ref().is_some_and(|error| {
+        error
+            .diagnostic()
+            .is_some_and(|diagnostic| diagnostic.contains("fixture worker unavailable"))
+    }));
+    assert!(app.batch_availability().unwrap().can_add_files);
+    fs::remove_dir_all(first_dir).unwrap();
+    fs::remove_dir_all(second_dir).unwrap();
 }
 
 #[test]

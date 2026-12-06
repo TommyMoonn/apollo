@@ -310,10 +310,12 @@ impl Application {
         self.refresh_batch_admission();
     }
 
+    #[cfg(test)]
     pub(crate) fn show_batch_edit(&mut self) {
         self.set_navigation(NavigationState::BatchEdit);
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn return_from_batch(&mut self, origin: BatchOrigin) {
         match origin {
             BatchOrigin::NoSource => self.show_no_source(),
@@ -324,6 +326,7 @@ impl Application {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn complete_batch(&mut self, origin: BatchOrigin) {
         self.show_queue(match origin {
             BatchOrigin::NoSource => ShellOrigin::NoSource,

@@ -7,7 +7,7 @@ pub(crate) mod audio_mix;
 #[cfg(any(windows, test))]
 pub(crate) mod background;
 pub(crate) mod batch;
-pub use batch::{BatchAction, BatchAvailability, BatchItemId, BatchReadiness};
+pub use batch::{BatchAvailability, BatchItemId, BatchReadiness};
 pub(crate) mod dialogs;
 pub(crate) mod discovery;
 pub(crate) mod editor;

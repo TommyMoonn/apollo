@@ -49,10 +49,6 @@ pub const OUTPUT_FILENAME_MIN_INLINE_WIDTH: f32 = 180.0;
 /// Minimum title/metadata width retained beside an inline Audio Mix gain control.
 pub const TRACK_TEXT_MIN_INLINE_WIDTH: f32 = 240.0;
 
-/// Batch row identity and height bounds.
-pub const BATCH_IDENTITY_MIN_WIDTH: f32 = 180.0;
-pub const BATCH_ROW_HEIGHT: f32 = 44.0;
-
 /// Narrow focal width used by Audio Mix running and terminal surfaces.
 pub const FOCUS_CONTENT_MAX_WIDTH: f32 = 470.0;
 
@@ -139,50 +135,6 @@ pub enum OutputRowLayout {
 pub enum TrackRowLayout {
     Inline,
     Stacked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BatchRowLayout {
-    Inline,
-    Stacked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BatchRowPlan {
-    pub layout: BatchRowLayout,
-    pub row_height: f32,
-    pub identity_width: f32,
-    pub state_width: f32,
-    pub action_width: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BatchRowColumns {
-    pub identity: Rect,
-    pub state: Rect,
-    pub actions: Rect,
-}
-
-impl BatchRowPlan {
-    pub fn columns(self, row: Rect) -> BatchRowColumns {
-        debug_assert_eq!(self.layout, BatchRowLayout::Inline);
-        let gap = theme::SPACING.related;
-        let identity = Rect::from_min_size(row.min, vec2(self.identity_width, row.height()));
-        let state = Rect::from_min_size(
-            identity.right_top() + vec2(gap, 0.0),
-            vec2(self.state_width, row.height()),
-        );
-        let actions = Rect::from_min_size(
-            state.right_top() + vec2(gap, 0.0),
-            vec2(self.action_width, row.height()),
-        );
-        debug_assert!((actions.right() - row.right()).abs() <= 0.5);
-        BatchRowColumns {
-            identity,
-            state,
-            actions,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -659,30 +611,6 @@ pub fn field_pair_layout(available_width: f32) -> FieldPairLayout {
     }
 }
 
-pub fn batch_row_plan(
-    available_width: f32,
-    action_width: f32,
-    state_width: f32,
-    row_height: f32,
-) -> BatchRowPlan {
-    let available_width = safe_dimension(available_width);
-    let action_width = safe_dimension(action_width);
-    let fixed_width = state_width + action_width + 2.0 * theme::SPACING.related;
-    let identity_width = (available_width - fixed_width).max(0.0);
-    let layout = if identity_width >= BATCH_IDENTITY_MIN_WIDTH {
-        BatchRowLayout::Inline
-    } else {
-        BatchRowLayout::Stacked
-    };
-    BatchRowPlan {
-        layout,
-        row_height: row_height.max(BATCH_ROW_HEIGHT),
-        identity_width,
-        state_width,
-        action_width,
-    }
-}
-
 /// Intrinsic bounds of an action group for the selected responsive arrangement.
 ///
 /// The group size is derived only from intrinsic action sizes and the supplied shared gap. It does
@@ -828,13 +756,12 @@ fn safe_dimension(value: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use egui::{Rect, Vec2, pos2};
+    use egui::Vec2;
 
     use super::{
-        ACTION_BAR_VERTICAL_PADDING, ActionLayout, BATCH_IDENTITY_MIN_WIDTH, BATCH_ROW_HEIGHT,
-        BatchRowLayout, CONTENT_PADDING, FOCUS_CONTENT_MAX_WIDTH, FOCUS_CONTENT_MIN_HEIGHT,
-        FieldPairLayout, LIVE_PREVIEW_MAX_HEIGHT, LIVE_PREVIEW_MAX_WIDTH, MAX_CONTENT_WIDTH,
-        MINIMUM_CONTENT_SIZE, OutputRowLayout, action_layout, batch_row_plan,
+        ACTION_BAR_VERTICAL_PADDING, ActionLayout, CONTENT_PADDING, FOCUS_CONTENT_MAX_WIDTH,
+        FOCUS_CONTENT_MIN_HEIGHT, FieldPairLayout, LIVE_PREVIEW_MAX_HEIGHT, LIVE_PREVIEW_MAX_WIDTH,
+        MAX_CONTENT_WIDTH, MINIMUM_CONTENT_SIZE, OutputRowLayout, action_layout,
         bounded_content_width, centered_action_group, field_pair_layout, focus_content,
         live_preview_size, operation_surface, output_row_plan, surface_fade,
         workspace_switcher_fits_one_line,
@@ -870,34 +797,6 @@ mod tests {
         );
         assert_eq!(live_preview_size(f32::NAN, [320, 180]), Vec2::ZERO);
         assert_eq!(live_preview_size(674.0, [0, 180]), Vec2::ZERO);
-    }
-
-    #[test]
-    fn batch_rows_keep_shared_bounded_cells_and_stack_at_narrow_width() {
-        let action_width = 128.0;
-        let wide = batch_row_plan(620.0, action_width, 150.0, BATCH_ROW_HEIGHT);
-        assert_eq!(wide.layout, BatchRowLayout::Inline);
-        assert_eq!(wide.action_width, action_width);
-        assert!(wide.identity_width >= BATCH_IDENTITY_MIN_WIDTH);
-
-        let row = Rect::from_min_size(pos2(8.0, 12.0), Vec2::new(620.0, BATCH_ROW_HEIGHT));
-        let columns = wide.columns(row);
-        let cells = [columns.identity, columns.state, columns.actions];
-        assert!(
-            cells
-                .iter()
-                .all(|cell| cell.is_positive() && row.contains_rect(*cell))
-        );
-        assert!(
-            cells
-                .windows(2)
-                .all(|pair| pair[0].right() <= pair[1].left())
-        );
-
-        assert_eq!(
-            batch_row_plan(420.0, action_width, 150.0, BATCH_ROW_HEIGHT).layout,
-            BatchRowLayout::Stacked
-        );
     }
 
     #[test]

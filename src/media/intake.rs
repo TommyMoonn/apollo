@@ -61,6 +61,11 @@ pub struct SourceIdentity {
 }
 
 impl SourceIdentity {
+    #[cfg(any(windows, test))]
+    pub(crate) fn canonical_path(&self) -> &Path {
+        &self.canonical_path
+    }
+
     pub(crate) fn read(path: &Path) -> Result<Self, MediaIntakeError> {
         let metadata = fs::metadata(path).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => MediaIntakeError::Missing,

@@ -88,7 +88,6 @@ impl ApolloApp {
             (DialogTarget::BatchAppend, DialogOutcome::Failed(diagnostic)) => {
                 self.core
                     .set_batch_append_error(MediaError::file_picker_unavailable(diagnostic));
-                self.batch_append_error_details_open = false;
             }
             (DialogTarget::BatchInput, DialogOutcome::Failed(diagnostic)) => {
                 self.core

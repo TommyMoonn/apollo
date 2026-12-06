@@ -28,18 +28,6 @@ fn secondary_copy_text_style() -> TextStyle {
     TextStyle::Small
 }
 
-pub(super) fn technical_faint(ui: &mut Ui, text: &str) {
-    ui.add(
-        Label::new(
-            RichText::new(text)
-                .text_style(fonts::technical_text_style())
-                .color(theme::SECONDARY_FAINT),
-        )
-        .selectable(false)
-        .wrap(),
-    );
-}
-
 pub(super) fn diagnostic_viewport(ui: &mut Ui, text: &str) {
     ScrollArea::vertical()
         .max_height(layout::DIAGNOSTIC_MAX_HEIGHT)

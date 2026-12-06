@@ -37,20 +37,6 @@ pub struct BatchAvailability {
     pub can_enqueue: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BatchAction {
-    SelectOperation(Operation),
-    ConfigureDefaults,
-    OpenQueue,
-    AddFiles,
-    EditItem(BatchItemId),
-    ToggleIncluded(BatchItemId),
-    Enqueue,
-    Back,
-    #[default]
-    None,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BatchSourceState {
     Inspecting,
@@ -123,6 +109,12 @@ pub(crate) struct BatchInspectionSession {
     item_ids: Vec<BatchItemId>,
 }
 
+// The editor model remains shared by the retained batch editor and its regression tests.
+// GPUI entry is added in U06.2 and U06.3.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "Batch editor entry is pending U06.2 and U06.3")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BatchEditTarget {
     Defaults,
@@ -149,10 +141,12 @@ impl DerefMut for BatchEditState {
 }
 
 impl BatchItem {
+    #[cfg(any(windows, test))]
     pub(crate) fn can_toggle_included(&self) -> bool {
         matches!(self.source, BatchSourceState::Ready { .. })
     }
 
+    #[cfg(test)]
     pub(crate) fn can_edit(&self) -> bool {
         self.can_toggle_included()
             && matches!(
@@ -171,12 +165,29 @@ impl BatchItem {
 }
 
 impl BatchSetupState {
+    /// Repeated inputs are intentional independent items; warn rather than discard them.
+    #[cfg(any(windows, test))]
+    pub(crate) fn has_repeated_sources(&self) -> bool {
+        let mut paths = std::collections::HashSet::new();
+        let mut inspected_paths = std::collections::HashSet::new();
+        self.items.iter().any(|item| {
+            !paths.insert(item.path.as_path())
+                || match &item.source {
+                    BatchSourceState::Ready {
+                        source_identity, ..
+                    } => !inspected_paths.insert(source_identity.canonical_path()),
+                    _ => false,
+                }
+        })
+    }
+    #[cfg(any(windows, test))]
     pub(crate) fn can_configure(&self) -> bool {
         self.items
             .iter()
             .any(|item| matches!(item.source, BatchSourceState::Ready { .. }))
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn can_enqueue(&self) -> bool {
         let mut included = self.items.iter().filter(|item| item.included).peekable();
         included.peek().is_some()
@@ -351,9 +362,9 @@ impl Application {
         let owner = match spawn(paths.clone()) {
             Ok(owner) => owner,
             Err(error) => {
-                if let Some(batch) = self.batch_setup.as_mut() {
-                    batch.error = Some(format!("Additional files could not be inspected: {error}"));
-                }
+                self.set_batch_append_error(MediaError::probe_failure(format!(
+                    "Additional file inspection workers could not start: {error}"
+                )));
                 return false;
             }
         };
@@ -380,6 +391,7 @@ impl Application {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_batch_edit(&mut self, target: BatchEditTarget) -> bool {
         if self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -478,6 +490,7 @@ impl Application {
         self.finish_batch_edit()
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn finish_batch_setup(&mut self) -> bool {
         if self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -489,6 +502,7 @@ impl Application {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn enqueue_batch(&mut self) -> bool {
         if self.is_closing() || self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -563,6 +577,7 @@ impl Application {
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn select_batch_operation(&mut self, operation: Operation) {
         if self.navigation() != NavigationState::BatchSetup {
             return;
@@ -589,6 +604,7 @@ impl Application {
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn toggle_batch_item(&mut self, id: BatchItemId) {
         if self.navigation() != NavigationState::BatchSetup {
             return;
@@ -678,6 +694,7 @@ impl Application {
         self.batch_setup = None;
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn batch_availability(&self) -> Option<BatchAvailability> {
         let batch = self.batch_setup.as_ref()?;
         Some(BatchAvailability {
