@@ -56,13 +56,14 @@ fn discovery_subprocess() {
             })
         ),
         "absent" => assert_eq!(result, Err(MediaToolsError::MissingBoth)),
-        "invalid-ffmpeg" | "invalid-ffprobe" => {
-            // Discovery only resolves paths. A corrupt executable is diagnosed at use,
-            // and must not silently fall back to a different PATH tool.
+        "missing-ffmpeg-after-discovery" | "missing-ffprobe-after-discovery" => {
+            // A tool removed after discovery must fail at use without falling back to PATH.
+            // Never launch a fake executable: Windows can display a modal compatibility dialog.
             let tools = result.unwrap();
             assert_eq!(tools.ffmpeg, directory.join("ffmpeg.exe"));
             assert_eq!(tools.ffprobe, directory.join("ffprobe.exe"));
-            if mode == "invalid-ffmpeg" {
+            if mode == "missing-ffmpeg-after-discovery" {
+                std::fs::remove_file(&tools.ffmpeg).unwrap();
                 assert!(matches!(
                     MediaProcess::start(MediaProcessCommand::new(&tools.ffmpeg).args([
                         "-hide_banner",
@@ -76,12 +77,15 @@ fn discovery_subprocess() {
                         "null",
                         "-",
                     ])),
-                    Err(MediaProcessStartError::ProcessLaunchFailed(_))
+                    Err(MediaProcessStartError::ProcessLaunchFailed(
+                        std::io::ErrorKind::NotFound
+                    ))
                 ));
             } else {
+                std::fs::remove_file(&tools.ffprobe).unwrap();
                 assert!(matches!(
                     probe_media(&tools, &directory.join("source.mkv")),
-                    Err(MediaProbeError::LaunchFailed(_))
+                    Err(MediaProbeError::LaunchFailed(std::io::ErrorKind::NotFound))
                 ));
             }
         }
@@ -116,11 +120,11 @@ fn real_pair_uses_application_directory_and_explicit_path_fallback() {
     let decoy = root.join("working directory");
     fs::create_dir(&decoy).unwrap();
     fs::write(decoy.join("ffmpeg.exe"), b"invalid working-directory decoy").unwrap();
-    // Each scenario has immutable executable files, avoiding Windows image-file replacement locks.
+    // Each scenario has isolated executable paths, avoiding Windows image-file replacement locks.
     for mode in [
         "bundle",
-        "invalid-ffmpeg",
-        "invalid-ffprobe",
+        "missing-ffmpeg-after-discovery",
+        "missing-ffprobe-after-discovery",
         "partial",
         "absent",
         "path",
@@ -131,16 +135,16 @@ fn real_pair_uses_application_directory_and_explicit_path_fallback() {
         fs::copy(env::current_exe().unwrap(), &executable).unwrap();
         let path_tools = scenario.join("path tools");
         fs::create_dir(&path_tools).unwrap();
-        for (name, invalid_mode) in [
-            ("ffmpeg.exe", "invalid-ffmpeg"),
-            ("ffprobe.exe", "invalid-ffprobe"),
+        for (name, missing_mode) in [
+            ("ffmpeg.exe", "missing-ffmpeg-after-discovery"),
+            ("ffprobe.exe", "missing-ffprobe-after-discovery"),
         ] {
             fs::copy(source.join(name), path_tools.join(name)).unwrap();
             if mode == "absent" || mode == "path" || (mode == "partial" && name == "ffprobe.exe") {
                 continue;
             }
-            if mode == invalid_mode {
-                fs::write(scenario.join(name), b"not an executable").unwrap();
+            if mode == missing_mode {
+                fs::write(scenario.join(name), b"discovery-only fixture").unwrap();
             } else {
                 fs::copy(source.join(name), scenario.join(name)).unwrap();
             }

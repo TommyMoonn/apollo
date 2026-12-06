@@ -240,10 +240,15 @@ mod view {
                 Some(reason) => format!("{description} {reason}"),
                 None => description,
             };
-            let details = reason.map(|reason| {
-                components::with_tooltip(
+            let status = if item.readiness == BatchReadiness::Inspecting {
+                div().child(
+                    components::spinner("inspection", "Checking", palette, state.animate)
+                        .justify_start(),
+                )
+            } else {
+                let icon = reason.map(|_| {
                     div()
-                        .id("review-reason")
+                        .id("review-reason-icon")
                         .flex()
                         .items_center()
                         .justify_center()
@@ -254,18 +259,17 @@ mod view {
                                 .path("icons/alert-circle.svg")
                                 .size(px(REASON_ICON_SIZE))
                                 .text_color(rgba(palette.foreground)),
-                        ),
-                    reason,
-                    palette,
-                )
-            });
-            let status = if item.readiness == BatchReadiness::Inspecting {
-                div().child(
-                    components::spinner("inspection", "Checking", palette, state.animate)
-                        .justify_start(),
-                )
-            } else {
-                components::status(None, status(item), palette, details).gap(px(M.tight))
+                        )
+                });
+                let group = components::status(None, status(item), palette, icon).gap(px(M.tight));
+                match reason {
+                    Some(reason) => div().child(components::with_tooltip(
+                        group.id("review-reason"),
+                        reason,
+                        palette,
+                    )),
+                    None => group,
+                }
             };
             // Edit is deliberately not available until U06.3. Reserve the slot without a control.
             let mut actions = div()

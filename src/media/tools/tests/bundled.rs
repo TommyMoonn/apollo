@@ -82,7 +82,7 @@ fn complete_bundle_resolves_without_launching_tools_or_querying_path() {
 }
 
 #[test]
-fn invalid_executable_is_diagnosed_by_the_media_operation() {
+fn missing_executable_after_discovery_is_diagnosed_by_the_media_operation() {
     use crate::media::{
         probe::{MediaProbeError, probe_media},
         process::{MediaProcess, MediaProcessStartError},
@@ -90,15 +90,20 @@ fn invalid_executable_is_diagnosed_by_the_media_operation() {
     let fixture = BundleFixture::new();
     fixture.complete();
     let tools = discover_with(&BundleResolver::new(&fixture)).unwrap();
+    // Remove the discovery fixtures instead of launching invalid .exe files on Windows.
+    fs::remove_file(&tools.ffmpeg).unwrap();
+    fs::remove_file(&tools.ffprobe).unwrap();
     assert!(matches!(
         probe_media(&tools, &fixture.0.join("source.mkv")),
-        Err(MediaProbeError::LaunchFailed(_))
+        Err(MediaProbeError::LaunchFailed(std::io::ErrorKind::NotFound))
     ));
     assert!(matches!(
         MediaProcess::start(
             MediaProcessCommand::new(&tools.ffmpeg).args(["-hide_banner", "-encoders"])
         ),
-        Err(MediaProcessStartError::ProcessLaunchFailed(_))
+        Err(MediaProcessStartError::ProcessLaunchFailed(
+            std::io::ErrorKind::NotFound
+        ))
     ));
 }
 
