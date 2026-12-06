@@ -68,33 +68,54 @@ impl OperationEditorState {
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
     ) -> Option<QueuedOperation> {
+        self.validated_request_with_reason(capabilities).ok()
+    }
+
+    pub(crate) fn validated_request_with_reason(
+        &self,
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> Result<QueuedOperation, String> {
+        use crate::{
+            audio_extract::draft::AudioExtractReadyError,
+            frame_capture::draft::FrameCaptureReadyError,
+        };
         let media = &self.media;
         match self.active_operation {
             Operation::AudioMix => self
                 .audio_mix
                 .validated_request(media)
-                .ok()
-                .map(QueuedOperation::AudioMix),
+                .map(QueuedOperation::AudioMix)
+                .map_err(|error| error.to_string()),
             Operation::VideoUpscale => self
                 .upscale
-                .validated_request(media, capabilities?)?
-                .ok()
-                .map(QueuedOperation::Upscale),
+                .validated_request(
+                    media,
+                    capabilities.ok_or("Encoder capabilities are unavailable.")?,
+                )
+                .ok_or("Checking NVIDIA NVENC...")?
+                .map(QueuedOperation::Upscale)
+                .map_err(|error| error.to_string()),
             Operation::Remux => self
                 .remux
                 .validated_request(media)
-                .ok()
-                .map(QueuedOperation::Remux),
+                .map(QueuedOperation::Remux)
+                .map_err(|error| error.to_string()),
             Operation::AudioExtract => self
                 .audio_extract
                 .validated_request(media)
-                .ok()
-                .map(QueuedOperation::AudioExtract),
+                .map(QueuedOperation::AudioExtract)
+                .map_err(|error| match error {
+                    AudioExtractReadyError::NoAudioStreams => "No audio tracks.".to_owned(),
+                    AudioExtractReadyError::Request(error) => error.to_string(),
+                }),
             Operation::FrameCapture => self
                 .frame_capture
                 .validated_request(media)
-                .ok()
-                .map(QueuedOperation::FrameCapture),
+                .map(QueuedOperation::FrameCapture)
+                .map_err(|error| match error {
+                    FrameCaptureReadyError::Timestamp(error) => error.to_string(),
+                    FrameCaptureReadyError::Request(error) => error.to_string(),
+                }),
         }
     }
 }

@@ -375,7 +375,7 @@ mod view {
                     ),
             )
             .child(components::inline_message(
-                "Shared settings, individual settings and batch submission are not yet available.",
+                "Individual settings and batch submission are not yet available.",
                 palette,
             ))
     }

@@ -109,15 +109,18 @@ pub(crate) struct BatchInspectionSession {
     item_ids: Vec<BatchItemId>,
 }
 
-// The editor model remains shared by the retained batch editor and its regression tests.
-// GPUI entry is added in U06.2 and U06.3.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "Batch editor entry is pending U06.2 and U06.3")
-)]
+// Per-item GPUI entry follows in U06.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BatchEditTarget {
+    #[cfg_attr(
+        not(any(windows, test)),
+        allow(dead_code, reason = "GPUI entry is Windows-only")
+    )]
     Defaults,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "Per-item entry follows in U06.3")
+    )]
     Item(BatchItemId),
 }
 
@@ -146,7 +149,7 @@ impl BatchItem {
         matches!(self.source, BatchSourceState::Ready { .. })
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn can_edit(&self) -> bool {
         self.can_toggle_included()
             && matches!(
@@ -182,9 +185,7 @@ impl BatchSetupState {
     }
     #[cfg(any(windows, test))]
     pub(crate) fn can_configure(&self) -> bool {
-        self.items
-            .iter()
-            .any(|item| matches!(item.source, BatchSourceState::Ready { .. }))
+        !self.items.is_empty()
     }
 
     #[cfg(any(windows, test))]
@@ -391,9 +392,9 @@ impl Application {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn begin_batch_edit(&mut self, target: BatchEditTarget) -> bool {
-        if self.navigation() != NavigationState::BatchSetup {
+        if self.is_closing() || self.navigation() != NavigationState::BatchSetup {
             return false;
         }
         let Some(batch) = self.batch_setup.as_ref() else {
@@ -403,11 +404,17 @@ impl Application {
         let defaults = batch.defaults.clone();
         let (source_identity, media, request) = match target {
             BatchEditTarget::Defaults => {
-                let Some(media) = batch.items.iter().find_map(|item| match &item.source {
-                    BatchSourceState::Ready { media, .. } => Some(media.clone()),
-                    BatchSourceState::Inspecting | BatchSourceState::Failed => None,
-                }) else {
+                let Some(item) = batch.items.first() else {
                     return false;
+                };
+                // Typed drafts need a path for their private output-name state, but
+                // shared settings must not inherit any item's source metadata.
+                let media = MediaFile {
+                    path: item.path.clone(),
+                    duration: None,
+                    streams: Vec::new(),
+                    video_streams: Vec::new(),
+                    audio_streams: Vec::new(),
                 };
                 (None, media, None)
             }
@@ -443,6 +450,25 @@ impl Application {
         self.batch_edit = Some(BatchEditState { target, editor });
         self.show_batch_edit();
         true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn shared_defaults_editor(&self) -> Option<&OperationEditorState> {
+        let edit = self.batch_edit.as_ref()?;
+        (self.navigation() == NavigationState::BatchEdit
+            && edit.target == BatchEditTarget::Defaults)
+            .then_some(&edit.editor)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn shared_defaults_editor_mut(
+        &mut self,
+        session: u64,
+    ) -> Option<&mut OperationEditorState> {
+        if self.is_closing() || self.shared_defaults_editor()?.session_id != session {
+            return None;
+        }
+        self.batch_edit.as_mut().map(|edit| &mut edit.editor)
     }
 
     pub(crate) fn finish_batch_edit(&mut self) -> bool {
@@ -737,14 +763,7 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
         }),
         Operation::VideoUpscale => {
             let target = edit.upscale.target();
-            let (max_width, max_height) = target.boundary();
-            if max_width == 0
-                || max_height == 0
-                || !max_width.is_multiple_of(2)
-                || !max_height.is_multiple_of(2)
-            {
-                return None;
-            }
+            crate::upscale::sizing::validate_target_boundary(target).ok()?;
             Some(BatchDefaults::Upscale {
                 target,
                 codec: edit.upscale.codec(),
@@ -757,10 +776,14 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
         Operation::AudioExtract => Some(BatchDefaults::AudioExtract {
             format: edit.audio_extract.format(),
         }),
-        Operation::FrameCapture => Some(BatchDefaults::FrameCapture {
-            timestamp: edit.frame_capture.timestamp_text().parse().ok()?,
-            format: edit.frame_capture.format(),
-        }),
+        Operation::FrameCapture => {
+            let timestamp = edit.frame_capture.timestamp_text().parse().ok()?;
+            crate::frame_capture::validation::validate_frame_timestamp(timestamp, None).ok()?;
+            Some(BatchDefaults::FrameCapture {
+                timestamp,
+                format: edit.frame_capture.format(),
+            })
+        }
     }
 }
 
@@ -853,32 +876,14 @@ pub(crate) fn refresh_batch_items(
         {
             apply_batch_defaults(&mut editor, defaults);
         }
-        match editor.validated_request(capabilities) {
-            Some(operation) => {
+        match editor.validated_request_with_reason(capabilities) {
+            Ok(operation) => {
                 item.operation = Some(operation);
                 item.readiness = BatchReadiness::Ready;
             }
-            None => {
+            Err(reason) => {
                 item.readiness = BatchReadiness::NeedsAttention;
-                item.reason = Some(
-                    match batch.operation {
-                        Operation::VideoUpscale
-                            if matches!(
-                                capabilities,
-                                Some(UpscaleEncoderCapabilities::Checking)
-                            ) && editor.upscale.encoder_selection()
-                                != crate::upscale::model::VideoEncoderSelection::Cpu =>
-                        {
-                            "Checking NVIDIA NVENC..."
-                        }
-                        Operation::VideoUpscale => "Shared target is not valid for this source.",
-                        Operation::FrameCapture => "Timestamp is outside this source's duration.",
-                        Operation::Remux => "Container is not compatible with this source.",
-                        Operation::AudioMix => "Audio mix settings are not valid for this source.",
-                        Operation::AudioExtract => "Audio extraction settings need review.",
-                    }
-                    .to_owned(),
-                );
+                item.reason = Some(reason);
             }
         }
     }

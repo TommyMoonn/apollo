@@ -310,7 +310,7 @@ impl Application {
         self.refresh_batch_admission();
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn show_batch_edit(&mut self) {
         self.set_navigation(NavigationState::BatchEdit);
     }

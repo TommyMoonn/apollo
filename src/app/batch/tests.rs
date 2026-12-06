@@ -303,9 +303,12 @@ fn frame_capture_defaults_apply_before_per_source_timestamp_validation() {
 
     let batch = app.batch_setup.as_ref().unwrap();
     assert_eq!(batch.items[0].readiness, BatchReadiness::NeedsAttention);
-    assert_eq!(
-        batch.items[0].reason.as_deref(),
-        Some("Timestamp is outside this source's duration.")
+    assert!(
+        batch.items[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("source duration")
     );
     assert_eq!(batch.items[1].readiness, BatchReadiness::Ready);
     assert!(matches!(
@@ -435,7 +438,7 @@ fn inspection_append_and_atomic_enqueue_preserve_item_identity() {
     assert_eq!(
         app.batch_availability(),
         Some(BatchAvailability {
-            can_configure: false,
+            can_configure: true,
             can_add_files: false,
             can_enqueue: false
         })
@@ -763,4 +766,214 @@ fn batch_readiness_recovers_after_pending_destination_is_removed_in_queue() {
     assert_eq!(app.queue.scheduler().jobs()[0].id().get(), 2);
     assert_eq!(app.queue.scheduler().jobs()[0].operation(), &request);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn shared_defaults_can_be_configured_before_inspection_and_cancel_preserves_batch() {
+    let mut app = app();
+    let (_dir, path) = temp_file("pending-defaults");
+    app.batch_setup = Some(BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::FrameCapture,
+        defaults: None,
+        items: vec![BatchItem {
+            id: BatchItemId(0),
+            path: path.clone(),
+            included: true,
+            source: BatchSourceState::Inspecting,
+            operation: None,
+            readiness: BatchReadiness::Inspecting,
+            reason: None,
+            overridden: false,
+        }],
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    let original = app.batch_setup.clone();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.shared_defaults_editor().unwrap().session_id;
+    assert!(app.frame_context().is_none());
+    assert!(
+        app.shared_defaults_editor()
+            .unwrap()
+            .frame_capture
+            .source_identity
+            .is_none()
+    );
+    let edit = app.shared_defaults_editor_mut(session).unwrap();
+    edit.frame_capture
+        .selection
+        .set_timestamp_text(&edit.media, "-00:00:01.000".into());
+    assert!(!app.save_batch_edit());
+    assert_eq!(app.batch_setup, original);
+    assert!(app.finish_batch_edit());
+    assert_eq!(app.batch_setup, original);
+    assert!(app.shared_defaults_editor_mut(session).is_none());
+
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let next = app.shared_defaults_editor().unwrap().session_id;
+    assert_ne!(next, session);
+    assert!(app.frame_draft_mut(session).is_none());
+    let edit = app.shared_defaults_editor_mut(next).unwrap();
+    edit.frame_capture
+        .selection
+        .set_timestamp_text(&edit.media, "00:00:02.000".into());
+    app.frame_draft_mut(next)
+        .unwrap()
+        .set_format(FrameCaptureFormat::Jpeg);
+    assert!(app.save_batch_edit());
+    let batch = app.batch_setup.as_mut().unwrap();
+    assert_eq!(batch.items[0].readiness, BatchReadiness::Inspecting);
+    batch.items[0].source = ready_batch_source(media(&path));
+    refresh_batch_items(batch, None);
+    assert!(
+        matches!(batch.items[0].operation.as_ref(), Some(QueuedOperation::FrameCapture(request)) if request.position.display_timestamp() == FrameTimestamp::from_milliseconds(2000) && request.format == FrameCaptureFormat::Jpeg)
+    );
+    assert_no_batch_execution(&app);
+    fs::remove_dir_all(_dir).unwrap();
+}
+
+#[test]
+fn shared_upscale_defaults_use_explicit_bounds_and_revalidate_each_source() {
+    use crate::upscale::model::{CpuQuality, EncoderQuality, VideoEncoderSelection};
+    let (first_dir, first_path) = temp_file("shared-upscale-large");
+    let (second_dir, second_path) = temp_file("shared-upscale-small");
+    let mut large = media(&first_path);
+    large.video_streams[0].width = Some(3840);
+    large.video_streams[0].height = Some(2160);
+    let small = media(&second_path);
+    let mut app = app();
+    app.batch_setup = Some(BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::VideoUpscale,
+        defaults: None,
+        items: [large, small]
+            .into_iter()
+            .enumerate()
+            .map(|(index, media)| BatchItem {
+                id: BatchItemId(index),
+                path: media.path.clone(),
+                included: true,
+                source: ready_batch_source(media),
+                operation: None,
+                readiness: BatchReadiness::Inspecting,
+                reason: None,
+                overridden: false,
+            })
+            .collect(),
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.upscale_context().unwrap().0;
+    assert!(app.select_upscale_target(
+        session,
+        UpscaleTarget::Custom {
+            max_width: 0,
+            max_height: 0
+        }
+    ));
+    assert!(app.set_upscale_boundary(session, 2559, 1440));
+    assert!(!app.save_batch_edit());
+    assert!(app.set_upscale_boundary(session, 2560, 1440));
+    assert!(app.select_upscale_codec(session, VideoCodec::H265));
+    assert!(app.select_upscale_encoder(session, VideoEncoderSelection::Cpu));
+    let quality = CpuQuality::new(23).unwrap();
+    assert!(app.set_upscale_quality(session, VideoCodec::H265, EncoderQuality::Cpu(quality)));
+    assert!(app.save_batch_edit());
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert_eq!(batch.items[0].readiness, BatchReadiness::NeedsAttention);
+    assert!(
+        batch.items[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("not larger")
+    );
+    assert!(
+        matches!(batch.items[1].operation.as_ref(), Some(QueuedOperation::Upscale(request)) if request.target == UpscaleTarget::Custom {max_width: 2560, max_height: 1440} && request.codec == VideoCodec::H265 && request.encoder_settings.cpu_quality(VideoCodec::H265) == quality)
+    );
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.upscale_context().unwrap().0;
+    assert!(app.select_upscale_encoder(session, VideoEncoderSelection::NvidiaNvenc));
+    assert!(app.save_batch_edit());
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert_eq!(batch.items[1].readiness, BatchReadiness::NeedsAttention);
+    assert!(batch.items[1].reason.as_deref().unwrap().contains("NVENC"));
+    assert_no_batch_execution(&app);
+    fs::remove_dir_all(first_dir).unwrap();
+    fs::remove_dir_all(second_dir).unwrap();
+}
+
+#[test]
+fn shared_audio_and_container_changes_route_to_the_batch_only() {
+    use crate::{
+        app::audio_mix::MixerAction,
+        audio_mix::model::{LoudnessTargets, TrackGain},
+    };
+    let (dir, path) = temp_file("shared-audio");
+    let source = media(&path);
+    let mut app = app();
+    app.batch_setup = Some(BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::AudioMix,
+        defaults: None,
+        items: vec![BatchItem {
+            id: BatchItemId(0),
+            path: path.clone(),
+            included: true,
+            source: ready_batch_source(source),
+            operation: None,
+            readiness: BatchReadiness::Inspecting,
+            reason: None,
+            overridden: false,
+        }],
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.audio_mix_context().unwrap().0;
+    let targets = LoudnessTargets::from_tenths(-180, -20, 100);
+    assert!(app.edit_audio_mix(session, MixerAction::Container(OutputContainer::Mkv)));
+    assert!(app.edit_audio_mix(session, MixerAction::Normalize(true)));
+    assert!(app.edit_audio_mix(session, MixerAction::Targets(targets)));
+    assert!(app.save_batch_edit());
+    let batch = app.batch_setup.as_ref().unwrap();
+    let Some(QueuedOperation::AudioMix(request)) = batch.items[0].operation.as_ref() else {
+        panic!("expected mix request: {:?}", batch.items[0].reason);
+    };
+    assert_eq!(request.container, OutputContainer::Mkv);
+    assert_eq!(
+        request.normalization,
+        LoudnessNormalization::Enabled(targets)
+    );
+    assert_eq!(request.selected_tracks[0].stream_index, 2);
+    assert_eq!(request.selected_tracks[0].gain, TrackGain::ZERO);
+    assert!(app.audio_mix_draft_mut(session).is_none());
+    app.select_batch_operation(Operation::Remux);
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.remux_context().unwrap().0;
+    app.remux_draft_mut(session)
+        .unwrap()
+        .set_container(MediaContainer::Matroska);
+    assert!(app.save_batch_edit());
+    assert!(
+        matches!(app.batch_setup.as_ref().unwrap().items[0].operation.as_ref(), Some(QueuedOperation::Remux(request)) if request.container == MediaContainer::Matroska)
+    );
+    app.select_batch_operation(Operation::AudioExtract);
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.audio_extract_context().unwrap().0;
+    app.audio_extract_draft_mut(session)
+        .unwrap()
+        .1
+        .set_format(AudioExtractFormat::Flac);
+    assert!(app.save_batch_edit());
+    assert!(
+        matches!(app.batch_setup.as_ref().unwrap().items[0].operation.as_ref(), Some(QueuedOperation::AudioExtract(request)) if request.format == AudioExtractFormat::Flac && request.audio_stream_index == 2)
+    );
+    assert_no_batch_execution(&app);
+    fs::remove_dir_all(dir).unwrap();
 }

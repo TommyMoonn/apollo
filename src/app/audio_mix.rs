@@ -39,6 +39,14 @@ impl Application {
                     &edit.audio_mix,
                 ))
             }
+            NavigationState::BatchEdit => {
+                let edit = self.shared_defaults_editor()?;
+                (edit.active_operation == Operation::AudioMix).then_some((
+                    edit.session_id,
+                    &edit.media,
+                    &edit.audio_mix,
+                ))
+            }
             _ => None,
         }
     }
@@ -52,6 +60,10 @@ impl Application {
             || self.audio_mix_context()?.0 != session
         {
             return None;
+        }
+        if self.navigation() == NavigationState::BatchEdit {
+            let edit = self.shared_defaults_editor_mut(session)?;
+            return Some((&edit.media, &mut edit.audio_mix));
         }
         if matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
             let edit = self.queue_edit_mut()?;

@@ -23,6 +23,14 @@ impl Application {
                     &edit.remux,
                 ))
             }
+            NavigationState::BatchEdit => {
+                let edit = self.shared_defaults_editor()?;
+                (edit.active_operation == Operation::Remux).then_some((
+                    edit.session_id,
+                    &edit.media,
+                    &edit.remux,
+                ))
+            }
             _ => None,
         }
     }
@@ -30,6 +38,9 @@ impl Application {
     pub(crate) fn remux_draft_mut(&mut self, session: u64) -> Option<&mut RemuxDraft> {
         if self.is_closing() || self.remux_context()?.0 != session || self.source.is_inspecting() {
             return None;
+        }
+        if self.navigation() == NavigationState::BatchEdit {
+            return Some(&mut self.shared_defaults_editor_mut(session)?.remux);
         }
         match self.navigation() {
             NavigationState::QueueEdit { .. } => {

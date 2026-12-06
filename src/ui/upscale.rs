@@ -191,7 +191,6 @@ const BROWSE_LABEL: &str = "Browse";
 pub(super) const CODEC_OPTIONS: [&str; 2] = ["H.264", "H.265"];
 pub(super) const ENCODER_OPTIONS: [&str; 3] = ["Auto", "NVIDIA NVENC", "CPU"];
 const ENCODING_LABEL: &str = "Encoding";
-const CODEC_LABEL: &str = "Codec";
 const QUALITY_GUIDANCE: &str = "Lower value = better quality / larger file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -215,7 +214,6 @@ pub fn show<'a>(
     mode: impl Into<OperationSurfaceMode<'a>>,
 ) -> UpscaleSelectionAction {
     let mode = mode.into();
-    let shared_defaults = matches!(mode, OperationSurfaceMode::BatchDefaults { .. });
     let action = Cell::new(UpscaleSelectionAction::None);
     let validation = state.ready_validation(media, capabilities);
 
@@ -239,41 +237,32 @@ pub fn show<'a>(
             );
             ui.add_space(theme::SPACING.section);
 
-            if shared_defaults {
-                let _ = widgets::section_label(ui, CODEC_LABEL);
-                ui.add_space(theme::SPACING.compact);
-                show_codec_selector(ui, state);
-                ui.add_space(theme::SPACING.section);
-            }
-
             let _ = widgets::section_label(ui, ENCODING_LABEL);
             ui.add_space(theme::SPACING.compact);
             show_encoding_controls(ui, state, capabilities);
-            if !shared_defaults {
-                ui.add_space(theme::SPACING.section);
+            ui.add_space(theme::SPACING.section);
 
-                let _ = widgets::section_label(ui, OUTPUT_LABEL);
-                ui.add_space(theme::SPACING.compact);
-                let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
-                let selector_width = widgets::select_menu_intrinsic_width(ui, &CODEC_OPTIONS);
-                let mut requested_codec = None;
-                let row = widgets::operation_output_row(
-                    ui,
-                    &mut output_stem,
-                    "mp4",
-                    BROWSE_LABEL,
-                    selector_width,
-                    |ui| select_codec(ui, state, &mut requested_codec),
-                );
-                if row.filename.changed() {
-                    state.set_output_filename_stem(OsString::from(output_stem));
-                }
-                if let Some(codec) = requested_codec {
-                    state.set_codec(codec);
-                }
-                if row.browse.clicked() {
-                    action.set(UpscaleSelectionAction::BrowseOutput);
-                }
+            let _ = widgets::section_label(ui, OUTPUT_LABEL);
+            ui.add_space(theme::SPACING.compact);
+            let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
+            let selector_width = widgets::select_menu_intrinsic_width(ui, &CODEC_OPTIONS);
+            let mut requested_codec = None;
+            let row = widgets::operation_output_row(
+                ui,
+                &mut output_stem,
+                "mp4",
+                BROWSE_LABEL,
+                selector_width,
+                |ui| select_codec(ui, state, &mut requested_codec),
+            );
+            if row.filename.changed() {
+                state.set_output_filename_stem(OsString::from(output_stem));
+            }
+            if let Some(codec) = requested_codec {
+                state.set_codec(codec);
+            }
+            if row.browse.clicked() {
+                action.set(UpscaleSelectionAction::BrowseOutput);
             }
 
             if let Some(feedback) = validation
@@ -290,10 +279,7 @@ pub fn show<'a>(
             let (save_label, cancel_label) = mode
                 .edit_labels()
                 .expect("retained Upscale renderer is editor-only");
-            let save_allowed = match mode {
-                OperationSurfaceMode::BatchDefaults { save_allowed } => save_allowed,
-                _ => runnable,
-            };
+            let save_allowed = runnable;
             if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
                 action.set(UpscaleSelectionAction::SaveQueueChanges);
             }
@@ -304,14 +290,6 @@ pub fn show<'a>(
     );
 
     action.get()
-}
-
-fn show_codec_selector(ui: &mut Ui, state: &mut UpscaleDraft) {
-    let mut requested = None;
-    select_codec(ui, state, &mut requested);
-    if let Some(codec) = requested {
-        state.set_codec(codec);
-    }
 }
 
 fn select_codec(ui: &mut Ui, state: &UpscaleDraft, requested: &mut Option<VideoCodec>) {

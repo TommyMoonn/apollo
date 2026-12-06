@@ -23,7 +23,6 @@ use super::{
 const UNTITLED_AUDIO: &str = "Untitled audio";
 const AUDIO_TRACKS_LABEL: &str = "Audio tracks";
 const OUTPUT_LABEL: &str = "Output";
-const OUTPUT_CONTAINER_LABEL: &str = "Output container";
 const SELECT_ALL_LABEL: &str = "Select all";
 const CLEAR_LABEL: &str = "Clear";
 const RESET_GAINS_LABEL: &str = "Reset gains";
@@ -88,7 +87,6 @@ pub fn show<'a>(
     mode: impl Into<OperationSurfaceMode<'a>>,
 ) -> AudioMixSelectionAction {
     let mode = mode.into();
-    let shared_defaults = matches!(mode, OperationSurfaceMode::BatchDefaults { .. });
     let action = Cell::new(AudioMixSelectionAction::None);
     let (can_mix, feedback) = {
         let validation = state.validation(media);
@@ -103,14 +101,12 @@ pub fn show<'a>(
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            if !shared_defaults {
-                show_track_header(ui, media, state);
-                ui.add_space(theme::SPACING.compact);
-                show_track_list(ui, media, state, &presentation.tracks);
-                ui.add_space(theme::INLINE_ACTION_GAP);
-                show_track_footer(ui, state);
-                ui.add_space(theme::SPACING.related);
-            }
+            show_track_header(ui, media, state);
+            ui.add_space(theme::SPACING.compact);
+            show_track_list(ui, media, state, &presentation.tracks);
+            ui.add_space(theme::INLINE_ACTION_GAP);
+            show_track_footer(ui, state);
+            ui.add_space(theme::SPACING.related);
 
             show_loudness_header(ui, state);
             ui.add_space(theme::SPACING.compact);
@@ -127,17 +123,11 @@ pub fn show<'a>(
             );
             ui.add_space(theme::SPACING.section);
 
-            if shared_defaults {
-                let _ = widgets::section_label(ui, OUTPUT_CONTAINER_LABEL);
-                ui.add_space(theme::SPACING.compact);
-                show_container_selector(ui, media, state);
-            } else {
-                let _ = widgets::section_label(ui, OUTPUT_LABEL);
-                ui.add_space(theme::SPACING.compact);
-                let output_action = show_output_row(ui, media, state);
-                if output_action != AudioMixSelectionAction::None {
-                    action.set(output_action);
-                }
+            let _ = widgets::section_label(ui, OUTPUT_LABEL);
+            ui.add_space(theme::SPACING.compact);
+            let output_action = show_output_row(ui, media, state);
+            if output_action != AudioMixSelectionAction::None {
+                action.set(output_action);
             }
 
             if let Some(feedback) = feedback {
@@ -175,10 +165,7 @@ pub fn show<'a>(
                 let (save_label, cancel_label) = edit_mode
                     .edit_labels()
                     .expect("editor mode has edit labels");
-                let save_allowed = match edit_mode {
-                    OperationSurfaceMode::BatchDefaults { save_allowed } => save_allowed,
-                    _ => can_mix,
-                };
+                let save_allowed = can_mix;
                 if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
                     action.set(AudioMixSelectionAction::SaveQueueChanges);
                 }
@@ -552,14 +539,6 @@ fn show_output_row(
         AudioMixSelectionAction::BrowseOutput
     } else {
         AudioMixSelectionAction::None
-    }
-}
-
-fn show_container_selector(ui: &mut Ui, media: &MediaFile, state: &mut AudioMixDraft) {
-    let mut requested = None;
-    select_container(ui, state, &mut requested);
-    if let Some(container) = requested {
-        state.set_container(media, container);
     }
 }
 

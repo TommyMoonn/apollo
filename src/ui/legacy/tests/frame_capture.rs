@@ -546,10 +546,7 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
         defaults.frame_capture.preview.state(),
         PreviewState::Idle
     ));
-    let mut output = context.run_ui(Default::default(), |ui| app.show_navigation(ui));
-    output.textures_delta.clear();
-    assert!(output_contains_text(&output, "Timestamp"));
-    assert!(!output_contains_text(&output, "1 frame"));
+    assert!(app.core.frame_context().is_none());
     assert!(app.finish_batch_edit());
 
     assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));

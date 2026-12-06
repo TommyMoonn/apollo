@@ -6,7 +6,7 @@ use super::{
     render::show_operation_editor, state::QueueEditAction,
 };
 use crate::{
-    app::batch::{BatchEditTarget, batch_defaults_from_editor},
+    app::batch::BatchEditTarget,
     ui::{OperationSurfaceMode, layout, media_error, theme, workspace},
 };
 use egui::Ui;
@@ -84,7 +84,9 @@ impl ApolloApp {
         let Some(edit) = self.core.batch_edit.as_ref() else {
             return;
         };
-        let target = edit.target;
+        let BatchEditTarget::Item(index) = edit.target else {
+            return; // Shared settings are now rendered exclusively by GPUI.
+        };
         let Some(presentation) = self.batch_editor_presentation.as_ref() else {
             return;
         };
@@ -96,10 +98,7 @@ impl ApolloApp {
                 ui,
                 &presentation.workspace,
                 operation,
-                match target {
-                    BatchEditTarget::Defaults => "Edit shared settings",
-                    BatchEditTarget::Item(_) => "Edit settings",
-                },
+                "Edit settings",
                 enabled,
                 false,
             )
@@ -117,7 +116,6 @@ impl ApolloApp {
                 ui.add_space(theme::SPACING.related);
             });
         }
-        let defaults_save_allowed = batch_defaults_from_editor(&edit.editor).is_some();
         let action = show_operation_editor(
             ui,
             &mut edit.editor,
@@ -125,17 +123,9 @@ impl ApolloApp {
                 .as_ref()
                 .expect("active editor presentation"),
             capabilities,
-            match target {
-                BatchEditTarget::Defaults => OperationSurfaceMode::BatchDefaults {
-                    save_allowed: defaults_save_allowed,
-                },
-                BatchEditTarget::Item(_) => OperationSurfaceMode::BatchOverride,
-            },
+            OperationSurfaceMode::BatchOverride,
             enabled,
-            match target {
-                BatchEditTarget::Defaults => ("batch-defaults", 0),
-                BatchEditTarget::Item(index) => ("batch-item", index.0),
-            },
+            ("batch-item", index.0),
         );
         match action {
             QueueEditAction::BrowseOutput => {

@@ -931,6 +931,11 @@ impl super::Application {
     }
 
     pub(crate) fn frame_draft_mut(&mut self, session: u64) -> Option<&mut FrameCaptureDraft> {
+        if self.navigation() == super::NavigationState::BatchEdit {
+            let edit = self.shared_defaults_editor_mut(session)?;
+            return (edit.active_operation == super::Operation::FrameCapture)
+                .then_some(&mut edit.frame_capture.selection);
+        }
         if self.is_closing()
             || self.source.is_inspecting()
             || self.frame_context()?.1.session_id != session

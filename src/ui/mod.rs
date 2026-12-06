@@ -59,9 +59,6 @@ pub enum OperationSurfaceMode<'a> {
         action_error: Option<&'a MediaError>,
     },
     QueueEdit,
-    BatchDefaults {
-        save_allowed: bool,
-    },
     BatchOverride,
 }
 
@@ -70,9 +67,6 @@ impl OperationSurfaceMode<'_> {
         match self {
             Self::Normal { .. } => None,
             Self::QueueEdit => Some((SAVE_QUEUE_CHANGES_LABEL, CANCEL_QUEUE_EDIT_LABEL)),
-            Self::BatchDefaults { .. } => {
-                Some((APPLY_BATCH_DEFAULTS_LABEL, CANCEL_BATCH_EDIT_LABEL))
-            }
             Self::BatchOverride => Some((SAVE_BATCH_OVERRIDE_LABEL, CANCEL_BATCH_EDIT_LABEL)),
         }
     }

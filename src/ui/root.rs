@@ -108,11 +108,22 @@ struct OutputControls {
     operation: Operation,
     session: u64,
     input: gpui::Entity<super::text_input::TextInput>,
-    format: Option<(gpui::Entity<super::dropdown::Dropdown>, gpui::Subscription)>,
     _subscription: gpui::Subscription,
     _observation: gpui::Subscription,
 }
 
+struct FormatControl {
+    session: u64,
+    operation: Operation,
+    input: gpui::Entity<super::dropdown::Dropdown>,
+    _subscription: gpui::Subscription,
+}
+struct SharedTimestampControl {
+    session: u64,
+    input: gpui::Entity<super::text_input::TextInput>,
+    _subscription: gpui::Subscription,
+    _observation: gpui::Subscription,
+}
 struct MixerTrackControl {
     presentation: super::audio_mix::TrackPresentation,
     metadata: String,
@@ -177,6 +188,10 @@ struct ApolloRoot {
     picker_focus: Option<FocusHandle>,
     drag_origin: Option<DropContext>,
     output_controls: Option<OutputControls>,
+    format_control: Option<FormatControl>,
+    shared_timestamp: Option<SharedTimestampControl>,
+    pending_batch_operation: Option<Operation>,
+    batch_defaults_focus: FocusHandle,
     mixer_controls: Option<MixerControls>,
     upscale_controls: Option<UpscaleControls>,
     upscale_encoding_controls: Option<UpscaleEncodingControls>,
@@ -233,6 +248,10 @@ impl ApolloRoot {
             picker_focus: None,
             drag_origin: None,
             output_controls: None,
+            format_control: None,
+            shared_timestamp: None,
+            pending_batch_operation: None,
+            batch_defaults_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             mixer_controls: None,
             upscale_controls: None,
             upscale_encoding_controls: None,
@@ -701,7 +720,15 @@ impl ApolloRoot {
                 self.finish_queue_edit(false, window, cx);
                 return;
             }
+            NavigationState::BatchEdit => {
+                self.finish_shared_defaults(false, window, cx);
+                return;
+            }
             NavigationState::BatchSetup => {
+                if self.pending_batch_operation.take().is_some() {
+                    cx.notify();
+                    return;
+                }
                 self.core.finish_batch_setup();
             }
             _ => return,
@@ -727,21 +754,15 @@ impl ApolloRoot {
         }
     }
 
-    fn mixer_tracks(
-        &mut self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn ensure_mixer_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use super::{
             audio_mix::{AudioMixPresentation, parse_track_gain},
             text_input::{Changed, TextInput},
         };
         use crate::app::audio_mix::MixerAction;
         let Some((session, media, draft)) = self.core.audio_mix_context() else {
-            return components::inline_message("The source is no longer available.", palette);
+            return;
         };
-        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
         if self
             .mixer_controls
             .as_ref()
@@ -828,6 +849,20 @@ impl ApolloRoot {
                 targets,
             });
         }
+    }
+
+    fn mixer_tracks(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use crate::app::audio_mix::MixerAction;
+        self.ensure_mixer_controls(window, cx);
+        let Some((session, _, draft)) = self.core.audio_mix_context() else {
+            return components::inline_message("The source is no longer available.", palette);
+        };
+        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
         let controls = self
             .mixer_controls
             .as_ref()
@@ -1005,6 +1040,9 @@ impl ApolloRoot {
     }
 
     fn operation_session(&self, operation: Operation) -> Option<u64> {
+        if let Some(edit) = self.core.shared_defaults_editor() {
+            return (edit.active_operation == operation).then_some(edit.session_id);
+        }
         match operation {
             Operation::Remux => self.core.remux_context().map(|context| context.0),
             Operation::AudioMix => self.core.audio_mix_context().map(|context| context.0),
@@ -1024,6 +1062,7 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use crate::app::audio_mix::MixerAction;
+        self.ensure_mixer_controls(window, cx);
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return div();
         };
@@ -1134,6 +1173,7 @@ impl ApolloRoot {
             );
         };
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let shared = self.core.shared_defaults_editor().is_some();
         let target = draft.target();
         let custom = UpscaleTarget::Custom {
             max_width: 0,
@@ -1165,7 +1205,7 @@ impl ApolloRoot {
                             };
                     }
                     let button = button.render(palette, window);
-                    if choice.is_custom() {
+                    if choice.is_custom() || shared {
                         button
                     } else {
                         let (values, error) = sizing_preview(media, choice, None);
@@ -1257,7 +1297,24 @@ impl ApolloRoot {
                     ),
             );
         }
-        let ([source, boundary, output], message) = sizing_preview(media, target, text_error);
+        let ([source, boundary, output], message) = if shared {
+            let (width, height) = target.boundary();
+            let error = text_error.map(str::to_owned).or_else(|| {
+                crate::upscale::sizing::validate_target_boundary(target)
+                    .err()
+                    .map(|error| error.to_string())
+            });
+            (
+                [
+                    String::new(),
+                    format!("{width} × {height} px"),
+                    String::new(),
+                ],
+                error,
+            )
+        } else {
+            sizing_preview(media, target, text_error)
+        };
         let (encoding, ready) = self.upscale_encoding(palette, cx, narrow, message.is_none());
         let body = body
             .child(
@@ -1272,6 +1329,7 @@ impl ApolloRoot {
                             ("Actual output", output),
                         ]
                         .into_iter()
+                        .filter(|(label, _)| !shared || *label == "Target boundary")
                         .map(|(label, value)| {
                             div()
                                 .flex()
@@ -1327,12 +1385,30 @@ impl ApolloRoot {
         ];
         let codec = draft.codec();
         let selection = draft.encoder_selection();
-        let domain_ready = configuration_ready(media, draft, capabilities, sizing_valid);
-        let state = encoding_state(media, draft, capabilities);
-        let format_error = encoding_format_error(media, codec, selection, &state);
+        let shared = self.core.shared_defaults_editor().is_some();
+        let domain_ready = if shared {
+            sizing_valid
+        } else {
+            configuration_ready(media, draft, capabilities, sizing_valid)
+        };
+        let state = if shared {
+            crate::app::upscale::shared_quality(draft, capabilities)
+                .map_or(EncodingState::Checking, EncodingState::Ready)
+        } else {
+            encoding_state(media, draft, capabilities)
+        };
+        let format_error = if shared {
+            None
+        } else {
+            encoding_format_error(media, codec, selection, &state)
+        };
         let enabled = self.can_navigate() && !self.core.source.is_inspecting();
 
-        let recommendation = recommended_encoder(media, codec, capabilities);
+        let recommendation = if shared {
+            None
+        } else {
+            recommended_encoder(media, codec, capabilities)
+        };
         let codec_index = usize::from(codec == VideoCodec::H265);
         let encoder_index = match selection {
             VideoEncoderSelection::Auto => 0,
@@ -2103,6 +2179,274 @@ impl ApolloRoot {
         })
     }
 
+    fn operation_format_control(
+        &mut self,
+        operation: Operation,
+        session: u64,
+        format_index: usize,
+        enabled: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        use super::dropdown::{Dropdown, Selected};
+        let labels: &'static [&'static str] = match operation {
+            Operation::AudioExtract => &super::audio_extract::FORMAT_OPTIONS,
+            Operation::FrameCapture => &["PNG", "JPEG"],
+            Operation::Remux | Operation::AudioMix => &["MP4", "MKV"],
+            Operation::VideoUpscale => return None,
+        };
+        if self
+            .format_control
+            .as_ref()
+            .is_none_or(|control| control.session != session || control.operation != operation)
+        {
+            let format = cx.new(|cx| Dropdown::new("Output format", labels, format_index, cx));
+            let format_subscription =
+                cx.subscribe(&format, move |root, _, change: &Selected, cx| {
+                    if !root.can_navigate()
+                        || root.operation_session(operation) != Some(session)
+                        || root.output_composing(session, cx)
+                    {
+                        return;
+                    }
+                    if operation == Operation::AudioExtract {
+                        if let Some(&format) = super::audio_extract::FORMATS.get(change.0)
+                            && let Some((_, draft)) = root.core.audio_extract_draft_mut(session)
+                        {
+                            draft.set_format(format);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if operation == Operation::FrameCapture {
+                        if let Some(&format) = FRAME_FORMATS.get(change.0)
+                            && let Some(draft) = root.core.frame_draft_mut(session)
+                        {
+                            draft.set_format(format);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    let Some(&container) = REMUX_FORMATS.get(change.0) else {
+                        return;
+                    };
+                    match operation {
+                        Operation::Remux => {
+                            if let Some(draft) = root.core.remux_draft_mut(session) {
+                                draft.set_container(container);
+                            }
+                        }
+                        Operation::AudioMix => {
+                            root.core.edit_audio_mix(
+                                session,
+                                crate::app::audio_mix::MixerAction::Container(if change.0 == 0 {
+                                    crate::audio_mix::model::OutputContainer::Mp4
+                                } else {
+                                    crate::audio_mix::model::OutputContainer::Mkv
+                                }),
+                            );
+                        }
+                        _ => return,
+                    }
+                    cx.notify();
+                });
+            self.format_control = Some(FormatControl {
+                session,
+                operation,
+                input: format,
+                _subscription: format_subscription,
+            });
+        }
+        let format = self.format_control.as_ref()?.input.clone();
+        format.update(cx, |format, cx| {
+            format.sync(format_index, enabled, palette, cx)
+        });
+        Some(div().flex_shrink_0().child(format))
+    }
+
+    fn finish_shared_defaults(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_navigate() || self.core.shared_defaults_editor().is_none() {
+            return;
+        }
+        let done = if apply {
+            self.core.save_batch_edit()
+        } else {
+            self.core.finish_batch_edit()
+        };
+        if done {
+            self.invalidate_drag();
+            window.focus(&self.batch_defaults_focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn shared_defaults_ready(&self, session: u64, cx: &App) -> bool {
+        let Some(edit) = self
+            .core
+            .shared_defaults_editor()
+            .filter(|edit| edit.session_id == session)
+        else {
+            return false;
+        };
+        if crate::app::batch::batch_defaults_from_editor(edit).is_none() {
+            return false;
+        }
+        match edit.active_operation {
+            Operation::VideoUpscale => self.upscale_fields_valid(session, cx),
+            Operation::FrameCapture => self
+                .shared_timestamp
+                .as_ref()
+                .is_some_and(|field| field.session == session && !field.input.read(cx).composing()),
+            Operation::AudioMix => {
+                !edit.audio_mix.normalization_enabled()
+                    || self.mixer_controls.as_ref().is_some_and(|controls| {
+                        controls.session == session
+                            && controls
+                                .targets
+                                .iter()
+                                .all(|(input, _)| !input.read(cx).composing())
+                    })
+            }
+            _ => true,
+        }
+    }
+
+    fn shared_defaults_form(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, gpui::Div) {
+        use super::text_input::{Changed, TextInput};
+        let Some(edit) = self.core.shared_defaults_editor() else {
+            return (div(), div());
+        };
+        let session = edit.session_id;
+        let operation = edit.active_operation;
+        let enabled = self.can_navigate();
+        let format_index = match operation {
+            Operation::AudioMix => usize::from(
+                edit.audio_mix.container() == crate::audio_mix::model::OutputContainer::Mkv,
+            ),
+            Operation::Remux => usize::from(edit.remux.container() == MediaContainer::Matroska),
+            Operation::AudioExtract => super::audio_extract::FORMATS
+                .iter()
+                .position(|format| *format == edit.audio_extract.format())
+                .expect("supported format"),
+            Operation::FrameCapture => usize::from(edit.frame_capture.format() == FRAME_FORMATS[1]),
+            Operation::VideoUpscale => 0,
+        };
+        let timestamp = edit.frame_capture.timestamp_text().to_owned();
+        let mut body = div().flex().flex_col().gap(px(M.related)).w_full();
+        let mut ready = true;
+        match operation {
+            Operation::AudioMix => {
+                body = body
+                    .child(self.mixer_normalization(palette, window, cx))
+                    .child(components::separator(palette));
+            }
+            Operation::VideoUpscale => {
+                let (form, valid) = self.upscale_form(palette, window, cx);
+                body = body.child(form);
+                ready = valid;
+            }
+            Operation::FrameCapture => {
+                if self
+                    .shared_timestamp
+                    .as_ref()
+                    .is_none_or(|field| field.session != session)
+                {
+                    let input = cx.new(|cx| {
+                        TextInput::new_labeled(timestamp.clone(), "Timestamp (HH:MM:SS.mmm)", cx)
+                    });
+                    let subscription =
+                        cx.subscribe(&input, move |root, _, change: &Changed, cx| {
+                            if root.can_navigate()
+                                && let Some(edit) = root.core.shared_defaults_editor_mut(session)
+                            {
+                                edit.frame_capture
+                                    .selection
+                                    .set_timestamp_text(&edit.media, change.0.clone());
+                                cx.notify();
+                            }
+                        });
+                    let observation = cx.observe(&input, |_, _, cx| cx.notify());
+                    self.shared_timestamp = Some(SharedTimestampControl {
+                        session,
+                        input,
+                        _subscription: subscription,
+                        _observation: observation,
+                    });
+                }
+                let field = self.shared_timestamp.as_ref().expect("timestamp control");
+                field
+                    .input
+                    .update(cx, |input, _| input.sync(&timestamp, enabled, palette));
+                let feedback =
+                    match timestamp.parse::<crate::frame_capture::model::FrameTimestamp>() {
+                        Ok(value) => {
+                            crate::frame_capture::validation::validate_frame_timestamp(value, None)
+                                .err()
+                                .map(|error| error.to_string())
+                        }
+                        Err(error) => Some(error.to_string()),
+                    };
+                body = body
+                    .child(components::section_header("Timestamp (HH:MM:SS.mmm)", []))
+                    .child(div().w_full().child(field.input.clone()))
+                    .children(feedback.map(|text| components::inline_message(text, palette)))
+                    .child(components::separator(palette));
+            }
+            _ => {}
+        }
+        if let Some(format) =
+            self.operation_format_control(operation, session, format_index, enabled, palette, cx)
+        {
+            let label = if matches!(operation, Operation::AudioMix | Operation::Remux) {
+                "Container"
+            } else {
+                "Format"
+            };
+            body = body
+                .child(components::section_header(label, []))
+                .child(format);
+        }
+        let mut cancel = Button::new(
+            "cancel-batch-defaults",
+            super::CANCEL_BATCH_EDIT_LABEL,
+            Tone::Standard,
+        );
+        let mut apply = Button::new(
+            "apply-batch-defaults",
+            super::APPLY_BATCH_DEFAULTS_LABEL,
+            Tone::Primary,
+        );
+        if enabled {
+            cancel.state =
+                ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                    root.finish_shared_defaults(false, window, cx)
+                })));
+            if ready && self.shared_defaults_ready(session, cx) {
+                apply.state =
+                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                        if root.shared_defaults_ready(session, cx) {
+                            root.finish_shared_defaults(true, window, cx);
+                        }
+                    })));
+            }
+        }
+        (
+            body,
+            components::action_bar(
+                palette,
+                [
+                    cancel.render(palette, window),
+                    apply.render(palette, window),
+                ],
+            ),
+        )
+    }
+
     fn operation_form(
         &mut self,
         operation: Operation,
@@ -2112,7 +2456,6 @@ impl ApolloRoot {
     ) -> (gpui::Div, gpui::Div) {
         use super::{
             audio_mix::audio_mix_ready_feedback,
-            dropdown::{Dropdown, Selected},
             output,
             remux::{RemuxPresentation, remux_ready_feedback},
             text_input::{Changed, TextInput},
@@ -2257,14 +2600,14 @@ impl ApolloRoot {
         let extract_extensions = super::audio_extract::FORMATS
             .map(crate::audio_extract::model::AudioExtractFormat::extension);
         let video_extensions = REMUX_FORMATS.map(MediaContainer::extension);
-        let (labels, extensions): (&'static [&'static str], &[&str]) = if extract {
-            (&super::audio_extract::FORMAT_OPTIONS, &extract_extensions)
+        let extensions: &[&str] = if extract {
+            &extract_extensions
         } else if operation == Operation::FrameCapture {
-            (&["PNG", "JPEG"], &["png", "jpg"])
+            &["png", "jpg"]
         } else if operation == Operation::VideoUpscale {
-            (&["MP4"], &["mp4"])
+            &["mp4"]
         } else {
-            (&["MP4", "MKV"], &video_extensions)
+            &video_extensions
         };
         let extension = extensions[format_index];
         let enabled = self.can_navigate()
@@ -2311,63 +2654,10 @@ impl ApolloRoot {
             });
             // Composition can change action readiness even before the typed value changes.
             let observation = cx.observe(&input, |_, _, cx| cx.notify());
-            let format = (operation != Operation::VideoUpscale).then(|| {
-                let format = cx.new(|cx| Dropdown::new("Output format", labels, format_index, cx));
-                let format_subscription =
-                    cx.subscribe(&format, move |root, _, change: &Selected, cx| {
-                        if !root.can_navigate() || root.output_composing(session, cx) {
-                            return;
-                        }
-                        if operation == Operation::AudioExtract {
-                            if let Some(&format) = super::audio_extract::FORMATS.get(change.0)
-                                && let Some((_, draft)) = root.core.audio_extract_draft_mut(session)
-                            {
-                                draft.set_format(format);
-                                cx.notify();
-                            }
-                            return;
-                        }
-                        if operation == Operation::FrameCapture {
-                            if let Some(&format) = FRAME_FORMATS.get(change.0)
-                                && let Some(draft) = root.core.frame_draft_mut(session)
-                            {
-                                draft.set_format(format);
-                                cx.notify();
-                            }
-                            return;
-                        }
-                        let Some(&container) = REMUX_FORMATS.get(change.0) else {
-                            return;
-                        };
-                        match operation {
-                            Operation::Remux => {
-                                if let Some(draft) = root.core.remux_draft_mut(session) {
-                                    draft.set_container(container);
-                                }
-                            }
-                            Operation::AudioMix => {
-                                root.core.edit_audio_mix(
-                                    session,
-                                    crate::app::audio_mix::MixerAction::Container(
-                                        if change.0 == 0 {
-                                            crate::audio_mix::model::OutputContainer::Mp4
-                                        } else {
-                                            crate::audio_mix::model::OutputContainer::Mkv
-                                        },
-                                    ),
-                                );
-                            }
-                            _ => return,
-                        }
-                        cx.notify();
-                    });
-                (format, format_subscription)
-            });
             self.output_controls = Some(OutputControls {
                 operation,
                 session,
                 input,
-                format,
                 _subscription: subscription,
                 _observation: observation,
             });
@@ -2383,16 +2673,14 @@ impl ApolloRoot {
         });
         let composing = input.read(cx).composing();
         let actions_enabled = enabled && !composing;
-        let format = self
-            .output_controls
-            .as_ref()
-            .and_then(|controls| controls.format.as_ref())
-            .map(|(format, _)| {
-                format.update(cx, |format, cx| {
-                    format.sync(format_index, actions_enabled, palette, cx)
-                });
-                div().flex_shrink_0().child(format.clone())
-            });
+        let format = self.operation_format_control(
+            operation,
+            session,
+            format_index,
+            actions_enabled,
+            palette,
+            cx,
+        );
         let mut browse = Button::new("browse-output", "Browse", Tone::Standard);
         browse.alternate_labels = &["Browse"];
         if self.file_dialog.is_pending() && self.browse_pending {
@@ -2677,11 +2965,16 @@ impl ApolloRoot {
         let Some(capabilities) = self.core.discovery.upscale_capabilities() else {
             return false;
         };
-        let Some(encoder) = draft
-            .request_for_capabilities(media, capabilities)
-            .and_then(|request| request.resolve_video_encoder().ok())
-        else {
-            return false;
+        let shared = self.core.shared_defaults_editor().is_some();
+        let encoder = if shared {
+            crate::app::upscale::shared_quality(draft, capabilities)
+        } else {
+            draft
+                .request_for_capabilities(media, capabilities)
+                .and_then(|request| request.resolve_video_encoder().ok())
+        };
+        let Some(encoder) = encoder else {
+            return shared;
         };
         self.upscale_quality.as_ref().is_some_and(|field| {
             field.session == session
@@ -3061,6 +3354,23 @@ impl Render for ApolloRoot {
         {
             self.output_controls = None;
         }
+        if self
+            .format_control
+            .as_ref()
+            .is_some_and(|field| self.operation_session(field.operation) != Some(field.session))
+        {
+            self.format_control = None;
+        }
+        if self.shared_timestamp.as_ref().is_some_and(|field| {
+            self.core
+                .shared_defaults_editor()
+                .is_none_or(|edit| edit.session_id != field.session)
+        }) {
+            self.shared_timestamp = None;
+        }
+        if self.core.navigation() != NavigationState::BatchSetup {
+            self.pending_batch_operation = None;
+        }
         if self.mixer_controls.as_ref().is_some_and(|controls| {
             self.core.audio_mix_context().map(|context| context.0) != Some(controls.session)
         }) {
@@ -3279,7 +3589,16 @@ impl Render for ApolloRoot {
                                 if root.can_navigate()
                                     && root.core.navigation() == NavigationState::BatchSetup
                                 {
-                                    root.core.select_batch_operation(operation);
+                                    if root.core.batch_setup.as_ref().is_some_and(|batch| {
+                                        batch.operation != operation
+                                            && (batch.defaults.is_some()
+                                                || batch.items.iter().any(|item| item.overridden))
+                                    }) {
+                                        root.pending_batch_operation = Some(operation);
+                                    } else {
+                                        root.pending_batch_operation = None;
+                                        root.core.select_batch_operation(operation);
+                                    }
                                     cx.notify();
                                 }
                             }));
@@ -3291,17 +3610,47 @@ impl Render for ApolloRoot {
                         }
                         button.render(palette, window)
                     }));
-                    let defaults =
-                        Button::new("batch-defaults", "Edit shared settings", Tone::Standard)
-                            .render(palette, window)
-                            .aria_description("Shared settings are not yet available.");
-                    let toolbar = div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(M.related))
-                        .child(selector)
-                        .child(defaults.ml_auto());
+                    let mut defaults =
+                        Button::new("batch-defaults", "Edit shared settings", Tone::Standard);
+                    let can_configure = interactive
+                        && batch.can_configure()
+                        && self.pending_batch_operation.is_none();
+                    if can_configure {
+                        defaults.state =
+                            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                                if root.can_navigate()
+                                    && root.core.begin_batch_edit(
+                                        crate::app::batch::BatchEditTarget::Defaults,
+                                    )
+                                {
+                                    root.invalidate_drag();
+                                    window.focus(&root.focus, cx);
+                                    cx.notify();
+                                }
+                            })));
+                    }
+                    let defaults = defaults
+                        .render(palette, window)
+                        .when(can_configure, |button| {
+                            button.track_focus(&self.batch_defaults_focus)
+                        });
+                    let toolbar = div().flex().flex_col().gap(px(M.related))
+                        .child(div().flex().flex_wrap().items_center().gap(px(M.related)).child(selector).child(defaults.ml_auto()))
+                        .children(self.pending_batch_operation.map(|operation| {
+                            let mut cancel = Button::new("keep-batch-operation", "Cancel", Tone::Standard);
+                            let mut change = Button::new("change-batch-operation", "Change operation", Tone::Primary);
+                            if interactive {
+                                cancel.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| { root.pending_batch_operation = None; cx.notify(); })));
+                                change.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                                    if root.can_navigate() && root.core.navigation() == NavigationState::BatchSetup && root.pending_batch_operation == Some(operation) {
+                                        root.pending_batch_operation = None;
+                                        root.core.select_batch_operation(operation);
+                                        cx.notify();
+                                    }
+                                })));
+                            }
+                            components::confirmation(&format!("Switch to {}?", operation.label()), "Changing operation resets shared and individual settings for this batch.", [cancel.render(palette, window), change.render(palette, window)], palette)
+                        }));
                     (
                         shell::header(identity, Some(toolbar), palette),
                         batch::body(
@@ -3601,21 +3950,26 @@ impl Render for ApolloRoot {
                     )
                 }
             }
-            NavigationState::BatchEdit => (
-                shell::header(
-                    shell::header_row(None, "Editor", TextRole::PageTitle, None, div(), palette),
-                    None,
+            NavigationState::BatchEdit => {
+                let operation = self
+                    .core
+                    .shared_defaults_editor()
+                    .map(|edit| edit.active_operation);
+                let header = shell::header(
+                    shell::header_row(
+                        Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                        "Edit shared settings",
+                        TextRole::PageTitle,
+                        None,
+                        div(),
+                        palette,
+                    ),
+                    operation.map(|operation| div().child(components::heading(operation.label()))),
                     palette,
-                ),
-                components::centered_state(
-                    components::StateIcon::Unavailable,
-                    "Batch editor unavailable",
-                    "Shared and individual batch settings have not been migrated yet.",
-                    None,
-                    palette,
-                ),
-                div(),
-            ),
+                );
+                let (body, actions) = self.shared_defaults_form(palette, window, cx);
+                (header, body, actions)
+            }
         };
         let scheduler = self.core.queue.scheduler();
         let work = components::progress(
@@ -3725,6 +4079,7 @@ impl Render for ApolloRoot {
                             | NavigationState::Settings { .. }
                             | NavigationState::QueueEdit { .. }
                             | NavigationState::BatchSetup
+                            | NavigationState::BatchEdit
                     )
                     && root.can_navigate()
                 {

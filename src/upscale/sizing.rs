@@ -54,6 +54,20 @@ impl fmt::Display for UpscaleSizingError {
 
 impl std::error::Error for UpscaleSizingError {}
 
+/// Validate the configured boundary independently of any source dimensions.
+pub(crate) fn validate_target_boundary(
+    target: UpscaleTarget,
+) -> Result<OutputDimensions, UpscaleSizingError> {
+    let (width, height) = target.boundary();
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(UpscaleSizingError::InvalidTargetBoundary {
+            boundary_width: width,
+            boundary_height: height,
+        });
+    }
+    Ok(OutputDimensions { width, height })
+}
+
 /// Resolve the target box for the selected target and source orientation.
 ///
 /// Landscape and square sources use the target's normal landscape boundary.
@@ -66,13 +80,7 @@ pub fn resolve_target_boundary(
     source_width: u32,
     source_height: u32,
 ) -> Result<OutputDimensions, UpscaleSizingError> {
-    let (width, height) = target.boundary();
-    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        return Err(UpscaleSizingError::InvalidTargetBoundary {
-            boundary_width: width,
-            boundary_height: height,
-        });
-    }
+    let OutputDimensions { width, height } = validate_target_boundary(target)?;
 
     if !target.is_custom() && source_height > source_width {
         Ok(OutputDimensions {

@@ -19,7 +19,6 @@ use super::{OperationSurfaceMode, fonts, layout, media_error, theme, widgets};
 
 const TIMESTAMP_LABEL: &str = "Timestamp";
 const OUTPUT_LABEL: &str = "Output";
-const FORMAT_LABEL: &str = "Format";
 const BROWSE_LABEL: &str = "Browse";
 const FORMAT_OPTIONS: [&str; 2] = ["PNG", "JPEG"];
 const PREVIEW_ALT_TEXT: &str = "Frame preview at the selected timestamp";
@@ -112,7 +111,6 @@ pub fn show<'a>(
     mode: impl Into<OperationSurfaceMode<'a>>,
 ) -> FrameCaptureSelectionAction {
     let mode = mode.into();
-    let shared_defaults = matches!(mode, OperationSurfaceMode::BatchDefaults { .. });
     let action = Cell::new(FrameCaptureSelectionAction::None);
     let validation = state.validation(media);
     let feedback = validation.as_ref().err().and_then(ready_feedback);
@@ -137,34 +135,23 @@ pub fn show<'a>(
             }
 
             ui.add_space(theme::SPACING.section);
-            let _ = widgets::section_label(
-                ui,
-                if shared_defaults {
-                    FORMAT_LABEL
-                } else {
-                    OUTPUT_LABEL
-                },
-            );
+            let _ = widgets::section_label(ui, OUTPUT_LABEL);
             ui.add_space(theme::SPACING.compact);
-            if shared_defaults {
-                show_format_selector(ui, state);
-            } else {
-                let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
-                let selector_width = widgets::select_menu_intrinsic_width(ui, &FORMAT_OPTIONS);
-                let row = widgets::operation_output_row(
-                    ui,
-                    &mut output_stem,
-                    state.format().extension(),
-                    BROWSE_LABEL,
-                    selector_width,
-                    |ui| show_format_selector(ui, state),
-                );
-                if row.filename.changed() {
-                    state.set_output_filename_stem(OsString::from(output_stem));
-                }
-                if row.browse.clicked() {
-                    action.set(FrameCaptureSelectionAction::BrowseOutput);
-                }
+            let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
+            let selector_width = widgets::select_menu_intrinsic_width(ui, &FORMAT_OPTIONS);
+            let row = widgets::operation_output_row(
+                ui,
+                &mut output_stem,
+                state.format().extension(),
+                BROWSE_LABEL,
+                selector_width,
+                |ui| show_format_selector(ui, state),
+            );
+            if row.filename.changed() {
+                state.set_output_filename_stem(OsString::from(output_stem));
+            }
+            if row.browse.clicked() {
+                action.set(FrameCaptureSelectionAction::BrowseOutput);
             }
             ui.add_space(theme::SPACING.tight);
             technical_context(ui, format_detail(state.format()));
@@ -184,10 +171,7 @@ pub fn show<'a>(
                 let (save_label, cancel_label) = edit_mode
                     .edit_labels()
                     .expect("editor mode has edit labels");
-                let save_allowed = match edit_mode {
-                    OperationSurfaceMode::BatchDefaults { save_allowed } => save_allowed,
-                    _ => validation.is_ok(),
-                };
+                let save_allowed = validation.is_ok();
                 if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
                     action.set(FrameCaptureSelectionAction::SaveQueueChanges);
                 }

@@ -18,7 +18,6 @@ use super::{
 };
 
 const OUTPUT_LABEL: &str = "Output";
-const CONTAINER_LABEL: &str = "Container";
 const BROWSE_LABEL: &str = "Browse";
 const CONTAINER_OPTIONS: [&str; 2] = ["MP4", "MKV"];
 
@@ -91,7 +90,6 @@ pub fn show<'a>(
     mode: impl Into<OperationSurfaceMode<'a>>,
 ) -> RemuxSelectionAction {
     let mode = mode.into();
-    let shared_defaults = matches!(mode, OperationSurfaceMode::BatchDefaults { .. });
     let action = Cell::new(RemuxSelectionAction::None);
     let validation = state.validation(media);
     let feedback = validation
@@ -103,34 +101,23 @@ pub fn show<'a>(
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            let _ = widgets::section_label(
-                ui,
-                if shared_defaults {
-                    CONTAINER_LABEL
-                } else {
-                    OUTPUT_LABEL
-                },
-            );
+            let _ = widgets::section_label(ui, OUTPUT_LABEL);
             ui.add_space(theme::SPACING.compact);
-            if shared_defaults {
-                show_container_selector(ui, state);
-            } else {
-                let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
-                let selector_width = widgets::select_menu_intrinsic_width(ui, &CONTAINER_OPTIONS);
-                let row = widgets::operation_output_row(
-                    ui,
-                    &mut output_stem,
-                    state.container().extension(),
-                    BROWSE_LABEL,
-                    selector_width,
-                    |ui| show_container_selector(ui, state),
-                );
-                if row.filename.changed() {
-                    state.set_output_filename_stem(OsString::from(output_stem));
-                }
-                if row.browse.clicked() {
-                    action.set(RemuxSelectionAction::BrowseOutput);
-                }
+            let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
+            let selector_width = widgets::select_menu_intrinsic_width(ui, &CONTAINER_OPTIONS);
+            let row = widgets::operation_output_row(
+                ui,
+                &mut output_stem,
+                state.container().extension(),
+                BROWSE_LABEL,
+                selector_width,
+                |ui| show_container_selector(ui, state),
+            );
+            if row.filename.changed() {
+                state.set_output_filename_stem(OsString::from(output_stem));
+            }
+            if row.browse.clicked() {
+                action.set(RemuxSelectionAction::BrowseOutput);
             }
 
             if let Some(feedback) = feedback.as_deref() {
@@ -168,10 +155,7 @@ pub fn show<'a>(
                 let (save_label, cancel_label) = edit_mode
                     .edit_labels()
                     .expect("editor mode has edit labels");
-                let save_allowed = match edit_mode {
-                    OperationSurfaceMode::BatchDefaults { save_allowed } => save_allowed,
-                    _ => validation.is_ok(),
-                };
+                let save_allowed = validation.is_ok();
                 if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
                     action.set(RemuxSelectionAction::SaveQueueChanges);
                 }
