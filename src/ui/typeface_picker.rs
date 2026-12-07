@@ -4,7 +4,7 @@ use super::design::{FONT_FAMILY, WORDMARK_FAMILY};
 /// Keep the bundled UI family available even when enumeration returns no families.
 #[derive(Default)]
 struct FamilyList {
-    installed: Vec<String>,
+    installed: Vec<(String, String)>,
     loaded: bool,
     incomplete: bool,
 }
@@ -25,7 +25,13 @@ impl FamilyList {
         installed.sort_by_cached_key(|name| name.to_lowercase());
         self.incomplete = installed.is_empty();
         if !self.incomplete {
-            self.installed = installed;
+            self.installed = installed
+                .into_iter()
+                .map(|name| {
+                    let key = name.to_lowercase();
+                    (name, key)
+                })
+                .collect();
         }
         self.loaded = true;
     }
@@ -33,10 +39,27 @@ impl FamilyList {
     fn matching(&self, query: &str) -> Vec<&str> {
         let query = query.trim().to_lowercase();
         std::iter::once(FONT_FAMILY)
-            .chain(self.installed.iter().map(String::as_str))
             .filter(|name| name.to_lowercase().contains(&query))
+            .chain(
+                self.installed
+                    .iter()
+                    .filter_map(|(name, key)| key.contains(&query).then_some(name.as_str())),
+            )
             .collect()
     }
+}
+
+// Map the list's negative scroll offset to a compact proportional thumb.
+// The minimum thumb size keeps very long font lists usable.
+fn thumb_geometry(viewport: f64, max_scroll: f64, offset: f64) -> Option<(f64, f64)> {
+    if viewport <= 0. || max_scroll <= 0. {
+        return None;
+    }
+    let height = (viewport * viewport / (viewport + max_scroll))
+        .max(18.)
+        .min(viewport);
+    let top = (-offset / max_scroll).clamp(0., 1.) * (viewport - height);
+    Some((top, height))
 }
 
 #[cfg(windows)]
@@ -44,8 +67,10 @@ mod view {
     use std::{cell::Cell, rc::Rc};
 
     use gpui::{
-        Anchor, Bounds, Context, Entity, EventEmitter, FocusHandle, Pixels, Render, Role,
-        ScrollHandle, Subscription, Window, anchored, deferred, div, point, prelude::*, px, rgba,
+        Anchor, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
+        ListSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+        Render, Role, ScrollStrategy, Subscription, UniformListScrollHandle, Window, anchored,
+        canvas, deferred, div, fill, point, prelude::*, px, rgba, size, uniform_list,
     };
 
     use super::FamilyList;
@@ -68,8 +93,10 @@ mod view {
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         search: Entity<TextInput>,
         query: String,
+        matches: Vec<String>,
         highlighted: usize,
-        scroll: ScrollHandle,
+        scroll: UniformListScrollHandle,
+        scrollbar_drag: Rc<Cell<Option<Pixels>>>,
         _search_subscription: Subscription,
     }
 
@@ -85,8 +112,7 @@ mod view {
             });
             let subscription = cx.subscribe(&search, |picker, _, changed: &Changed, cx| {
                 picker.query.clone_from(&changed.0);
-                picker.highlighted = 0;
-                picker.scroll.scroll_to_item(0);
+                picker.rebuild_matches();
                 cx.notify();
             });
             Self {
@@ -99,8 +125,10 @@ mod view {
                 bounds: Rc::new(Cell::new(None)),
                 search,
                 query: String::new(),
+                matches: vec![super::FONT_FAMILY.to_owned()],
                 highlighted: 0,
-                scroll: ScrollHandle::new(),
+                scroll: UniformListScrollHandle::new(),
+                scrollbar_drag: Rc::new(Cell::new(None)),
                 _search_subscription: subscription,
             }
         }
@@ -111,11 +139,39 @@ mod view {
                 self.palette = palette;
                 cx.notify();
             }
+            // Warm the font-family cache on entry to Settings, not at app startup.
+            if !self.families.loaded && !self.loading {
+                self.refresh(cx);
+            }
+        }
+
+        fn rebuild_matches(&mut self) {
+            self.matches = self
+                .families
+                .matching(&self.query)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            self.highlighted = if self.query.trim().is_empty() {
+                self.matches
+                    .iter()
+                    .position(|name| name == &self.selected)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            self.scrollbar_drag.set(None);
+            self.scroll = UniformListScrollHandle::new();
+            if !self.matches.is_empty() {
+                self.scroll
+                    .scroll_to_item(self.highlighted, ScrollStrategy::Nearest);
+            }
         }
 
         pub fn close(&mut self, cx: &mut Context<Self>) {
             if self.open {
                 self.open = false;
+                self.scrollbar_drag.set(None);
                 cx.notify();
             }
         }
@@ -134,8 +190,7 @@ mod view {
                 let _ = weak.update(cx, |picker, cx| {
                     picker.families.settle(names);
                     picker.loading = false;
-                    picker.highlighted = 0;
-                    picker.scroll.scroll_to_item(0);
+                    picker.rebuild_matches();
                     cx.notify();
                 });
             })
@@ -155,8 +210,7 @@ mod view {
             }
             self.open = true;
             self.query.clear();
-            self.highlighted = 0;
-            self.scroll = ScrollHandle::new();
+            self.rebuild_matches();
             self.search.update(cx, |input, cx| {
                 input.sync("", true, self.palette);
                 cx.notify();
@@ -195,12 +249,11 @@ mod view {
                 }
                 return;
             }
-            let matches = self.families.matching(&self.query);
             match stroke.key.as_str() {
                 "escape" => self.dismiss(window, cx),
                 "enter" => {
-                    if let Some(family) = matches.get(self.highlighted) {
-                        self.choose((*family).to_owned(), window, cx);
+                    if let Some(family) = self.matches.get(self.highlighted).cloned() {
+                        self.choose(family, window, cx);
                     }
                 }
                 "up" | "down" => {
@@ -208,15 +261,115 @@ mod view {
                         self.highlighted = self.highlighted.saturating_sub(1);
                     } else {
                         self.highlighted =
-                            (self.highlighted + 1).min(matches.len().saturating_sub(1));
+                            (self.highlighted + 1).min(self.matches.len().saturating_sub(1));
                     }
-                    self.scroll.scroll_to_item(self.highlighted);
+                    self.scroll
+                        .scroll_to_item(self.highlighted, ScrollStrategy::Nearest);
                     cx.notify();
                 }
                 _ => return,
             }
             cx.stop_propagation();
         }
+    }
+
+    // Like Zed's picker, the scrollbar uses the uniform list's live base handle.
+    // Draw only the thumb, and keep a wider invisible lane for pointer interaction.
+    fn scrollbar(
+        scroll: &UniformListScrollHandle,
+        drag: &Rc<Cell<Option<Pixels>>>,
+        palette: Palette,
+    ) -> impl IntoElement {
+        let handle = scroll.0.borrow().base_handle.clone();
+        let drag = Rc::clone(drag);
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let viewport = bounds.size.height.to_f64();
+                let max_scroll = handle.max_offset().y.to_f64();
+                let Some((top, height)) =
+                    super::thumb_geometry(viewport, max_scroll, handle.offset().y.to_f64())
+                else {
+                    drag.set(None);
+                    return;
+                };
+                let thumb = Bounds::new(
+                    point(bounds.right() - px(3.), bounds.top() + Pixels::from(top)),
+                    size(px(3.), Pixels::from(height)),
+                );
+                let hovered = bounds.contains(&window.mouse_position());
+                window.paint_quad(fill(
+                    thumb,
+                    rgba(if hovered || drag.get().is_some() {
+                        palette.secondary()
+                    } else {
+                        palette.border()
+                    }),
+                ));
+
+                let scroll_to = move |handle: &gpui::ScrollHandle, y: Pixels, grab: Pixels| {
+                    let travel = viewport - height;
+                    if travel > 0. {
+                        let fraction = ((y - bounds.top() - grab).to_f64() / travel).clamp(0., 1.);
+                        handle.set_offset(point(px(0.), Pixels::from(-max_scroll * fraction)));
+                    }
+                };
+                let down_handle = handle.clone();
+                let down_drag = Rc::clone(&drag);
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && hitbox.is_hovered_at(event.position, window)
+                    {
+                        let local_y = event.position.y - bounds.top();
+                        let grab = if local_y >= Pixels::from(top)
+                            && local_y <= Pixels::from(top + height)
+                        {
+                            local_y - Pixels::from(top)
+                        } else {
+                            Pixels::from(height / 2.)
+                        };
+                        down_drag.set(Some(grab));
+                        scroll_to(&down_handle, event.position.y, grab);
+                        window.prevent_default();
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                });
+                let move_drag = Rc::clone(&drag);
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if let Some(grab) = move_drag.get() {
+                        if event.dragging() {
+                            scroll_to(&handle, event.position.y, grab);
+                            window.refresh();
+                            cx.stop_propagation();
+                        } else {
+                            move_drag.set(None);
+                            window.refresh();
+                        }
+                    } else if bounds.contains(&event.position) != hovered {
+                        window.refresh();
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && drag.take().is_some()
+                    {
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(8.))
     }
 
     impl Render for TypefacePicker {
@@ -261,33 +414,52 @@ mod view {
             self.search.update(cx, |input, _| {
                 input.sync(&self.query, true, palette);
             });
-            let matches = self.families.matching(&self.query);
             let mut results = div()
                 .id("typeface-results")
                 .role(Role::ListBox)
                 .aria_label("Available typefaces")
                 .flex()
                 .flex_col()
+                .p(px(M.tight));
+            if !self.matches.is_empty() {
+                let list = uniform_list(
+                    "typeface-options",
+                    self.matches.len(),
+                    cx.processor(|picker, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|index| {
+                                let name = picker.matches[index].clone();
+                                menu_option(
+                                    ("typeface-option", index),
+                                    name.clone(),
+                                    picker.selected == name,
+                                    picker.highlighted == index,
+                                    picker.palette,
+                                )
+                                .flex_shrink_0()
+                                .on_click(cx.listener(
+                                    move |picker, _, window, cx| {
+                                        picker.choose(name.clone(), window, cx);
+                                    },
+                                ))
+                            })
+                            .collect()
+                    }),
+                )
+                .with_sizing_behavior(ListSizingBehavior::Infer)
+                .w_full()
                 .max_h(px(160.).min(window.viewport_size().height * 0.45))
-                .overflow_y_scroll()
+                .pr(px(8.))
                 .track_scroll(&self.scroll);
-            for (index, family) in matches.iter().enumerate() {
-                let name = (*family).to_owned();
                 results = results.child(
-                    menu_option(
-                        ("typeface-option", index),
-                        *family,
-                        self.selected == *family,
-                        self.highlighted == index,
-                        palette,
-                    )
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |picker, _, window, cx| {
-                        picker.choose(name.clone(), window, cx);
-                    })),
+                    div()
+                        .relative()
+                        .w_full()
+                        .min_w_0()
+                        .child(list)
+                        .child(scrollbar(&self.scroll, &self.scrollbar_drag, palette)),
                 );
-            }
-            if matches.is_empty() && !self.loading {
+            } else if !self.loading {
                 results = results.child(components::inline_message(
                     "No matching typefaces. Try another search.",
                     palette,
@@ -329,7 +501,7 @@ mod view {
                 ))
                 .child(search_header)
                 .child(components::separator(palette))
-                .child(results.p(px(M.tight)));
+                .child(results);
             if self.families.incomplete {
                 let mut retry = Button::new("retry-typefaces", "Retry", Tone::Standard);
                 if !self.loading {
@@ -384,6 +556,16 @@ mod tests {
         assert_eq!(list.matching("日本語"), ["Noto Sans 日本語"]);
         assert!(list.matching("unknown").is_empty());
         assert!(!list.incomplete);
+    }
+
+    #[test]
+    fn thumb_tracks_scroll_extents_and_disappears_without_overflow() {
+        assert_eq!(thumb_geometry(160., 0., 0.), None);
+        assert_eq!(thumb_geometry(0., 200., 0.), None);
+        assert_eq!(thumb_geometry(160., 160., 0.), Some((0., 80.)));
+        assert_eq!(thumb_geometry(160., 160., -80.), Some((40., 80.)));
+        assert_eq!(thumb_geometry(160., 160., -200.), Some((80., 80.)));
+        assert_eq!(thumb_geometry(160., 16000., -16000.), Some((142., 18.)));
     }
 
     #[test]
