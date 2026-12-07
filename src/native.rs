@@ -69,6 +69,17 @@ impl OutputAction {
 }
 
 #[cfg(windows)]
+pub(crate) fn open_directory(path: &Path) -> io::Result<()> {
+    if !path.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The directory is unavailable",
+        ));
+    }
+    launch_output(OutputAction::Open, path)
+}
+
+#[cfg(windows)]
 fn launch_output(action: OutputAction, path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{

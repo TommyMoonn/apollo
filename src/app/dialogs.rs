@@ -19,11 +19,25 @@ use crate::{
 pub(crate) enum DialogTarget {
     BatchInput,
     BatchAppend,
-    AudioMixOutput { session_id: u64 },
-    UpscaleOutput { session_id: u64 },
-    RemuxOutput { session_id: u64 },
-    AudioExtractOutput { session_id: u64 },
-    FrameCaptureOutput { session_id: u64 },
+    #[cfg(any(windows, test))]
+    ThemeImport,
+    #[cfg(any(windows, test))]
+    ThemeExport,
+    AudioMixOutput {
+        session_id: u64,
+    },
+    UpscaleOutput {
+        session_id: u64,
+    },
+    RemuxOutput {
+        session_id: u64,
+    },
+    AudioExtractOutput {
+        session_id: u64,
+    },
+    FrameCaptureOutput {
+        session_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +49,8 @@ pub(crate) enum OutputFormat {
     Flac,
     Png,
     Jpeg,
+    #[cfg(any(windows, test))]
+    Json,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +66,8 @@ pub(crate) enum FileDialogRequest {
         initial_directory: Option<PathBuf>,
         target: DialogTarget,
     },
+    #[cfg(any(windows, test))]
+    OpenTheme,
     SaveOutput {
         target: DialogTarget,
         options: SaveDialogOptions,
@@ -60,6 +78,8 @@ impl FileDialogRequest {
     pub(crate) fn target(&self) -> DialogTarget {
         match self {
             Self::OpenSources { target, .. } => *target,
+            #[cfg(any(windows, test))]
+            Self::OpenTheme => DialogTarget::ThemeImport,
             Self::SaveOutput { target, .. } => *target,
         }
     }
@@ -112,6 +132,8 @@ impl DialogTarget {
             Self::AudioExtractOutput { session_id } => (Operation::AudioExtract, session_id),
             Self::FrameCaptureOutput { session_id } => (Operation::FrameCapture, session_id),
             Self::BatchInput | Self::BatchAppend => return None,
+            #[cfg(any(windows, test))]
+            Self::ThemeImport | Self::ThemeExport => return None,
         })
     }
 }
@@ -121,7 +143,16 @@ impl Application {
         &self,
         mut request: FileDialogRequest,
     ) -> FileDialogRequest {
+        #[cfg(any(windows, test))]
+        if matches!(
+            request.target(),
+            DialogTarget::ThemeImport | DialogTarget::ThemeExport
+        ) {
+            return request;
+        }
         let initial_directory = match &mut request {
+            #[cfg(any(windows, test))]
+            FileDialogRequest::OpenTheme => return request,
             FileDialogRequest::OpenSources {
                 initial_directory, ..
             } => initial_directory,
@@ -241,6 +272,12 @@ impl Application {
             return;
         }
         let FileDialogCompletion { target, outcome } = completion;
+        if matches!(
+            target,
+            DialogTarget::ThemeImport | DialogTarget::ThemeExport
+        ) {
+            return;
+        }
         if let Some((operation, session_id)) = target.output() {
             if !origin.is_current(self) {
                 return;

@@ -308,3 +308,34 @@ fn native_output_completion_targets_the_original_editor_and_clears_picker_failur
         Some(root.path())
     );
 }
+
+#[test]
+fn theme_dialogs_do_not_use_media_directory_preferences() {
+    let mut app = Application::default();
+    let temp = tempfile::tempdir().unwrap();
+    app.settings.remember_output(&temp.path().join("media.mp4"));
+    let import = FileDialogRequest::OpenTheme;
+    assert_eq!(import.target(), DialogTarget::ThemeImport);
+    assert_eq!(app.prepare_file_dialog_request(import.clone()), import);
+    let export = FileDialogRequest::SaveOutput {
+        target: DialogTarget::ThemeExport,
+        options: SaveDialogOptions {
+            initial_directory: None,
+            file_name: "theme.json".into(),
+            format: OutputFormat::Json,
+        },
+    };
+    assert_eq!(app.prepare_file_dialog_request(export.clone()), export);
+    let before = app.settings.clone();
+    let origin = InputDialogOrigin::capture(&app);
+    app.settle_native_dialog(
+        origin,
+        FileDialogCompletion {
+            target: DialogTarget::ThemeImport,
+            outcome: DialogOutcome::Selected(temp.path().join("theme.json")),
+        },
+        || {},
+    );
+    assert_eq!(app.settings, before);
+    assert!(app.source.current().is_none());
+}

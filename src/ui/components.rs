@@ -613,6 +613,67 @@ pub(super) fn track_choice(
     with_tooltip(row, accessible, palette)
 }
 
+/// A stable-sized, keyboard-selectable visual choice. The caller owns the
+/// thumbnail and the persisted value; selection never changes card geometry.
+pub(super) fn preview_choice(
+    id: impl Into<ElementId>,
+    label: &str,
+    description: &str,
+    thumbnail: Div,
+    selected: bool,
+    click: Option<Click>,
+    palette: Palette,
+) -> Stateful<Div> {
+    let mut card = div()
+        .id(id)
+        .role(Role::RadioButton)
+        .aria_label(label.to_owned())
+        .aria_description(description.to_owned())
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .flex()
+        .flex_col()
+        .gap(ui_px(M.tight))
+        .w(ui_px(180.))
+        .max_w_full()
+        .min_w_0()
+        .rounded(radius_px())
+        .border(ui_px(M.rule))
+        .border_color(rgba(if selected {
+            palette.foreground
+        } else {
+            palette.border()
+        }))
+        .p(ui_px(M.compact))
+        .bg(rgba(palette.control))
+        .child(thumbnail)
+        .child(
+            TextRole::Control
+                .apply(div())
+                .truncate()
+                .child(label.to_owned()),
+        )
+        .child(
+            TextRole::Secondary
+                .apply(div())
+                .truncate()
+                .text_color(rgba(palette.secondary()))
+                .child(description.to_owned()),
+        );
+    if let Some(click) = click {
+        card = card
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgba(palette.control_hover())))
+            .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
+            .on_click(click);
+    }
+    with_tooltip(card, format!("{label} · {description}"), palette)
+}
+
 pub fn separator(palette: Palette) -> Div {
     div()
         .w_full()

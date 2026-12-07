@@ -362,10 +362,7 @@ impl ApolloRoot {
                 "Appearance",
                 [reset.render(palette, window)],
             ))
-            .child(section("Theme").child(theme_row).children(
-                self.themes.effective(selected, window.appearance() == gpui::WindowAppearance::Light)
-                    .warning.as_ref().map(|warning| components::inline_message(warning.clone(), palette))
-            ))
+            .child(section("Theme").child(theme_row).child(self.theme_gallery(palette, window, cx)))
             .child(section("Typography").child(typeface_row).child(font_size_row))
             .child(section("Geometry").child(ui_zoom_row).child(corner_radius_row))
             .child(section("Motion")

@@ -1,6 +1,7 @@
 //! GPUI application root and foreground worker settlement.
 
 mod settings_view;
+mod theme_gallery;
 
 use std::{
     borrow::Cow,
@@ -249,6 +250,9 @@ struct ApolloRoot {
     dialog_origin: Option<InputDialogOrigin>,
     settings_path: Option<PathBuf>,
     themes: super::design::themes::ResolvedThemes,
+    theme_message: Option<String>,
+    theme_export_id: Option<String>,
+    theme_remove_id: Option<String>,
     settings_error: Option<String>,
     settings_dirty: bool,
     typeface_picker: gpui::Entity<TypefacePicker>,
@@ -424,6 +428,9 @@ impl ApolloRoot {
             dialog_origin: None,
             settings_path,
             themes,
+            theme_message: None,
+            theme_export_id: None,
+            theme_remove_id: None,
             settings_error,
             settings_dirty: false,
             typeface_picker,
@@ -881,6 +888,7 @@ impl ApolloRoot {
     fn can_navigate(&self) -> bool {
         self.exit == ExitState::Open
             && self.pending_batch_operation.is_none()
+            && self.theme_remove_id.is_none()
             && !self.queue_cancel_confirming
             && !self.file_dialog.is_pending()
     }
@@ -896,6 +904,8 @@ impl ApolloRoot {
         }
         if enter(&mut self.core) {
             if matches!(self.core.navigation(), NavigationState::Settings { .. }) {
+                self.reload_themes();
+                self.theme_message = None;
                 self.settings_scroll = gpui::ScrollHandle::new();
                 self.settings_whole_page_scroll.set(false);
             }
@@ -3491,6 +3501,13 @@ impl ApolloRoot {
     }
 
     fn apply_dialog(&mut self, origin: InputDialogOrigin, completion: FileDialogCompletion) {
+        if matches!(
+            completion.target,
+            DialogTarget::ThemeImport | DialogTarget::ThemeExport
+        ) {
+            self.settle_theme_dialog(completion);
+            return;
+        }
         let before = self.core.settings.clone();
         let wake = self.wake.clone();
         self.core
@@ -3675,10 +3692,8 @@ impl ApolloRoot {
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
-        self.themes = super::design::themes::ResolvedThemes::load(
-            &self.core.settings,
-            self.settings_path.as_deref(),
-        );
+        self.reload_themes();
+        self.theme_message = None;
         self.apply_window_background(window);
         self.refresh_os_motion(window, cx);
         super::design::apply_corner_radius(self.core.settings.corner_radius());
@@ -3814,6 +3829,9 @@ impl ApolloRoot {
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exit != ExitState::Open {
             return;
+        }
+        if self.theme_remove_id.is_some() {
+            self.resolve_theme_removal(false, window, cx);
         }
         if self.queue_cancel_confirming {
             self.resolve_cancel_queue(false, window, cx);
@@ -4825,12 +4843,15 @@ impl Render for ApolloRoot {
                 if root.pending_batch_operation.is_some()
                     || root.exit == ExitState::Confirming
                     || root.queue_cancel_confirming
+                    || root.theme_remove_id.is_some()
                 {
                     if event.keystroke.key == "escape" {
                         if root.pending_batch_operation.is_some() {
                             root.resolve_batch_operation(false, window, cx);
                         } else if root.exit == ExitState::Confirming {
                             root.dismiss_close(window, cx);
+                        } else if root.theme_remove_id.is_some() {
+                            root.resolve_theme_removal(false, window, cx);
                         } else {
                             root.resolve_cancel_queue(false, window, cx);
                         }
@@ -4883,6 +4904,8 @@ impl Render for ApolloRoot {
                         Some(self.exit_confirmation_view(palette, window, cx))
                     } else if self.queue_cancel_confirming {
                         Some(self.cancel_queue_view(palette, window, cx))
+                    } else if let Some(id) = &self.theme_remove_id {
+                        Some(self.theme_removal_view(id, palette, window, cx))
                     } else {
                         self.pending_batch_operation.map(|operation| {
                             self.batch_operation_view(operation, palette, window, cx)

@@ -36,6 +36,7 @@ impl OutputFormat {
             Self::Flac => "flac",
             Self::Png => "png",
             Self::Jpeg => "jpg",
+            Self::Json => "json",
         }
     }
 
@@ -49,6 +50,7 @@ impl OutputFormat {
             Self::Flac => "FLAC audio (*.flac)",
             Self::Png => "PNG image (*.png)",
             Self::Jpeg => "JPEG image (*.jpg)",
+            Self::Json => "Apollo theme (*.json)",
         }
     }
 
@@ -61,6 +63,7 @@ impl OutputFormat {
             Self::Flac => "*.flac",
             Self::Png => "*.png",
             Self::Jpeg => "*.jpg",
+            Self::Json => "*.json",
         }
     }
 }
@@ -389,6 +392,7 @@ mod native_windows {
                     initial_directory, ..
                 } => open_sources(initial_directory.as_deref(), self.owner)
                     .map(|paths| paths.and_then(|paths| paths.into_iter().next())),
+                FileDialogRequest::OpenTheme => open_theme(self.owner),
                 FileDialogRequest::SaveOutput { options, .. } => save_output(options, self.owner),
             }
         }
@@ -444,11 +448,28 @@ mod native_windows {
         Ok(Some(paths))
     }
 
+    fn open_theme(owner: WindowOwner) -> Result<Option<PathBuf>> {
+        let dialog: IFileDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? };
+        unsafe {
+            dialog.SetTitle(&HSTRING::from("Import theme"))?;
+            dialog.SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST)?;
+            set_filters(&dialog, &[("Apollo theme (*.json)", "*.json")])?;
+        }
+        show(dialog, owner)
+    }
+
     fn save_output(options: &SaveDialogOptions, owner: WindowOwner) -> Result<Option<PathBuf>> {
         let dialog: IFileDialog =
             unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)? };
         unsafe {
-            dialog.SetTitle(&HSTRING::from("Choose output destination"))?;
+            dialog.SetTitle(&HSTRING::from(
+                if options.format == crate::app::dialogs::OutputFormat::Json {
+                    "Export theme"
+                } else {
+                    "Choose output destination"
+                },
+            ))?;
             // FOS_OVERWRITEPROMPT is intentionally omitted. Publication never replaces an existing file.
             dialog.SetOptions(
                 FOS_FORCEFILESYSTEM
@@ -684,6 +705,12 @@ mod tests {
             assert_eq!(format.extension(), extension);
             assert_eq!(format.filter_pattern(), pattern);
         }
+    }
+
+    #[test]
+    fn theme_export_uses_json_extension_and_filter() {
+        assert_eq!(OutputFormat::Json.extension(), "json");
+        assert_eq!(OutputFormat::Json.filter_pattern(), "*.json");
     }
 
     #[test]

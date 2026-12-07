@@ -388,6 +388,18 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn set_theme_id(&mut self, polarity: ThemePolarity, id: &str) {
+        if !valid_theme_id(id) {
+            return;
+        }
+        let slot = match polarity {
+            ThemePolarity::Dark => &mut self.dark_theme,
+            ThemePolarity::Light => &mut self.light_theme,
+        };
+        *slot = ThemeId(id.to_owned());
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn typeface(&self) -> &str {
         &self.typeface.0
     }

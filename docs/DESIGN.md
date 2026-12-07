@@ -138,11 +138,15 @@ Batch setup (U06.1–U06.3) uses the shared Back/header, Add files and Queue act
 
 Review actual reference and minimum windows, representative long labels, disabled/busy/selected/focused controls, stable dimensions and keyboard operation. Inspect Windows rendering at 100%, 125%, 150% and 200% DPI, including borders, fallback glyphs, weight selection and scroll reachability. Verify the packaged executable opens without installed Geist or network access. Check that animation runs only while needed and reduced motion uses static feedback. The Linux verification environment does not establish Windows DirectWrite, accessibility or DPI behavior. The embedded font metadata and local SHA-256 checksums are recorded in the font notes and notices. Native Windows face selection, focus, DPI, packaged offline rendering and remaining feature controls are outstanding.
 
-### Theme foundation (U08.2)
+### Themes (U08.2–U08.3)
 
 Dark and Light select independent saved theme families; System chooses between those slots using native appearance. The reserved `apollo` family supplies the immutable Apollo Dark and Light variants. The shared `Palette` resolves semantic text, action fill/ink, progress, control states, caption and overlay colors separately. Explicit variant polarity drives the existing translucency policy rather than comparing background hex values. The built-in palettes and opacity behavior are preserved. Media previews and popovers retain opaque backgrounds; native caption close feedback remains platform-standard.
 
-Until the U08.3 theme manager ships, themes can be exercised manually with Apollo closed. Create `%APPDATA%\Apollo\data\themes\graphite.json`, for example:
+The Appearance page has separate Dark and Light theme galleries. Cards render a miniature Apollo workspace from the candidate's resolved palette, with stable card geometry and the configured corner radius. Each slot's selected card is identified by its border and label. Clicking a card in explicit Dark or Light mode selects its variant and switches to that mode if necessary. In System mode, selecting either slot preserves System mode. Galleries wrap across the available workspace width; no fixed page-width cap is introduced. All choices use the shared focus and tooltip behavior.
+
+Import theme opens a parent-owned JSON file dialog, validates the entire definition and installs a copy under its family ID. Open themes folder creates/reveals the directory; Reload rescans installed files. Custom families have Export and Remove actions. Export creates a new file without overwriting an existing destination; Remove requires the shared safe-focus confirmation, deletes only the installed file and refuses removal if the file changed since the last load. Built-ins cannot be exported or removed. Import never silently replaces an existing file. Cancelled dialogs leave settings unchanged and do not change media directory history.
+
+For a manually installed theme, create `%APPDATA%\Apollo\data\themes\graphite.json`, for example:
 
 ```json
 {
@@ -165,13 +169,13 @@ Until the U08.3 theme manager ships, themes can be exercised manually with Apoll
 }
 ```
 
-Set `"dark_theme": "graphite"` in the existing `settings.json` without replacing other preferences; keep `"theme": "dark"` (or `"system"`). Use `"light_theme"` for the light slot. Family IDs are lowercase ASCII letters, digits and hyphens, beginning with a letter, up to 64 bytes; Windows device names and the built-in ID are reserved. A file must match its ID and be at most 64 KiB. One or both variants are allowed; each `base` must match its slot. Optional `author` and required `name` are nonempty, bounded text. Colors accept only `#RRGGBB` values. Unknown fields and color roles are rejected. Supported roles:
+Reload in Settings and select Graphite in the Dark theme gallery. The import source filename need not match the ID; installed filenames must match. Family IDs are lowercase ASCII letters, digits and hyphens, beginning with a letter, up to 64 bytes; Windows device names and the built-in ID are reserved. A file must match its ID and be at most 64 KiB. One or both variants are allowed; each `base` must match its slot. Optional `author` and required `name` are nonempty, bounded text. Colors accept only `#RRGGBB` values. Unknown fields and color roles are rejected. Supported roles:
 
 - `background`, `foreground`, `secondary_foreground`, `faint_foreground`, `disabled_foreground`, `control_surface`, `control_hover`, `control_pressed`, `popover`;
 - `accent`, `accent_foreground`, `accent_hover`, `accent_pressed`, `progress`, `track`, `border`, `separator`, `caption_separator`, `selection`, `hover`, `pressed`, `destructive_border`;
 - `status_positive`, `status_negative`, `status_pending`, `modal_scrim`.
 
-Omitted roles inherit the matching built-in variant, except unspecified filled hover/pressed colors derive from an overridden accent or control fill. Explicit text and filled colors are opaque; semantic overlay roles retain their policy-controlled alpha. Reject variants whose polarity conflicts with text/background or whose normal essential text and action states fail 4.5:1 contrast, or progress/status indicators fail 3:1 against the opaque workspace. Native glass may alter contrast depending on the desktop; the existing compositor-aware treatment is retained rather than guaranteeing contrast against every backdrop. Invalid or missing requested files/variants use the matching built-in, retain the requested ID, and show a warning on the active Settings page. Restore the file and restart, or reset appearance. Reload/import/export and visual theme choices are U08.3, not exposed here.
+Omitted roles inherit the matching built-in variant, except unspecified filled hover/pressed colors derive from an overridden accent or control fill. Explicit text and filled colors are opaque; semantic overlay roles retain their policy-controlled alpha. Reject variants whose polarity conflicts with text/background or whose normal essential text and action states fail 4.5:1 contrast, or progress/status indicators fail 3:1 against the opaque workspace. Native glass may alter contrast depending on the desktop; the existing compositor-aware treatment is retained rather than guaranteeing contrast against every backdrop. Invalid or missing requested files/variants use the matching built-in, retain the requested ID, and show a warning beside the affected gallery. Invalid catalog files are reported without preventing valid themes from loading. Restore the file and Reload, or select another variant. Reset appearance restores built-in selections without deleting installed themes.
 
 ### Upscale resolution (U04.2)
 
