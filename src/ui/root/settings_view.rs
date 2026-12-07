@@ -1,5 +1,5 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, px, rgba};
+use gpui::{Context, Div, Stateful, Window, div, prelude::*, px, relative, rgba};
 
 use crate::settings::{self, InterfaceDensity, ReduceMotion};
 use crate::ui::{
@@ -24,98 +24,107 @@ fn section(label: &'static str) -> Div {
         .child(components::heading(label))
 }
 
-const GEOMETRY_CARD_WIDTH: f32 = 150.;
+const GEOMETRY_CARD_MIN_WIDTH: f32 = 148.;
 const GEOMETRY_SAMPLE_HEIGHT: f32 = 108.;
 
-fn corner_sample(radius: u8, palette: Palette) -> Div {
-    let radius = preview_radius_px(radius);
+fn preview_stage(palette: Palette) -> Div {
     div()
-        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
         .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .mx(ui_px(M.tight))
-                .p(ui_px(M.related))
-                .flex()
-                .flex_col()
-                .gap(ui_px(M.compact))
-                .rounded(radius)
-                .border(ui_px(M.rule))
-                .border_color(rgba(palette.border()))
-                .bg(rgba(palette.background))
-                .child(
-                    div()
-                        .h(ui_px(24.))
-                        .w_full()
-                        .rounded(radius)
-                        .border(ui_px(M.rule))
-                        .border_color(rgba(palette.border()))
-                        .bg(rgba(palette.control)),
-                )
-                .child(
-                    div()
-                        .h(ui_px(24.))
-                        .w(ui_px(60.))
-                        .rounded(radius)
-                        .bg(rgba(palette.primary)),
-                ),
-        )
+        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
+        .relative()
+        .overflow_hidden()
+        .rounded(radius_px())
+        .bg(rgba(palette.control_hover()))
+}
+
+fn corner_sample(radius: u8, palette: Palette) -> Div {
+    // Magnify one corner instead of drawing a tiny form. The label still
+    // reports the actual radius, not the magnification of the illustration.
+    preview_stage(palette).child(
+        div()
+            .absolute()
+            .top(relative(0.28))
+            .left(relative(0.24))
+            .w_full()
+            .h_full()
+            .rounded(preview_radius_px(radius) * 2.)
+            .border(ui_px(2.))
+            .border_color(rgba(palette.secondary()))
+            .bg(rgba(palette.selection)),
+    )
 }
 
 fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
     let metrics = DensityMetrics::for_density(density);
-    div()
-        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
-        .w_full()
+    preview_stage(palette)
         .flex()
         .flex_col()
         .justify_center()
         .gap(ui_px(metrics.row_gap))
-        .children((0..3).map(|_| {
+        .px(ui_px(M.related))
+        .children([0.58, 0.42, 0.50].map(|length| {
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .gap(ui_px(M.compact))
                 .px(ui_px(M.compact))
-                .py(ui_px(metrics.track_padding / 2.))
+                .h(ui_px(12. + metrics.track_padding))
                 .rounded(radius_px())
-                .bg(rgba(palette.background))
+                .bg(rgba(palette.selection))
                 .child(
                     div()
-                        .w(ui_px(48.))
-                        .h(ui_px(3.))
+                        .w(relative(length))
+                        .h(ui_px(4.))
+                        .rounded(radius_px())
                         .bg(rgba(palette.secondary())),
                 )
                 .child(
                     div()
-                        .w(ui_px(20.))
-                        .h(ui_px(10.))
+                        .w(ui_px(18.))
+                        .h(ui_px(7.))
+                        .flex_shrink_0()
                         .rounded(radius_px())
-                        .bg(rgba(palette.control_hover())),
+                        .bg(rgba(palette.primary)),
                 )
         }))
 }
 
-fn choice_group(label: &'static str) -> Stateful<Div> {
+fn choice_group(label: &'static str, count: u16, window: &Window) -> Stateful<Div> {
+    // Match the shared page inset; switch to equal-width tracks rather than
+    // leaving unused space beside fixed-width cards at larger window sizes.
+    let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+    let fits = |columns: u16| {
+        ui_px(f32::from(columns) * GEOMETRY_CARD_MIN_WIDTH + f32::from(columns - 1) * M.compact)
+            <= available
+    };
+    let columns = if fits(count) {
+        count
+    } else if count == 4 && fits(2) {
+        2
+    } else {
+        1
+    };
+
     div()
         .id(label)
         .role(gpui::Role::RadioGroup)
         .aria_label(label)
-        .flex()
-        .flex_wrap()
+        .grid()
+        .grid_cols(columns)
         .w_full()
         .min_w_0()
         .gap(ui_px(M.compact))
 }
 
 impl ApolloRoot {
-    fn radius_choices(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn radius_choices(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let committed = self.core.settings.corner_radius();
         let draft = self
             .corner_radius_input
@@ -124,7 +133,7 @@ impl ApolloRoot {
             .and_then(|value| u8::try_from(value).ok())
             .unwrap_or(committed);
         let selected = RadiusChoice::for_radius(committed);
-        choice_group("Corner radius").children(
+        choice_group("Corner radius", 4, window).children(
             [
                 (RadiusChoice::Square, "Square"),
                 (RadiusChoice::Soft, "Soft"),
@@ -149,13 +158,18 @@ impl ApolloRoot {
                     }))),
                     palette,
                 )
-                .w(ui_px(GEOMETRY_CARD_WIDTH))
+                .w_full()
             }),
         )
     }
 
-    fn density_choices(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        choice_group("Interface density").children(
+    fn density_choices(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        choice_group("Interface density", 3, window).children(
             [
                 (InterfaceDensity::Compact, "Compact", "Less space"),
                 (InterfaceDensity::Standard, "Standard", "Default spacing"),
@@ -173,7 +187,7 @@ impl ApolloRoot {
                     }))),
                     palette,
                 )
-                .w(ui_px(GEOMETRY_CARD_WIDTH))
+                .w_full()
             }),
         )
     }
@@ -489,10 +503,10 @@ impl ApolloRoot {
             .child(section("Geometry")
                 .child(ui_zoom_row)
                 .child(TextRole::Body.apply(div()).child("Corners"))
-                .child(self.radius_choices(palette, cx))
+                .child(self.radius_choices(palette, window, cx))
                 .child(corner_radius_row)
                 .child(TextRole::Body.apply(div()).child("Interface density"))
-                .child(self.density_choices(palette, cx)))
+                .child(self.density_choices(palette, window, cx)))
             .child(section("Motion")
                 .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
                 .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette))))
