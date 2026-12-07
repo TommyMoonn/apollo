@@ -157,7 +157,7 @@ mod view {
                         .w_full()
                         .h(ui_px(M.tight))
                         .rounded_full()
-                        .bg(rgba(palette.separator()))
+                        .bg(rgba(palette.track()))
                         .child(
                             div()
                                 .h_full()

@@ -5176,7 +5176,7 @@ impl Render for ApolloRoot {
                     }),
             )
             .border(px(M.rule))
-            .border_color(rgba(palette.background))
+            .border_color(rgba(palette.chrome_fill()))
             .on_file_drop_exit(cx.listener(|root, _, _, _| {
                 root.drag_origin = None;
             }))

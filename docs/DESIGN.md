@@ -18,10 +18,13 @@ Dark is the default. The Appearance settings route exposes Dark, Light and Syste
 | Popover, tooltip and modal | `#000000` | `#FFFFFF` |
 | Secondary | White, 168/255 alpha | `#5E5E5E` |
 | Faint | White, 122/255 alpha | `#737373` |
-| Separator / caption separator | White, 46/255 alpha | `#DEDEDE` / `#D4D4D4` |
-| Interactive border | White, 77/255 alpha | `#BDBDBD` |
-| Hover / pressed / selected fill | White, 14/28/28 alpha | `#EBEBEB` / `#E2E2E2` / `#E2E2E2` |
-| Text selection | White, 77/255 alpha | `#D4D4D4` |
+| Separator / caption separator | White, 46/255 alpha | `#171717`, 32/41 alpha |
+| Interactive border | White, 77/255 alpha | `#171717`, 64/255 alpha |
+| Quiet hover / pressed / selected fill | White, 14/28/28 alpha | `#171717`, 14/26/26 alpha |
+| Filled control hover / pressed | White, 14/28 alpha | `#E8E8E8` / `#DCDCDC` at control surface alpha |
+| Text selection | White, 77/255 alpha | `#171717`, 32/255 alpha |
+| Progress and slider track | White, 46/255 alpha | `#171717`, 64/255 alpha |
+| Modal scrim | Black, 153/255 alpha | `#171717`, 89/255 alpha |
 | Disabled | White, 87/255 alpha | `#A3A3A3` |
 | Primary fill / text | White / black | `#171717` / `#FAFAFA` |
 | Primary hover / pressed | White, 224/194 alpha | `#303030` / `#454545` |
@@ -87,7 +90,7 @@ Motion is restrained. Reduce motion offers System (default), Always and Never. S
 
 Apollo reads the Windows client-area animation preference at startup and refreshes it on native window activation and appearance notifications. Pinned GPUI has no animation-preference change callback, so changes made while Apollo remains continuously active may not apply until reactivation. The effective policy also sets GPUI's reduced-motion flag so its animation primitives settle immediately. No polling, window subclass, renderer fork or additional dependency is needed.
 
-Window opacity (60–100%, default 100%) uses a compact slider with a thin track, circular thumb and live percentage readout. It changes only the workspace backing alpha. Dragging previews immediately and saves on release. The shared background resolver requests GPUI's opaque mode at 100% and native blurred mode below 100%; there is no separate blur preference. Older saved blur choices are ignored without changing saved opacity. Reset appearance restores full opacity. Controls, popovers, media previews and caption retain their existing independent fills. The DirectComposition-disabled path keeps the window opaque and disables the slider without erasing preferences. Pinned GPUI's Windows backend requests acrylic blur using its native composition path; it does not expose blur capability or success feedback beyond the requested mode. Native blur appearance must be verified on Windows, and no simulated effect is provided.
+Window opacity (60–100%, default 100%) uses a compact slider with a thin track, circular thumb and live percentage readout. It changes the workspace backing alpha directly; the light palette also derives coordinated control fills and text contrast from the selected opacity. Dragging previews immediately and saves on release. The shared background resolver requests GPUI's opaque mode at 100% and native blurred mode below 100%; there is no separate blur preference. Older saved blur choices are ignored without changing saved opacity. Reset appearance restores full opacity. Light mode uses translucent secondary controls with a gradual transition from the opaque palette, backdrop-relative borders and interaction fills, stronger text/status contrast as opacity falls, and a caption that inherits the same backing. Primary actions, popovers and media previews remain opaque. Dark-mode treatments remain unchanged. The native blur tint is owned by GPUI, so the actual light backdrop still depends on what is behind the window. The DirectComposition-disabled path keeps the window opaque and disables the slider without erasing preferences. Pinned GPUI's Windows backend requests acrylic blur using its native composition path; it does not expose blur capability or success feedback beyond the requested mode. Native blur appearance must be verified on Windows, and no simulated effect is provided.
 
 ## Shared components
 

@@ -110,7 +110,7 @@ impl Render for Scrubber {
                     .w_full()
                     .h(ui_px(M.tight))
                     .rounded(ui_px(M.tight))
-                    .bg(rgba(palette.separator()))
+                    .bg(rgba(palette.track()))
                     .child(
                         div()
                             .h_full()

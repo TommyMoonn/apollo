@@ -219,8 +219,13 @@ impl<'a> Button<'a> {
         } else {
             palette.foreground
         };
-        let background = if selected {
+        let selected_fill = if quiet {
             palette.pressed()
+        } else {
+            palette.control_pressed()
+        };
+        let background = if selected {
+            selected_fill
         } else if primary && (enabled || busy) {
             palette.foreground
         } else if quiet {
@@ -303,14 +308,16 @@ impl<'a> Button<'a> {
         let hover = if primary {
             palette.primary_hover()
         } else if selected {
-            palette.pressed()
-        } else {
+            selected_fill
+        } else if quiet {
             palette.hover()
+        } else {
+            palette.control_hover()
         };
         let pressed = if primary {
             palette.primary_pressed()
         } else {
-            palette.pressed()
+            selected_fill
         };
         let destructive = self.tone == Tone::Destructive;
         let element = element
@@ -936,7 +943,7 @@ pub(super) fn progress_track(
         .aria_max_numeric_value(100.)
         .w_full()
         .h(ui_px(M.tight))
-        .bg(rgba(palette.separator()))
+        .bg(rgba(palette.track()))
         .child(
             div()
                 .h_full()
@@ -1249,7 +1256,7 @@ impl ConfirmationModal {
                 .left_0()
                 .right_0()
                 .occlude()
-                .bg(rgba(0x00000099))
+                .bg(rgba(palette.modal_scrim()))
                 .flex()
                 .items_center()
                 .justify_center()

@@ -41,7 +41,7 @@ pub(super) fn render(palette: Palette, window: &Window, settings: ActionState) -
         .w_full()
         .h(px(HEIGHT))
         .flex_shrink_0()
-        .bg(rgba(palette.background))
+        .bg(rgba(palette.chrome_fill()))
         .child(
             div()
                 .flex()
