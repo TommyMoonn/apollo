@@ -87,6 +87,8 @@ Motion is restrained. Reduce motion offers System (default), Always and Never. S
 
 Apollo reads the Windows client-area animation preference at startup and refreshes it on native window activation and appearance notifications. Pinned GPUI has no animation-preference change callback, so changes made while Apollo remains continuously active may not apply until reactivation. The effective policy also sets GPUI's reduced-motion flag so its animation primitives settle immediately. No polling, window subclass, renderer fork or additional dependency is needed.
 
+Window opacity (60–100%, default 100%) changes only the workspace backing alpha. Window blur is an independent, off-by-default switch. The shared background resolver requests GPUI's opaque mode at 100%, transparent mode below 100% with blur off, or native blurred mode below 100% with blur on. Blur remains a saved preference at 100% without adjusting opacity; Reset appearance restores both defaults. Controls, popovers, media previews and caption retain their existing independent fills. The DirectComposition-disabled path keeps the window opaque and disables both controls without erasing preferences. Pinned GPUI's Windows backend requests acrylic blur using its native composition path; it does not expose blur capability or success feedback beyond the requested mode. Native blur appearance must be verified on Windows, and no simulated effect is provided.
+
 ## Shared components
 
 | Component in `src/ui/components.rs` | Contract / current consumer |

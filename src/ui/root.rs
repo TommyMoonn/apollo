@@ -255,7 +255,7 @@ struct ApolloRoot {
     window_opacity_input: gpui::Entity<super::text_input::TextInput>,
     _window_opacity_subscription: Subscription,
     // The native renderer does not acknowledge transparency requests.
-    opacity_available: bool,
+    background_effects_available: bool,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -423,7 +423,7 @@ impl ApolloRoot {
             _corner_radius_subscription: corner_radius_subscription,
             window_opacity_input,
             _window_opacity_subscription: window_opacity_subscription,
-            opacity_available: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
+            background_effects_available: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
                 .is_ok_and(|value| value == "true" || value == "1"),
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
@@ -3540,21 +3540,41 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn requested_background_opacity(&self) -> u8 {
-        if self.opacity_available {
-            self.core.settings.window_opacity()
-        } else {
-            settings::DEFAULT_WINDOW_OPACITY
-        }
+    fn window_background(&self) -> settings::WindowBackground {
+        self.core
+            .settings
+            .window_background(self.background_effects_available)
     }
 
     fn apply_window_background(&self, window: &Window) {
-        let appearance = if self.requested_background_opacity() < 100 {
-            WindowBackgroundAppearance::Transparent
-        } else {
-            WindowBackgroundAppearance::Opaque
+        let appearance = match self.window_background().mode {
+            settings::BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
+            settings::BackgroundMode::Transparent => WindowBackgroundAppearance::Transparent,
+            settings::BackgroundMode::Blurred => WindowBackgroundAppearance::Blurred,
         };
         window.set_background_appearance(appearance);
+    }
+
+    fn finish_background_change(
+        &mut self,
+        before: &AppSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.core.settings == before {
+            return;
+        }
+        // Changes within the same native mode only change the workspace alpha.
+        if before
+            .window_background(self.background_effects_available)
+            .mode
+            != self.window_background().mode
+        {
+            self.apply_window_background(window);
+        }
+        self.persist_changed_settings(before);
+        window.refresh();
+        cx.notify();
     }
 
     fn set_window_opacity_preference(
@@ -3565,15 +3585,16 @@ impl ApolloRoot {
     ) {
         let before = self.core.settings.clone();
         self.core.settings.set_window_opacity(opacity);
-        if self.core.settings == before {
+        self.finish_background_change(&before, window, cx);
+    }
+
+    fn toggle_window_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.background_effects_available {
             return;
         }
-        if (before.window_opacity() == 100) != (self.core.settings.window_opacity() == 100) {
-            self.apply_window_background(window);
-        }
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
+        let before = self.core.settings.clone();
+        self.core.settings.set_window_blur(!before.window_blur());
+        self.finish_background_change(&before, window, cx);
     }
 
     fn set_animation_speed_preference(
@@ -3762,12 +3783,48 @@ impl ApolloRoot {
         );
         let window_opacity_row = numeric_row(
             "Window opacity",
-            self.requested_background_opacity(),
+            self.window_background().opacity,
             super::number::WINDOW_OPACITY_SPEC,
-            self.opacity_available,
+            self.background_effects_available,
             &self.window_opacity_input,
             cx,
         );
+        let blur_switch = components::toggle_switch(
+            "window-blur",
+            "Window blur",
+            self.background_effects_available && self.core.settings.window_blur(),
+            if self.background_effects_available {
+                Some(Box::new(cx.listener(|root, _, window, cx| {
+                    root.toggle_window_blur(window, cx);
+                })))
+            } else {
+                None
+            },
+            palette,
+        );
+        let window_blur_row = div()
+            .flex()
+            .flex_wrap()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(ui_px(M.related))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(ui_px(M.compact))
+                    .child(TextRole::Body.apply(div()).child("Window blur"))
+                    .child(
+                        TextRole::Body
+                            .apply(div())
+                            .text_color(rgba(palette.secondary()))
+                            .child("(visible below 100% opacity)"),
+                    ),
+            )
+            .child(blur_switch);
         let motion_choices = [
             (ReduceMotion::System, "motion-system", "System"),
             (ReduceMotion::Always, "motion-always", "Always"),
@@ -3871,8 +3928,9 @@ impl ApolloRoot {
             .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
             .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette)))
             .child(window_opacity_row)
-            .children((!self.opacity_available).then(|| components::inline_message(
-                "Window opacity is unavailable with DirectComposition disabled. The window remains opaque.", palette)))
+            .child(window_blur_row)
+            .children((!self.background_effects_available).then(|| components::inline_message(
+                "Window opacity and blur are unavailable with DirectComposition disabled. The window remains opaque.", palette)))
             .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
@@ -4138,7 +4196,7 @@ impl ApolloRoot {
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let opacity = self.requested_background_opacity();
+        let opacity = self.window_background().opacity;
         let palette = Palette::resolve(
             self.core.settings.theme(),
             window.appearance() == WindowAppearance::Light,

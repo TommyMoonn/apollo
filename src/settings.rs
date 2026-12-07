@@ -198,6 +198,32 @@ where
         .unwrap_or_default())
 }
 
+fn deserialize_window_blur<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_bool()
+        .unwrap_or_default())
+}
+
+/// The requested native mode and effective backing alpha share one resolver.
+/// GPUI does not report whether the compositor accepted a native mode request.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackgroundMode {
+    Opaque,
+    Transparent,
+    Blurred,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowBackground {
+    pub(crate) opacity: u8,
+    pub(crate) mode: BackgroundMode,
+}
+
 pub(crate) const ANIMATION_SPEEDS: [u8; 4] = [50, 100, 150, 200];
 pub(crate) const DEFAULT_ANIMATION_SPEED: u8 = 100;
 
@@ -286,6 +312,8 @@ pub(crate) struct AppSettings {
     reduce_motion: ReduceMotion,
     #[serde(default, deserialize_with = "deserialize_window_opacity")]
     window_opacity: WindowOpacity,
+    #[serde(default, deserialize_with = "deserialize_window_blur")]
+    window_blur: bool,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -384,6 +412,33 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn window_blur(&self) -> bool {
+        self.window_blur
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_window_blur(&mut self, enabled: bool) {
+        self.window_blur = enabled;
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn window_background(&self, available: bool) -> WindowBackground {
+        let opacity = if available {
+            self.window_opacity()
+        } else {
+            DEFAULT_WINDOW_OPACITY
+        };
+        let mode = if opacity == MAX_WINDOW_OPACITY {
+            BackgroundMode::Opaque
+        } else if self.window_blur() {
+            BackgroundMode::Blurred
+        } else {
+            BackgroundMode::Transparent
+        };
+        WindowBackground { opacity, mode }
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.typeface == TypefacePreference::default()
@@ -393,6 +448,7 @@ impl AppSettings {
             && self.animation_speed == AnimationSpeed::default()
             && self.reduce_motion == ReduceMotion::default()
             && self.window_opacity == WindowOpacity::default()
+            && !self.window_blur
     }
 
     #[cfg(any(windows, test))]
@@ -405,6 +461,7 @@ impl AppSettings {
         self.animation_speed = AnimationSpeed::default();
         self.reduce_motion = ReduceMotion::default();
         self.window_opacity = WindowOpacity::default();
+        self.window_blur = false;
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -495,8 +552,85 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, ReduceMotion, ThemePreference};
+    use super::{AppSettings, BackgroundMode, ReduceMotion, ThemePreference, WindowBackground};
     use std::{fs, path::Path};
+
+    #[test]
+    fn window_blur_persists_and_resets_without_adjusting_opacity() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.remember_source(&root.path().join("clip.mp4"));
+        assert!(!settings.window_blur());
+        settings.set_window_blur(true);
+        assert_eq!(settings.window_opacity(), 100);
+        assert!(!settings.appearance_is_default());
+        settings.set_window_opacity(75);
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        restored.set_window_blur(false);
+        assert_eq!(restored.window_opacity(), 75);
+        restored.set_window_blur(true);
+        restored.reset_appearance();
+        assert!(restored.appearance_is_default());
+        assert!(!restored.window_blur());
+        assert_eq!(restored.window_opacity(), 100);
+        assert_eq!(restored.source_directory(), Some(root.path().to_owned()));
+    }
+
+    #[test]
+    fn window_background_respects_opacity_blur_and_availability() {
+        let mut settings = AppSettings::default();
+        for opacity in [60, 80, 99, 100] {
+            settings.set_window_opacity(opacity);
+            for blur in [false, true] {
+                settings.set_window_blur(blur);
+                let mode = match (opacity, blur) {
+                    (100, _) => BackgroundMode::Opaque,
+                    (_, false) => BackgroundMode::Transparent,
+                    (_, true) => BackgroundMode::Blurred,
+                };
+                let expected = WindowBackground { opacity, mode };
+                assert_eq!(settings.window_background(true), expected);
+                assert_eq!(
+                    settings.window_background(false),
+                    WindowBackground {
+                        opacity: 100,
+                        mode: BackgroundMode::Opaque,
+                    }
+                );
+                // Capability loss does not erase either request.
+                assert_eq!(settings.window_opacity(), opacity);
+                assert_eq!(settings.window_blur(), blur);
+                assert_eq!(settings.window_background(true), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_blur_preserves_valid_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for value in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!(1)),
+            Some(serde_json::json!("true")),
+        ] {
+            let mut json = serde_json::json!({"theme": "light", "window_opacity": 75});
+            if let Some(value) = value {
+                json["window_blur"] = value;
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert!(!settings.window_blur());
+            assert_eq!(settings.window_opacity(), 75);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+        }
+    }
 
     #[test]
     fn window_opacity_persists_and_resets_without_losing_directory_history() {
@@ -778,6 +912,7 @@ mod tests {
                 "animation_speed": 100,
                 "reduce_motion": "system",
                 "window_opacity": 100,
+                "window_blur": false,
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -905,6 +1040,7 @@ mod tests {
             animation_speed: Default::default(),
             reduce_motion: Default::default(),
             window_opacity: Default::default(),
+            window_blur: false,
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };
