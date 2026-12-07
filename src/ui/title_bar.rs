@@ -3,7 +3,7 @@ use gpui::{
     Div, FontWeight, Pixels, Role, Stateful, Window, WindowControlArea, div, prelude::*, px, rgba,
 };
 
-use super::design::{FONT_FAMILY, METRICS as M, Palette};
+use super::design::{METRICS as M, Palette};
 
 pub(super) const HEIGHT: f32 = 32.;
 const BUTTON_WIDTH: f32 = 36.;
@@ -51,20 +51,7 @@ pub(super) fn render(palette: Palette, window: &Window) -> Div {
                         .flex()
                         .flex_1()
                         .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .px(px(M.related))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(FONT_FAMILY)
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(rgba(foreground))
-                                .child("Apollo"),
-                        ),
+                        .h_full(),
                 )
                 .child(caption_button(
                     "Minimize",
