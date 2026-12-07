@@ -20,7 +20,9 @@ mod navigation;
 pub(crate) mod source;
 #[cfg(any(windows, test))]
 pub(crate) mod upscale;
-pub use navigation::{BatchOrigin, NavigationState, Operation, QueueEditOrigin, ShellOrigin};
+pub use navigation::{
+    BatchOrigin, NavigationState, Operation, QueueEditOrigin, SettingsOrigin, ShellOrigin,
+};
 
 #[derive(Default)]
 pub struct Application {

@@ -110,6 +110,17 @@ fn settings_round_trip_preserves_origin_and_refuses_nested_routes() {
             active_operation: Operation::AudioExtract,
         },
         NavigationState::BatchSetup,
+        NavigationState::Queue {
+            origin: ShellOrigin::NoSource,
+        },
+        NavigationState::Queue {
+            origin: ShellOrigin::SourceWorkspace {
+                active_operation: Operation::Remux,
+            },
+        },
+        NavigationState::Queue {
+            origin: ShellOrigin::BatchSetup,
+        },
     ] {
         app.set_navigation(route);
         assert!(app.enter_settings());
@@ -121,6 +132,12 @@ fn settings_round_trip_preserves_origin_and_refuses_nested_routes() {
         app.return_from_settings();
         assert_eq!(app.navigation(), route);
     }
+    app.set_navigation(NavigationState::QueueEdit {
+        origin: QueueEditOrigin::Queue(ShellOrigin::NoSource),
+    });
+    assert!(!app.enter_settings());
+    app.set_navigation(NavigationState::BatchEdit);
+    assert!(!app.enter_settings());
     app.begin_shutdown();
     assert!(!app.enter_settings());
     assert!(!app.enter_queue());

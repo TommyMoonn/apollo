@@ -349,11 +349,11 @@ fn empty_or_invalid_external_selection_does_not_start_inspection() {
 
 #[test]
 fn source_completion_updates_the_return_origin_without_leaving_temporary_routes() {
-    use crate::app::{NavigationState, Operation, ShellOrigin};
+    use crate::app::{NavigationState, Operation, SettingsOrigin, ShellOrigin};
     let fixture = Fixture::new();
     let first = fixture.file("first.mkv");
     let second = fixture.file("second.mkv");
-    for settings in [false, true] {
+    for (queue, settings) in [(false, true), (true, false), (true, true)] {
         for replacement in [false, true] {
             let mut app = ready_application(&fixture);
             let expected = if replacement {
@@ -366,11 +366,12 @@ fn source_completion_updates_the_return_origin_without_leaving_temporary_routes(
             let pending = request(&mut app.source, &second);
             let (sender, receiver) = mpsc::channel();
             app.source.attach_inspection(pending, receiver);
-            assert!(if settings {
-                app.enter_settings()
-            } else {
-                app.enter_queue()
-            });
+            if queue {
+                assert!(app.enter_queue());
+            }
+            if settings {
+                assert!(app.enter_settings());
+            }
             sender.send(Ok(media(&second))).unwrap();
             assert!(app.poll_background(|| panic!("navigation must not launch jobs")));
             let origin = ShellOrigin::SourceWorkspace {
@@ -379,14 +380,22 @@ fn source_completion_updates_the_return_origin_without_leaving_temporary_routes(
             assert_eq!(
                 app.navigation(),
                 if settings {
-                    NavigationState::Settings { origin }
+                    NavigationState::Settings {
+                        origin: if queue {
+                            SettingsOrigin::Queue(origin)
+                        } else {
+                            SettingsOrigin::Shell(origin)
+                        },
+                    }
                 } else {
                     NavigationState::Queue { origin }
                 }
             );
             if settings {
                 app.return_from_settings();
-            } else {
+            }
+            if queue {
+                assert_eq!(app.queue_origin(), Some(origin));
                 app.return_from_queue();
             }
             assert_eq!(app.active_operation(), Some(expected));

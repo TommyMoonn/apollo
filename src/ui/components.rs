@@ -25,6 +25,7 @@ pub enum Tone {
 pub enum ActionIcon {
     Back,
     Settings,
+    Palette,
     ChevronDown,
     ArrowUp,
     ArrowDown,
@@ -47,6 +48,7 @@ impl ActionIcon {
         match self {
             Self::Back => "icons/arrow-left.svg",
             Self::Settings => "icons/settings.svg",
+            Self::Palette => "icons/palette.svg",
             Self::ChevronDown => "icons/chevron-down.svg",
             Self::ArrowUp => "icons/arrow-up.svg",
             Self::ArrowDown => "icons/arrow-down.svg",
@@ -820,6 +822,10 @@ const EMBEDDED_ASSETS: &[(&str, &[u8])] = &[
     (
         "icons/arrow-left.svg",
         include_bytes!("../../assets/icons/arrow-left.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../../assets/icons/palette.svg"),
     ),
     (
         "icons/settings.svg",

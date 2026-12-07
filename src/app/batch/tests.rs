@@ -466,6 +466,9 @@ fn queue_round_trip_preserves_batch_inspection_and_return_origin() {
     assert!(!app.start_batch_paths_with(vec![first, second], |_| panic!(
         "must retain the existing batch"
     )));
+    assert!(app.enter_settings());
+    assert!(app.batch_inspecting());
+    assert!(app.batch_setup.is_some());
     settle_inspections(&mut app, &wake_rx);
     let retained = app.batch_setup.clone().unwrap();
     assert!(
@@ -474,6 +477,12 @@ fn queue_round_trip_preserves_batch_inspection_and_return_origin() {
             .iter()
             .all(|item| matches!(item.source, BatchSourceState::Ready { .. }))
     );
+    app.return_from_settings();
+    assert_eq!(
+        app.queue_origin(),
+        Some(crate::app::ShellOrigin::BatchSetup)
+    );
+    assert_eq!(app.batch_setup.as_ref(), Some(&retained));
     app.return_from_queue();
     assert_eq!(app.navigation(), crate::app::NavigationState::BatchSetup);
     assert_eq!(app.batch_setup.as_ref(), Some(&retained));

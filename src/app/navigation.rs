@@ -50,7 +50,7 @@ pub enum NavigationState {
         origin: ShellOrigin,
     },
     Settings {
-        origin: ShellOrigin,
+        origin: SettingsOrigin,
     },
     QueueEdit {
         origin: QueueEditOrigin,
@@ -67,6 +67,14 @@ pub enum ShellOrigin {
     NoSource,
     BatchSetup,
     SourceWorkspace { active_operation: Operation },
+}
+
+/// Settings can temporarily cover a shell or its Queue without losing the
+/// Queue's own return destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsOrigin {
+    Shell(ShellOrigin),
+    Queue(ShellOrigin),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +100,8 @@ impl NavigationState {
                     origin: ShellOrigin::BatchSetup
                 }
                 | Self::Settings {
-                    origin: ShellOrigin::BatchSetup
+                    origin: SettingsOrigin::Shell(ShellOrigin::BatchSetup)
+                        | SettingsOrigin::Queue(ShellOrigin::BatchSetup)
                 }
                 | Self::QueueEdit {
                     origin: QueueEditOrigin::Queue(ShellOrigin::BatchSetup)
@@ -201,8 +210,17 @@ impl Application {
 
     #[cfg(any(windows, test))]
     pub(crate) fn enter_settings(&mut self) -> bool {
-        let Some(origin) = self.shell_origin() else {
+        if self.is_closing() {
             return false;
+        }
+        let origin = match self.navigation {
+            NavigationState::Queue { origin } => SettingsOrigin::Queue(origin),
+            _ => {
+                let Some(origin) = self.shell_origin() else {
+                    return false;
+                };
+                SettingsOrigin::Shell(origin)
+            }
         };
         self.set_navigation(NavigationState::Settings { origin });
         true
@@ -211,7 +229,10 @@ impl Application {
     #[cfg(any(windows, test))]
     pub(crate) fn return_from_settings(&mut self) {
         if let NavigationState::Settings { origin } = self.navigation {
-            self.restore_shell_origin(origin);
+            match origin {
+                SettingsOrigin::Shell(origin) => self.restore_shell_origin(origin),
+                SettingsOrigin::Queue(origin) => self.show_queue(origin),
+            }
         }
     }
 
@@ -254,7 +275,10 @@ impl Application {
             NavigationState::Queue { origin } => self.show_queue(workspace(origin)),
             NavigationState::Settings { origin } => {
                 self.set_navigation(NavigationState::Settings {
-                    origin: workspace(origin),
+                    origin: match origin {
+                        SettingsOrigin::Shell(origin) => SettingsOrigin::Shell(workspace(origin)),
+                        SettingsOrigin::Queue(origin) => SettingsOrigin::Queue(workspace(origin)),
+                    },
                 })
             }
             NavigationState::NoSource | NavigationState::SourceWorkspace { .. } => {

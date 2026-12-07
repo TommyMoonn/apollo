@@ -1,5 +1,7 @@
 //! GPUI application root and foreground worker settlement.
 
+mod settings_view;
+
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -230,6 +232,8 @@ struct ApolloRoot {
     batch_submit_focus: FocusHandle,
     batch_start_focus: FocusHandle,
     batch_item_focus: HashMap<crate::app::BatchItemId, FocusHandle>,
+    settings_scroll: gpui::ScrollHandle,
+    settings_whole_page_scroll: Rc<Cell<bool>>,
     batch_scroll: gpui::ScrollHandle,
     batch_whole_page_scroll: Rc<Cell<bool>>,
     mixer_controls: Option<MixerControls>,
@@ -400,6 +404,8 @@ impl ApolloRoot {
             batch_submit_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_start_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_item_focus: HashMap::new(),
+            settings_scroll: gpui::ScrollHandle::new(),
+            settings_whole_page_scroll: Rc::new(Cell::new(false)),
             batch_scroll: gpui::ScrollHandle::new(),
             batch_whole_page_scroll: Rc::new(Cell::new(true)),
             mixer_controls: None,
@@ -885,6 +891,10 @@ impl ApolloRoot {
             return;
         }
         if enter(&mut self.core) {
+            if matches!(self.core.navigation(), NavigationState::Settings { .. }) {
+                self.settings_scroll = gpui::ScrollHandle::new();
+                self.settings_whole_page_scroll.set(false);
+            }
             self.invalidate_drag();
             self.resume_frame_position(cx);
             window.focus(&self.focus, cx);
@@ -3673,311 +3683,6 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn settings_surface(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.core.settings.theme();
-        let mut choices = Vec::with_capacity(3);
-        for (theme, label) in [
-            (ThemePreference::Dark, "Dark"),
-            (ThemePreference::Light, "Light"),
-            (ThemePreference::System, "System"),
-        ] {
-            let id = match theme {
-                ThemePreference::Dark => "theme-dark",
-                ThemePreference::Light => "theme-light",
-                ThemePreference::System => "theme-system",
-            };
-            let mut button = Button::new(id, label, Tone::Standard);
-            let callback = cx.listener(move |root, _, _, cx| {
-                root.set_theme_preference(theme, cx);
-            });
-            button.state = if selected == theme {
-                ActionState::Selected(Box::new(callback))
-            } else {
-                ActionState::Enabled(Box::new(callback))
-            };
-            choices.push(button.render(palette, window));
-        }
-
-        let mut reset = Button::new("reset-appearance", "Reset appearance", Tone::Standard);
-        if !self.core.settings.appearance_is_default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.reset_appearance(window, cx);
-            })));
-        }
-
-        let unit_width = components::text_width(window.text_system(), TextRole::Control, "px").max(
-            components::text_width(window.text_system(), TextRole::Control, "%"),
-        );
-        let numeric_row = |label: &'static str,
-                           value: u8,
-                           spec: super::number::NumberSpec,
-                           enabled: bool,
-                           input: &gpui::Entity<super::text_input::TextInput>,
-                           cx: &mut Context<Self>| {
-            input.update(cx, |input, _| {
-                input.sync_number(i16::from(value), enabled, palette, window);
-            });
-            let unit_separator = if spec.unit == "%" { "" } else { " " };
-            div()
-                .flex()
-                .flex_wrap()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(M.related))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui_px(M.compact))
-                        .child(TextRole::Body.apply(div()).child(label))
-                        .child(
-                            TextRole::Body
-                                .apply(div())
-                                .text_color(rgba(palette.secondary()))
-                                .child(format!(
-                                    "({}–{}{unit_separator}{})",
-                                    spec.minimum, spec.maximum, spec.unit
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(ui_px(M.tight))
-                        .child(input.clone())
-                        .child(
-                            TextRole::Control
-                                .apply(div())
-                                .w(unit_width)
-                                .flex_shrink_0()
-                                .relative()
-                                .top(components::control_text_offset(window))
-                                .child(spec.unit),
-                        ),
-                )
-        };
-        let font_size_row = numeric_row(
-            "Font size",
-            self.core.settings.font_size(),
-            super::number::FONT_SIZE_SPEC,
-            true,
-            &self.font_size_input,
-            cx,
-        );
-        let ui_zoom_row = numeric_row(
-            "UI zoom",
-            self.core.settings.ui_zoom(),
-            super::number::UI_ZOOM_SPEC,
-            true,
-            &self.ui_zoom_input,
-            cx,
-        );
-        let corner_radius_row = numeric_row(
-            "Corner radius",
-            self.core.settings.corner_radius(),
-            super::number::CORNER_RADIUS_SPEC,
-            true,
-            &self.corner_radius_input,
-            cx,
-        );
-        let opacity = self.window_background().opacity;
-        self.window_opacity_slider.update(cx, |slider, _| {
-            slider.sync(opacity, self.background_effects_available, palette);
-        });
-        let opacity_width = components::text_width(window.text_system(), TextRole::Control, "100%");
-        let window_opacity_row = div()
-            .flex()
-            .flex_wrap()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .justify_between()
-            .gap(ui_px(M.related))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(ui_px(M.compact))
-                    .child(TextRole::Body.apply(div()).child("Window opacity"))
-                    .child(
-                        TextRole::Body
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .child(format!(
-                                "({}–{}%)",
-                                settings::MIN_WINDOW_OPACITY,
-                                settings::MAX_WINDOW_OPACITY
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(ui_px(M.related))
-                    .min_w_0()
-                    .w(ui_px(148. + M.related) + opacity_width)
-                    .max_w_full()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.window_opacity_slider.clone()),
-                    )
-                    .child(
-                        TextRole::Control
-                            .apply(div())
-                            .w(opacity_width)
-                            .flex_shrink_0()
-                            .text_right()
-                            .relative()
-                            .top(components::control_text_offset(window))
-                            .child(format!("{opacity}%")),
-                    ),
-            );
-        let motion_choices = [
-            (ReduceMotion::System, "motion-system", "System"),
-            (ReduceMotion::Always, "motion-always", "Always"),
-            (ReduceMotion::Never, "motion-never", "Never"),
-        ]
-        .map(|(preference, id, label)| {
-            let mut button = Button::new(id, label, Tone::Quiet);
-            let callback = cx.listener(move |root, _, window, cx| {
-                root.set_reduce_motion_preference(preference, window, cx);
-            });
-            let selected = self.core.settings.reduce_motion() == preference;
-            button.state = if selected {
-                ActionState::Selected(Box::new(callback))
-            } else {
-                ActionState::Enabled(Box::new(callback))
-            };
-            button
-                .render(palette, window)
-                .role(gpui::Role::RadioButton)
-                .aria_toggled(if selected {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-        });
-        let speed_choices = settings::ANIMATION_SPEEDS.map(|speed| {
-            let label = format!("{speed}%");
-            let mut button = Button::new(("motion-speed", u64::from(speed)), &label, Tone::Quiet);
-            let callback = cx.listener(move |root, _, window, cx| {
-                root.set_animation_speed_preference(speed, window, cx);
-            });
-            let selected = self.core.settings.animation_speed() == speed;
-            button.state = if selected {
-                ActionState::Selected(Box::new(callback))
-            } else {
-                ActionState::Enabled(Box::new(callback))
-            };
-            button
-                .render(palette, window)
-                .role(gpui::Role::RadioButton)
-                .aria_toggled(if selected {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-        });
-        let motion_row = |label: &'static str, choices: gpui::Div| {
-            div()
-                .flex()
-                .flex_wrap()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(M.related))
-                .child(TextRole::Body.apply(div()).child(label))
-                .child(choices)
-        };
-        let requested = self.core.settings.typeface();
-        let effective = super::design::effective_typeface();
-        let warning_slot_size = components::warning_slot_size(window);
-        let fallback_warning = (requested != effective.as_ref()).then(|| {
-            let reason = format!(
-                "Using {effective} because {requested} or one of its required weights is unavailable."
-            );
-            components::with_tooltip(
-                components::warning_indicator(TextRole::Body, palette, window)
-                    .id("typeface-fallback-warning")
-                    .role(gpui::Role::Image)
-                    .aria_label(reason.clone()),
-                reason,
-                palette,
-            )
-        });
-        self.typeface_picker
-            .update(cx, |picker, cx| picker.sync(requested, palette, cx));
-        div()
-            .id("settings-appearance")
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .gap(ui_px(M.related))
-            .child(components::heading("Appearance"))
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(ui_px(M.related))
-                    .flex_wrap()
-                    .child(TextRole::Body.apply(div()).child("Theme"))
-                    .child(components::selector(choices)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(ui_px(M.related))
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(ui_px(M.tight))
-                            .child(TextRole::Body.apply(div()).child("Typeface"))
-                            .child(
-                                div()
-                                    .size(warning_slot_size)
-                                    .flex_shrink_0()
-                                    .children(fallback_warning),
-                            ),
-                    )
-                    .child(self.typeface_picker.clone()),
-            )
-            .child(font_size_row)
-            .child(ui_zoom_row)
-            .child(corner_radius_row)
-            .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
-            .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette)))
-            .child(window_opacity_row)
-            .children((!self.background_effects_available).then(|| components::inline_message(
-                "Window opacity is unavailable with DirectComposition disabled. The window remains opaque.", palette)))
-            .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
-            .child(reset.render(palette, window))
-    }
-
     fn persist_changed_settings(&mut self, before: &AppSettings) {
         if &self.core.settings != before {
             self.settings_dirty = true;
@@ -4856,20 +4561,13 @@ impl Render for ApolloRoot {
                 )
             }
             NavigationState::Settings { .. } => (
-                shell::header(
-                    shell::header_row(
-                        Some(back.render_icon(components::ActionIcon::Back, palette, window)),
-                        "Settings",
-                        TextRole::PageTitle,
-                        None,
-                        None,
-                        div(),
-                        palette,
-                    ),
-                    None,
+                self.settings_header(
+                    back.render_icon(components::ActionIcon::Back, palette, window),
                     palette,
+                    window,
+                    cx,
                 ),
-                div().child(self.settings_surface(palette, window, cx)),
+                self.settings_surface(palette, window, cx),
                 div(),
             ),
             NavigationState::QueueEdit { .. } => {
@@ -5056,16 +4754,25 @@ impl Render for ApolloRoot {
             if entrance.running {
                 window.request_animation_frame();
             }
+            let surface = if matches!(route, NavigationState::Settings { .. }) {
+                settings_view::center_column(surface)
+            } else {
+                surface
+            };
             shell::page(
                 header,
                 surface,
                 footer,
-                if route == NavigationState::BatchSetup {
-                    self.batch_whole_page_scroll.clone()
-                } else {
-                    self.whole_page_scroll.clone()
+                match route {
+                    NavigationState::BatchSetup => self.batch_whole_page_scroll.clone(),
+                    NavigationState::Settings { .. } => self.settings_whole_page_scroll.clone(),
+                    _ => self.whole_page_scroll.clone(),
                 },
-                (route == NavigationState::BatchSetup).then_some(&self.batch_scroll),
+                match route {
+                    NavigationState::BatchSetup => Some(&self.batch_scroll),
+                    NavigationState::Settings { .. } => Some(&self.settings_scroll),
+                    _ => None,
+                },
                 entrance,
             )
         } else {
@@ -5081,14 +4788,15 @@ impl Render for ApolloRoot {
             )
         };
 
-        // Keep the existing Settings route contract: editors and temporary routes
-        // must be left through their own Back/Cancel action before navigating.
+        // Settings can cover Queue and its retained shell; editors must still
+        // be left through their own Back/Cancel action.
         let settings = if self.can_navigate()
             && matches!(
                 route,
                 NavigationState::NoSource
                     | NavigationState::SourceWorkspace { .. }
                     | NavigationState::BatchSetup
+                    | NavigationState::Queue { .. }
             ) {
             ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                 root.navigate(Application::enter_settings, window, cx)
