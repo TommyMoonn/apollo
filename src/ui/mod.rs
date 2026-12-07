@@ -19,8 +19,6 @@ pub mod legacy;
 pub mod media_error;
 mod media_lifecycle;
 mod number;
-#[cfg(any(windows, test))]
-mod opacity_slider;
 #[cfg(windows)]
 mod output;
 pub mod queue;
@@ -29,6 +27,8 @@ pub mod remux;
 pub mod root;
 #[cfg(windows)]
 mod shell;
+#[cfg(any(windows, test))]
+mod slider;
 pub mod source_presentation;
 #[cfg(windows)]
 mod text_input;

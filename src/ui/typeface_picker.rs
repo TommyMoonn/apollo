@@ -377,7 +377,8 @@ mod view {
             let palette = self.palette;
             let bounds = Rc::clone(&self.bounds);
             let open = self.open;
-            let mut button = Button::new("typeface-trigger", &self.selected, Tone::Standard);
+            let mut button =
+                Button::new("typeface-trigger", &self.selected, Tone::Standard).truncate_label();
             button.state = ActionState::Enabled(Box::new(cx.listener(|picker, _, window, cx| {
                 picker.toggle(window, cx);
             })));
@@ -392,7 +393,7 @@ mod view {
             let selector = div()
                 .relative()
                 .w_full()
-                .max_w(ui_px(300.))
+                .max_w(ui_px(180.))
                 .min_w_0()
                 .child(trigger)
                 .on_children_prepainted({
@@ -483,7 +484,9 @@ mod view {
                 .id("typeface-menu")
                 .flex()
                 .flex_col()
-                .w(target.size.width)
+                .w(ui_px(300.)
+                    .min(window.viewport_size().width - ui_px(2. * M.inset))
+                    .max(target.size.width))
                 .rounded(radius_px())
                 .border(ui_px(M.rule))
                 .border_color(rgba(palette.border()))
@@ -520,7 +523,8 @@ mod view {
             selector.child(
                 deferred(
                     anchored()
-                        .attach(target, Anchor::BottomLeft)
+                        .anchor(Anchor::TopRight)
+                        .attach(target, Anchor::BottomRight)
                         .offset(point(ui_px(0.), ui_px(M.tight)))
                         .child(components::fade_in(
                             menu,

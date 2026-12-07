@@ -252,7 +252,7 @@ struct ApolloRoot {
     _ui_zoom_subscription: Subscription,
     corner_radius_input: gpui::Entity<super::text_input::TextInput>,
     _corner_radius_subscription: Subscription,
-    window_opacity_slider: gpui::Entity<super::opacity_slider::OpacitySlider>,
+    window_opacity_slider: gpui::Entity<super::slider::Slider>,
     _window_opacity_subscription: Subscription,
     // The native renderer does not acknowledge transparency requests.
     background_effects_available: bool,
@@ -348,12 +348,20 @@ impl ApolloRoot {
                 }
             },
         );
-        let window_opacity_slider =
-            cx.new(|cx| super::opacity_slider::OpacitySlider::new(window, cx));
+        let window_opacity_slider = cx.new(|cx| {
+            super::slider::Slider::new(
+                "window-opacity-slider",
+                "Window opacity",
+                "%",
+                settings::MIN_WINDOW_OPACITY..=settings::MAX_WINDOW_OPACITY,
+                window,
+                cx,
+            )
+        });
         let window_opacity_subscription = cx.subscribe_in(
             &window_opacity_slider,
             window,
-            |root, _, changed: &super::opacity_slider::OpacityChanged, window, cx| {
+            |root, _, changed: &super::slider::SliderChanged, window, cx| {
                 root.set_window_opacity_preference(changed.value, changed.settled, window, cx);
             },
         );
@@ -3892,6 +3900,26 @@ impl ApolloRoot {
         };
         let requested = self.core.settings.typeface();
         let effective = super::design::effective_typeface();
+        let fallback_warning = (requested != effective.as_ref()).then(|| {
+            let reason = format!(
+                "Using {effective} because {requested} or one of its required weights is unavailable."
+            );
+            components::with_tooltip(
+                div()
+                    .id("typeface-fallback-warning")
+                    .role(gpui::Role::Image)
+                    .aria_label(reason.clone())
+                    .size(ui_px(M.icon_size))
+                    .child(
+                        gpui::svg()
+                            .path("icons/alert-circle.svg")
+                            .size(ui_px(M.icon_size))
+                            .text_color(rgba(palette.status_pending)),
+                    ),
+                reason,
+                palette,
+            )
+        });
         self.typeface_picker
             .update(cx, |picker, cx| picker.sync(requested, palette, cx));
         div()
@@ -3923,12 +3951,21 @@ impl ApolloRoot {
                     .justify_between()
                     .gap(ui_px(M.related))
                     .flex_wrap()
-                    .child(TextRole::Body.apply(div()).child("Typeface"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui_px(M.tight))
+                            .child(TextRole::Body.apply(div()).child("Typeface"))
+                            .child(
+                                div()
+                                    .size(ui_px(M.icon_size))
+                                    .flex_shrink_0()
+                                    .children(fallback_warning),
+                            ),
+                    )
                     .child(self.typeface_picker.clone()),
             )
-            .children((requested != effective.as_ref()).then(|| {
-                components::inline_message(format!("Using Geist because {requested} or one of its required weights is unavailable."), palette)
-            }))
             .child(font_size_row)
             .child(ui_zoom_row)
             .child(corner_radius_row)

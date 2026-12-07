@@ -83,6 +83,7 @@ pub struct Button<'a> {
     pub tone: Tone,
     pub state: ActionState,
     pub alternate_labels: &'a [&'a str],
+    truncate_label: bool,
 }
 
 impl<'a> Button<'a> {
@@ -93,7 +94,13 @@ impl<'a> Button<'a> {
             tone,
             state: ActionState::Disabled,
             alternate_labels: &[],
+            truncate_label: false,
         }
+    }
+
+    pub(super) fn truncate_label(mut self) -> Self {
+        self.truncate_label = true;
+        self
     }
 
     pub fn measured_width(&self, window: &Window) -> Pixels {
@@ -278,6 +285,7 @@ impl<'a> Button<'a> {
                         .relative()
                         .top(control_text_offset(window))
                         .min_w_0()
+                        .when(self.truncate_label, |label| label.truncate())
                         .child(self.label.to_owned()),
                 )
                 .children(

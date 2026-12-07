@@ -1,15 +1,34 @@
-//! The opacity preference owns the value; this slider owns only interaction state.
-use crate::settings::{MAX_WINDOW_OPACITY, MIN_WINDOW_OPACITY};
+//! Reusable integer slider. The consuming view owns the preference and persistence.
+use std::ops::RangeInclusive;
 
-fn opacity_at(fraction: f32) -> u8 {
-    MIN_WINDOW_OPACITY
-        + (fraction.clamp(0., 1.) * f32::from(MAX_WINDOW_OPACITY - MIN_WINDOW_OPACITY)).round()
-            as u8
+struct SliderRange {
+    min: u8,
+    max: u8,
+}
+
+impl SliderRange {
+    fn new(range: RangeInclusive<u8>) -> Self {
+        let (min, max) = range.into_inner();
+        assert!(min < max, "slider requires an increasing range");
+        Self { min, max }
+    }
+
+    fn clamp(&self, value: u8) -> u8 {
+        value.clamp(self.min, self.max)
+    }
+
+    fn value_at(&self, fraction: f32) -> u8 {
+        self.min + (fraction.clamp(0., 1.) * f32::from(self.max - self.min)).round() as u8
+    }
+
+    fn fraction_at(&self, value: u8) -> f32 {
+        f32::from(self.clamp(value) - self.min) / f32::from(self.max - self.min)
+    }
 }
 
 #[cfg(windows)]
 mod view {
-    use super::{MAX_WINDOW_OPACITY, MIN_WINDOW_OPACITY, opacity_at};
+    use super::{RangeInclusive, SliderRange};
     use crate::ui::design::{METRICS as M, Palette, radius_px, ui_px};
     use gpui::{
         Bounds, Context, CursorStyle, EventEmitter, FocusHandle, MouseButton, Pixels, Render, Role,
@@ -17,12 +36,16 @@ mod view {
     };
     use std::{cell::Cell, rc::Rc};
 
-    pub(in crate::ui) struct OpacityChanged {
+    pub(in crate::ui) struct SliderChanged {
         pub value: u8,
         pub settled: bool,
     }
 
-    pub(in crate::ui) struct OpacitySlider {
+    pub(in crate::ui) struct Slider {
+        id: &'static str,
+        label: &'static str,
+        unit: &'static str,
+        range: SliderRange,
         focus: FocusHandle,
         _blur_subscription: Subscription,
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -31,10 +54,18 @@ mod view {
         dragging: bool,
         palette: Palette,
     }
-    impl EventEmitter<OpacityChanged> for OpacitySlider {}
+    impl EventEmitter<SliderChanged> for Slider {}
 
-    impl OpacitySlider {
-        pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    impl Slider {
+        pub fn new(
+            id: &'static str,
+            label: &'static str,
+            unit: &'static str,
+            range: RangeInclusive<u8>,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> Self {
+            let range = SliderRange::new(range);
             let focus = cx.focus_handle().tab_stop(true).tab_index(0);
             let subscription = cx.on_blur(&focus, window, |slider, _, cx| {
                 if slider.dragging {
@@ -43,17 +74,21 @@ mod view {
                 }
             });
             Self {
+                id,
+                label,
+                unit,
+                value: range.max,
+                range,
                 focus,
                 _blur_subscription: subscription,
                 bounds: Rc::new(Cell::new(None)),
-                value: MAX_WINDOW_OPACITY,
                 enabled: true,
                 dragging: false,
                 palette: Palette::DARK,
             }
         }
         pub fn sync(&mut self, value: u8, enabled: bool, palette: Palette) {
-            self.value = value.clamp(MIN_WINDOW_OPACITY, MAX_WINDOW_OPACITY);
+            self.value = self.range.clamp(value);
             self.enabled = enabled;
             self.palette = palette;
             if !enabled {
@@ -66,16 +101,16 @@ mod view {
         fn pointer_value(&self, x: Pixels) -> Option<u8> {
             let bounds = self.bounds.get()?;
             let width = f32::from(bounds.size.width);
-            (width > 0.).then(|| opacity_at(f32::from(x - bounds.origin.x) / width))
+            (width > 0.).then(|| self.range.value_at(f32::from(x - bounds.origin.x) / width))
         }
         fn edit(&mut self, value: u8, settled: bool, cx: &mut Context<Self>) {
             if !self.enabled {
                 return;
             }
-            let value = value.clamp(MIN_WINDOW_OPACITY, MAX_WINDOW_OPACITY);
+            let value = self.range.clamp(value);
             if value != self.value || settled {
                 self.value = value;
-                cx.emit(OpacityChanged { value, settled });
+                cx.emit(SliderChanged { value, settled });
                 cx.notify();
             }
         }
@@ -87,11 +122,10 @@ mod view {
         }
     }
 
-    impl Render for OpacitySlider {
+    impl Render for Slider {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let palette = self.palette;
-            let fraction = f32::from(self.value - MIN_WINDOW_OPACITY)
-                / f32::from(MAX_WINDOW_OPACITY - MIN_WINDOW_OPACITY);
+            let fraction = self.range.fraction_at(self.value);
             let bounds = self.bounds.clone();
             let ink = if self.enabled {
                 palette.foreground
@@ -100,13 +134,13 @@ mod view {
             };
             div()
                 .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
-                .id("window-opacity-slider")
+                .id(self.id)
                 .role(Role::Slider)
-                .aria_label("Window opacity")
-                .aria_value(format!("{}%", self.value))
+                .aria_label(self.label)
+                .aria_value(format!("{}{}", self.value, self.unit))
                 .aria_numeric_value(f64::from(self.value))
-                .aria_min_numeric_value(f64::from(MIN_WINDOW_OPACITY))
-                .aria_max_numeric_value(f64::from(MAX_WINDOW_OPACITY))
+                .aria_min_numeric_value(f64::from(self.range.min))
+                .aria_max_numeric_value(f64::from(self.range.max))
                 .w_full()
                 .min_w_0()
                 .h(ui_px(M.compact_height))
@@ -184,8 +218,8 @@ mod view {
                                 "right" | "up" => view.value.saturating_add(1),
                                 "pagedown" => view.value.saturating_sub(5),
                                 "pageup" => view.value.saturating_add(5),
-                                "home" => MIN_WINDOW_OPACITY,
-                                "end" => MAX_WINDOW_OPACITY,
+                                "home" => view.range.min,
+                                "end" => view.range.max,
                                 _ => return,
                             };
                             view.edit(value, true, cx);
@@ -213,22 +247,26 @@ mod view {
 }
 
 #[cfg(windows)]
-pub(super) use view::{OpacityChanged, OpacitySlider};
+pub(super) use view::{Slider, SliderChanged};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn track_maps_to_the_supported_range_and_clamps_outside() {
-        assert_eq!(opacity_at(-0.1), MIN_WINDOW_OPACITY);
-        assert_eq!(opacity_at(0.), MIN_WINDOW_OPACITY);
-        assert_eq!(opacity_at(0.5), 80);
-        assert_eq!(opacity_at(1.), MAX_WINDOW_OPACITY);
-        assert_eq!(opacity_at(1.1), MAX_WINDOW_OPACITY);
-        for value in MIN_WINDOW_OPACITY..=MAX_WINDOW_OPACITY {
-            let fraction = f32::from(value - MIN_WINDOW_OPACITY)
-                / f32::from(MAX_WINDOW_OPACITY - MIN_WINDOW_OPACITY);
-            assert_eq!(opacity_at(fraction), value);
+    fn track_maps_to_configured_ranges_and_clamps_outside() {
+        for (min, max) in [(60, 100), (0, 255), (12, 20)] {
+            let range = SliderRange::new(min..=max);
+            assert_eq!(range.value_at(-0.1), min);
+            assert_eq!(range.value_at(0.), min);
+            assert_eq!(range.value_at(1.), max);
+            assert_eq!(range.value_at(1.1), max);
+            for value in min..=max {
+                assert_eq!(range.value_at(range.fraction_at(value)), value);
+            }
+            assert_eq!(range.fraction_at(0), 0.);
+            assert_eq!(range.fraction_at(255), 1.);
         }
+        assert_eq!(SliderRange::new(60..=100).value_at(0.5), 80);
     }
 }
