@@ -248,8 +248,8 @@ mod view {
                     components::warning_indicator(TextRole::Status, palette, window)
                         .id("review-reason-icon")
                 });
-                let group =
-                    components::status(None, status(item), palette, icon).gap(ui_px(M.tight));
+                let group = components::status(None, status(item), palette, window, icon)
+                    .gap(ui_px(M.tight));
                 match reason {
                     Some(reason) => div().child(components::with_tooltip(
                         group.id("review-reason"),

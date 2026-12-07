@@ -326,6 +326,35 @@ pub(crate) fn unsettled_fraction(fraction: Option<f32>) -> Option<f32> {
 }
 
 #[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ActiveFeedback {
+    Determinate(f32),
+    Busy(&'static str),
+}
+
+#[cfg(any(windows, test))]
+impl ActiveFeedback {
+    fn new(fraction: Option<f32>, cancelling: bool) -> Self {
+        if cancelling {
+            Self::Busy("Cancelling job")
+        } else if let Some(fraction) = unsettled_fraction(fraction) {
+            Self::Determinate(fraction)
+        } else if fraction.is_some_and(|value| value.is_finite() && value >= 1.) {
+            Self::Busy("Finalizing output")
+        } else {
+            Self::Busy("Processing")
+        }
+    }
+
+    fn busy_label(self) -> Option<&'static str> {
+        match self {
+            Self::Busy(label) => Some(label),
+            Self::Determinate(_) => None,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn job_progress(queue: &MediaQueue, job_id: JobId) -> Option<&MediaProgress> {
     if queue.active_job() == Some(job_id) {
         queue.active_progress()
@@ -437,13 +466,13 @@ mod view {
         design::{METRICS as M, Palette, TextRole, ui_px},
         shell,
     };
-    use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, rgba};
+    use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
 
     pub(crate) fn header(
         queue: &MediaQueue,
         back: Stateful<Div>,
         add: Stateful<Div>,
-        primary: Stateful<Div>,
+        scheduler_actions: Div,
         controls: Controls,
         palette: Palette,
         window: &Window,
@@ -495,13 +524,14 @@ mod view {
                                 palette,
                             )),
                     )
-                    .child(primary),
+                    .child(scheduler_actions.ml_auto().flex_shrink_0().max_w_full()),
             ),
             palette,
         )
     }
     pub(crate) struct BodyState<'a> {
         pub active_cancel: Option<Stateful<Div>>,
+        pub clear_finished: Option<Stateful<Div>>,
         pub action_error: Option<&'a str>,
         pub expanded: Option<JobId>,
         pub row_error: Option<(JobId, &'a str)>,
@@ -517,6 +547,7 @@ mod view {
     ) -> Div {
         let BodyState {
             active_cancel,
+            clear_finished,
             action_error,
             expanded,
             row_error,
@@ -553,19 +584,27 @@ mod view {
         let icon_width = Button::new("measure-queue-icon", "Move up", Tone::Standard)
             .minimum_height()
             + ui_px(M.compact);
-        let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
-        let active_width = measure_actions(&["Cancel job"]);
+        let waiting_width = icon_width * (WaitingAction::ALL.len() - 1) as f32
+            + measure_actions(&[WaitingAction::Edit.label()])
+            + ui_px(M.icon_size + M.tight);
+        let active_width = measure_actions(&["Cancel job"])
+            + ["Processing", "Finalizing output", "Cancelling job"]
+                .into_iter()
+                .map(|label| components::text_width(window.text_system(), TextRole::Status, label))
+                .fold(ui_px(0.), Pixels::max)
+            + ui_px(M.spinner_size + M.compact + M.related);
         let status_width = ["Completed", "Failed", "Cancelled"]
             .into_iter()
             .map(|label| components::text_width(window.text_system(), TextRole::Status, label))
             .fold(ui_px(0.), Pixels::max)
-            + ui_px(M.icon_size + M.tight);
-        let finished_width = status_width
-            + ui_px(M.related)
-            + (measure_actions(&["Open"]) + icon_width).max(measure_actions(&[
+            + window.pixel_snap(ui_px(16.))
+            + ui_px(M.tight);
+        let finished_actions_width =
+            (measure_actions(&["Open"]) + icon_width).max(measure_actions(&[
                 FinishedAction::Details.label(),
                 FinishedAction::Retry.label(),
             ]));
+        let finished_width = status_width + ui_px(M.related) + finished_actions_width;
         let stacked = |section| {
             let actions = match section {
                 Section::Processing => active_width,
@@ -576,6 +615,7 @@ mod view {
                 < actions + ui_px(2. * (M.inset + M.rule) + M.related + 140.)
         };
         let mut active_cancel = active_cancel;
+        let mut clear_finished = clear_finished;
         div()
             .flex()
             .flex_col()
@@ -599,7 +639,14 @@ mod view {
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
-                            .child(components::section_header(section.title(), []))
+                            .child(components::section_header(
+                                section.title(),
+                                if section == Section::Finished {
+                                    clear_finished.take()
+                                } else {
+                                    None
+                                },
+                            ))
                             .children(
                                 (section == Section::Waiting)
                                     .then(|| edit_unavailable(queue))
@@ -614,20 +661,23 @@ mod view {
                             .children(section.jobs(jobs).enumerate().map(|(index, job)| {
                                 let active = queue.active_job() == Some(job.id());
                                 let cancelling = active && queue.cancellation_pending();
-                                let details = FinishedAction::Details.allows(job).then(|| {
-                                    finished_button(
-                                        job,
-                                        FinishedAction::Details,
-                                        expanded,
-                                        palette,
-                                        window,
-                                        &mut finished_action,
-                                    )
-                                });
+                                let progress = job_progress(queue, job.id());
+                                let feedback = ActiveFeedback::new(
+                                    progress.and_then(|progress| progress.fraction),
+                                    cancelling,
+                                );
                                 let actions = match section {
-                                    Section::Processing => {
-                                        components::selector(active_cancel.take()).justify_end()
-                                    }
+                                    Section::Processing => div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(ui_px(M.related))
+                                        .children(feedback.busy_label().map(|label| {
+                                            components::spinner("active-job-status", label, palette)
+                                                .flex_shrink_0()
+                                        }))
+                                        .children(active_cancel.take()),
                                     Section::Waiting => waiting_actions(
                                         job,
                                         WaitingControls::at(queue, index, count),
@@ -639,6 +689,7 @@ mod view {
                                         let buttons = [
                                             FinishedAction::Open,
                                             FinishedAction::Reveal,
+                                            FinishedAction::Details,
                                             FinishedAction::Retry,
                                         ]
                                         .into_iter()
@@ -663,20 +714,34 @@ mod view {
                                         };
                                         div()
                                             .flex()
-                                            .flex_wrap()
                                             .items_center()
                                             .justify_end()
                                             .gap(ui_px(M.related))
-                                            .child(components::status(
-                                                status_icon,
-                                                status(job, cancelling),
-                                                palette,
-                                                details,
-                                            ))
+                                            .when(stacked(section), |group| group.flex_wrap())
+                                            .when(!stacked(section), |group| {
+                                                group.w(finished_width)
+                                            })
+                                            .child(
+                                                components::status(
+                                                    status_icon,
+                                                    status(job, cancelling),
+                                                    palette,
+                                                    window,
+                                                    None,
+                                                )
+                                                .when(!stacked(section), |status| {
+                                                    status.w(status_width)
+                                                }),
+                                            )
                                             .child(
                                                 components::selector(buttons)
                                                     .justify_end()
-                                                    .max_w_full(),
+                                                    .max_w_full()
+                                                    .when(!stacked(section), |actions| {
+                                                        actions
+                                                            .w(finished_actions_width)
+                                                            .flex_shrink_0()
+                                                    }),
                                             )
                                     }
                                 };
@@ -695,11 +760,8 @@ mod view {
                                         actions,
                                     ));
                                 if active {
-                                    content = content.child(active_progress(
-                                        job,
-                                        job_progress(queue, job.id()),
-                                        cancelling,
-                                        palette,
+                                    content = content.children(active_progress(
+                                        job, progress, feedback, palette,
                                     ));
                                 }
                                 if section == Section::Finished {
@@ -754,20 +816,20 @@ mod view {
             } else {
                 None
             };
-            let icon = match action {
-                WaitingAction::Earlier => ActionIcon::ArrowUp,
-                WaitingAction::Later => ActionIcon::ArrowDown,
-                WaitingAction::Edit => ActionIcon::Pencil,
-                WaitingAction::Remove => ActionIcon::Trash,
+            let element = match action {
+                WaitingAction::Earlier => button.render_icon(ActionIcon::ArrowUp, palette, window),
+                WaitingAction::Later => button.render_icon(ActionIcon::ArrowDown, palette, window),
+                WaitingAction::Edit => {
+                    button.render_leading_icon(ActionIcon::Pencil, palette, window)
+                }
+                WaitingAction::Remove => button.render_icon(ActionIcon::Trash, palette, window),
             };
-            let mut element = button
-                .render_icon(icon, palette, window)
-                .aria_label(format!(
-                    "{} for {} ({})",
-                    action.label(),
-                    name,
-                    job.operation().display_name()
-                ));
+            let mut element = element.aria_label(format!(
+                "{} for {} ({})",
+                action.label(),
+                name,
+                job.operation().display_name()
+            ));
             let description = if action == WaitingAction::Edit {
                 controls
                     .edit_blocked
@@ -875,10 +937,9 @@ mod view {
     fn active_progress(
         job: &QueuedJob,
         progress: Option<&MediaProgress>,
-        cancelling: bool,
+        feedback: ActiveFeedback,
         palette: Palette,
-    ) -> Stateful<Div> {
-        let fraction = progress.and_then(|progress| progress.fraction);
+    ) -> Option<Stateful<Div>> {
         let timing = progress.and_then(|progress| {
             progress.processed.map(|processed| {
                 let processed = super::super::media_lifecycle::format_duration(processed);
@@ -896,63 +957,47 @@ mod view {
             .flex()
             .flex_col()
             .w_full()
-            .min_h(ui_px(M.progress_height))
             .justify_center();
-        if !cancelling && let Some(fraction) = unsettled_fraction(fraction) {
-            return region
-                .gap(ui_px(M.tight))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(ui_px(M.compact))
-                        .child(
-                            TextRole::Secondary
-                                .apply(div())
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(rgba(palette.secondary()))
-                                .child(timing.unwrap_or_default()),
-                        )
-                        .child(
-                            TextRole::Status
-                                .apply(div())
-                                .flex_shrink_0()
-                                .child(format!("{}%", (fraction * 100.).floor() as u32)),
-                        ),
-                )
-                .child(components::progress_track(
-                    "job-progress",
-                    "Job progress",
-                    fraction,
-                    palette,
-                ));
+        if let ActiveFeedback::Determinate(fraction) = feedback {
+            return Some(
+                region
+                    .gap(ui_px(M.tight))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui_px(M.compact))
+                            .child(
+                                TextRole::Secondary
+                                    .apply(div())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(rgba(palette.secondary()))
+                                    .child(timing.unwrap_or_default()),
+                            )
+                            .child(
+                                TextRole::Status
+                                    .apply(div())
+                                    .flex_shrink_0()
+                                    .child(format!("{}%", (fraction * 100.).floor() as u32)),
+                            ),
+                    )
+                    .child(components::progress_track(
+                        "job-progress",
+                        "Job progress",
+                        fraction,
+                        palette,
+                    )),
+            );
         }
-        let label = if cancelling {
-            "Cancelling job"
-        } else if fraction.is_some_and(|value| value.is_finite() && value >= 1.) {
-            "Finalizing output"
-        } else {
-            "Processing"
-        };
-        region.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(ui_px(M.related))
-                .child(
-                    components::spinner("job-progress", label, palette)
-                        .justify_start()
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .children(timing.map(|timing| {
-                    TextRole::Secondary
-                        .apply(div())
-                        .text_color(rgba(palette.secondary()))
-                        .child(timing)
-                })),
-        )
+        timing.map(|timing| {
+            region.child(
+                TextRole::Secondary
+                    .apply(div())
+                    .text_color(rgba(palette.secondary()))
+                    .child(timing),
+            )
+        })
     }
 
     fn row(
@@ -990,13 +1035,21 @@ mod view {
             .flex()
             .items_center()
             .gap(ui_px(M.related))
+            .w_full()
             .min_w_0()
-            .when(stacked, |row| row.flex_col().items_start().w_full())
+            .flex_shrink_0()
+            .min_h(
+                px(TextRole::Body.resolve().line_height
+                    + TextRole::Secondary.resolve().line_height)
+                    + ui_px(M.tight),
+            )
+            .when(stacked, |row| row.flex_col().items_start())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .min_w_0()
+                    .justify_center()
                     .gap(ui_px(M.tight))
                     .when(stacked, |identity| identity.w_full())
                     .when(!stacked, |identity| identity.flex_1())
@@ -1025,7 +1078,7 @@ mod view {
             .child(
                 actions
                     .when(stacked, |actions| actions.w_full())
-                    .when(!stacked, |actions| actions.flex_shrink_0()),
+                    .when(!stacked, |actions| actions.flex_shrink_0().items_center()),
             )
     }
 }
@@ -1069,6 +1122,29 @@ mod tests {
         assert!(!controls.allows(QueueAction::Start, None));
         assert!(!controls.allows(QueueAction::CancelQueue, None));
         assert!(!controls.allows(QueueAction::CancelCurrent, Some(JobId::new(1))));
+    }
+
+    #[test]
+    fn active_feedback_distinguishes_processing_finalization_and_cancellation() {
+        assert_eq!(
+            ActiveFeedback::new(None, false).busy_label(),
+            Some("Processing")
+        );
+        let determinate = ActiveFeedback::new(Some(0.5), false);
+        assert_eq!(determinate, ActiveFeedback::Determinate(0.5));
+        assert_eq!(determinate.busy_label(), None);
+        assert_eq!(
+            ActiveFeedback::new(Some(1.), false).busy_label(),
+            Some("Finalizing output")
+        );
+        assert_eq!(
+            ActiveFeedback::new(Some(0.5), true).busy_label(),
+            Some("Cancelling job")
+        );
+        assert_eq!(
+            ActiveFeedback::new(Some(1.), true).busy_label(),
+            Some("Cancelling job")
+        );
     }
 
     #[test]

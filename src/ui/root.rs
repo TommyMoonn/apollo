@@ -4748,7 +4748,13 @@ impl Render for ApolloRoot {
                         scheduler,
                         back,
                         add,
-                        primary.render(palette, window),
+                        components::selector(
+                            (scheduler.pending_count() > 0)
+                                .then(|| [cancel_queue, primary.render(palette, window)])
+                                .into_iter()
+                                .flatten(),
+                        )
+                        .justify_end(),
                         controls,
                         palette,
                         window,
@@ -4757,6 +4763,7 @@ impl Render for ApolloRoot {
                         scheduler,
                         queue::BodyState {
                             active_cancel,
+                            clear_finished: (!finished_ids.is_empty()).then_some(clear),
                             action_error: self
                                 .core
                                 .queue_action_error
@@ -4793,7 +4800,7 @@ impl Render for ApolloRoot {
                             (state, self.finished_focus.get(&(id, action)).cloned())
                         },
                     ),
-                    components::action_bar(palette, [clear, cancel_queue]),
+                    div(),
                 )
             }
             NavigationState::Settings { .. } => (
@@ -4921,10 +4928,11 @@ impl Render for ApolloRoot {
                 .active_progress()
                 .and_then(|progress| progress.fraction),
         );
-        // Keep operation action bars stable, but don't reserve an empty progress
-        // footer on Settings, where every control belongs to the scrollable body.
-        let footer = if matches!(route, NavigationState::Settings { .. })
-            && progress == ProgressState::Idle
+        // Queue owns its actions and progress in the header and job sections.
+        // Settings also needs no footer when the queue is idle.
+        let footer = if matches!(route, NavigationState::Queue { .. })
+            || (matches!(route, NavigationState::Settings { .. })
+                && progress == ProgressState::Idle)
         {
             None
         } else {
@@ -4933,9 +4941,7 @@ impl Render for ApolloRoot {
                     .flex()
                     .flex_col()
                     .gap(ui_px(M.tight))
-                    .when(!matches!(route, NavigationState::Queue { .. }), |footer| {
-                        footer.child(components::progress("queue-progress", progress, palette))
-                    })
+                    .child(components::progress("queue-progress", progress, palette))
                     .child(footer),
             )
         };

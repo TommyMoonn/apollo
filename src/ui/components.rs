@@ -617,6 +617,7 @@ pub fn status(
     icon: Option<StatusIcon>,
     label: impl Into<gpui::SharedString>,
     palette: Palette,
+    window: &Window,
     details: Option<Stateful<Div>>,
 ) -> Div {
     div()
@@ -638,11 +639,22 @@ pub fn status(
                             StatusIcon::Failed => "icons/x.svg",
                             StatusIcon::Cancelled => "icons/minus.svg",
                         })
-                        .size(ui_px(M.icon_size))
+                        .size(window.pixel_snap(ui_px(16.)))
                         .flex_shrink_0()
-                        .text_color(rgba(palette.foreground))
+                        .text_color(rgba(match icon {
+                            StatusIcon::Completed => palette.status_positive,
+                            StatusIcon::Failed => palette.status_negative,
+                            StatusIcon::Cancelled => palette.secondary(),
+                        }))
                 }))
-                .child(TextRole::Status.apply(div()).child(label.into())),
+                .child(
+                    TextRole::Status
+                        .apply(div())
+                        .when(icon.is_some(), |label| {
+                            label.relative().top(control_text_offset(window))
+                        })
+                        .child(label.into()),
+                ),
         )
         .children(details)
 }
