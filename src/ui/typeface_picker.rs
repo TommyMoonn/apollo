@@ -1,0 +1,382 @@
+//! Search and enumeration state for the appearance typeface selector.
+use super::design::{FONT_FAMILY, WORDMARK_FAMILY};
+
+/// Keep the bundled UI family available even when enumeration returns no families.
+#[derive(Default)]
+struct FamilyList {
+    installed: Vec<String>,
+    loaded: bool,
+    incomplete: bool,
+}
+
+impl FamilyList {
+    fn settle(&mut self, names: Vec<String>) {
+        let mut installed: Vec<_> = names
+            .into_iter()
+            .filter(|name| {
+                !name.trim().is_empty()
+                    && !name.chars().any(char::is_control)
+                    && name != FONT_FAMILY
+                    && name != WORDMARK_FAMILY
+            })
+            .collect();
+        installed.sort_unstable();
+        installed.dedup();
+        installed.sort_by_cached_key(|name| name.to_lowercase());
+        self.incomplete = installed.is_empty();
+        if !self.incomplete {
+            self.installed = installed;
+        }
+        self.loaded = true;
+    }
+
+    fn matching(&self, query: &str) -> Vec<&str> {
+        let query = query.trim().to_lowercase();
+        std::iter::once(FONT_FAMILY)
+            .chain(self.installed.iter().map(String::as_str))
+            .filter(|name| name.to_lowercase().contains(&query))
+            .collect()
+    }
+}
+
+#[cfg(windows)]
+mod view {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{
+        Anchor, Bounds, Context, Entity, EventEmitter, FocusHandle, Pixels, Render, Role,
+        ScrollHandle, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
+    };
+
+    use super::FamilyList;
+    use crate::ui::{
+        components::{self, ActionIcon, ActionState, Button, Tone},
+        design::{METRICS as M, Palette, TextRole},
+        dropdown::{menu_option, menu_panel},
+        text_input::{Changed, TextInput},
+    };
+
+    pub(in crate::ui) struct FamilySelected(pub String);
+
+    pub(in crate::ui) struct TypefacePicker {
+        families: FamilyList,
+        loading: bool,
+        selected: String,
+        palette: Palette,
+        open: bool,
+        trigger: FocusHandle,
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        search: Entity<TextInput>,
+        query: String,
+        highlighted: usize,
+        scroll: ScrollHandle,
+        _search_subscription: Subscription,
+    }
+
+    impl EventEmitter<FamilySelected> for TypefacePicker {}
+
+    impl TypefacePicker {
+        pub fn new(cx: &mut Context<Self>) -> Self {
+            let search = cx.new(|cx| TextInput::new_labeled(String::new(), "Search typefaces", cx));
+            let subscription = cx.subscribe(&search, |picker, _, changed: &Changed, cx| {
+                picker.query.clone_from(&changed.0);
+                picker.highlighted = 0;
+                picker.scroll.scroll_to_item(0);
+                cx.notify();
+            });
+            Self {
+                families: FamilyList::default(),
+                loading: false,
+                selected: super::FONT_FAMILY.to_owned(),
+                palette: Palette::DARK,
+                open: false,
+                trigger: cx.focus_handle().tab_stop(true).tab_index(0),
+                bounds: Rc::new(Cell::new(None)),
+                search,
+                query: String::new(),
+                highlighted: 0,
+                scroll: ScrollHandle::new(),
+                _search_subscription: subscription,
+            }
+        }
+
+        pub fn sync(&mut self, selected: &str, palette: Palette, cx: &mut Context<Self>) {
+            if self.selected != selected || self.palette != palette {
+                self.selected = selected.to_owned();
+                self.palette = palette;
+                cx.notify();
+            }
+        }
+
+        pub fn close(&mut self, cx: &mut Context<Self>) {
+            if self.open {
+                self.open = false;
+                cx.notify();
+            }
+        }
+
+        fn refresh(&mut self, cx: &mut Context<Self>) {
+            if self.loading {
+                return;
+            }
+            self.loading = true;
+            let text = cx.text_system().clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { text.all_font_names() });
+            cx.spawn(async move |weak, cx| {
+                let names = task.await;
+                let _ = weak.update(cx, |picker, cx| {
+                    picker.families.settle(names);
+                    picker.loading = false;
+                    picker.highlighted = 0;
+                    picker.scroll.scroll_to_item(0);
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+        }
+
+        fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            self.close(cx);
+            window.focus(&self.trigger, cx);
+        }
+
+        fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if self.open {
+                self.dismiss(window, cx);
+                return;
+            }
+            self.open = true;
+            self.query.clear();
+            self.highlighted = 0;
+            self.scroll = ScrollHandle::new();
+            self.search.update(cx, |input, cx| {
+                input.sync("", true, self.palette);
+                cx.notify();
+            });
+            let search_focus = self.search.read(cx).focus_handle();
+            window.focus(&search_focus, cx);
+            if !self.families.loaded || self.families.incomplete {
+                self.refresh(cx);
+            }
+            cx.notify();
+        }
+
+        fn choose(&mut self, family: String, window: &mut Window, cx: &mut Context<Self>) {
+            self.dismiss(window, cx);
+            cx.emit(FamilySelected(family));
+        }
+
+        fn key_down(
+            &mut self,
+            event: &gpui::KeyDownEvent,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let stroke = &event.keystroke;
+            if stroke.key == "tab" && self.open {
+                self.dismiss(window, cx);
+                return;
+            }
+            if stroke.modifiers.modified() || self.search.read(cx).composing() {
+                return;
+            }
+            if !self.open {
+                if matches!(stroke.key.as_str(), "up" | "down") {
+                    self.toggle(window, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            let matches = self.families.matching(&self.query);
+            match stroke.key.as_str() {
+                "escape" => self.dismiss(window, cx),
+                "enter" => {
+                    if let Some(family) = matches.get(self.highlighted) {
+                        self.choose((*family).to_owned(), window, cx);
+                    }
+                }
+                "up" | "down" => {
+                    if stroke.key == "up" {
+                        self.highlighted = self.highlighted.saturating_sub(1);
+                    } else {
+                        self.highlighted =
+                            (self.highlighted + 1).min(matches.len().saturating_sub(1));
+                    }
+                    self.scroll.scroll_to_item(self.highlighted);
+                    cx.notify();
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    impl Render for TypefacePicker {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let palette = self.palette;
+            let bounds = Rc::clone(&self.bounds);
+            let open = self.open;
+            let mut button = Button::new("typeface-trigger", &self.selected, Tone::Standard);
+            button.state = ActionState::Enabled(Box::new(cx.listener(|picker, _, window, cx| {
+                picker.toggle(window, cx);
+            })));
+            let trigger = components::icon_action(button, ActionIcon::ChevronDown, palette, window)
+                .role(Role::ComboBox)
+                .aria_label(format!("Typeface: {}", self.selected))
+                .aria_expanded(open)
+                .track_focus(&self.trigger)
+                .w_full()
+                .min_w_0()
+                .overflow_hidden();
+            let selector = div()
+                .relative()
+                .w_full()
+                .max_w(px(300.))
+                .min_w_0()
+                .child(trigger)
+                .on_children_prepainted({
+                    let bounds = Rc::clone(&bounds);
+                    move |children, window, cx| {
+                        if let Some(target) = children.first().copied() {
+                            let previous = bounds.replace(Some(target));
+                            if open && previous != Some(target) {
+                                window.defer(cx, |window, _| window.refresh());
+                            }
+                        }
+                    }
+                })
+                .id("typeface-selector")
+                .on_key_down(cx.listener(Self::key_down));
+            let Some(target) = bounds.get().filter(|_| open) else {
+                return selector;
+            };
+            self.search.update(cx, |input, _| {
+                input.sync(&self.query, true, palette);
+            });
+            let matches = self.families.matching(&self.query);
+            let mut results = div()
+                .id("typeface-results")
+                .role(Role::ListBox)
+                .aria_label("Available typefaces")
+                .flex()
+                .flex_col()
+                .max_h(px(160.).min(window.viewport_size().height * 0.45))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll);
+            for (index, family) in matches.iter().enumerate() {
+                let name = (*family).to_owned();
+                results = results.child(
+                    menu_option(
+                        ("typeface-option", index),
+                        *family,
+                        self.selected == *family,
+                        self.highlighted == index,
+                        palette,
+                    )
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |picker, _, window, cx| {
+                        picker.choose(name.clone(), window, cx);
+                    })),
+                );
+            }
+            if matches.is_empty() && !self.loading {
+                results = results.child(components::inline_message(
+                    "No matching typefaces. Try another search.",
+                    palette,
+                ));
+            }
+            if self.loading && !self.families.loaded {
+                results = results.child(components::spinner(
+                    "loading-typefaces",
+                    "Loading typefaces",
+                    palette,
+                    !cx.reduce_motion(),
+                ));
+            }
+            let mut menu = menu_panel("typeface-menu", palette)
+                .w(target.size.width)
+                .gap(px(M.tight))
+                .on_mouse_down_out(cx.listener(
+                    move |picker, event: &gpui::MouseDownEvent, window, cx| {
+                        if !bounds
+                            .get()
+                            .is_some_and(|bounds| bounds.contains(&event.position))
+                        {
+                            picker.dismiss(window, cx);
+                        }
+                    },
+                ))
+                .child(TextRole::Secondary.apply(div()).child("Search typefaces"))
+                .child(self.search.clone())
+                .child(results);
+            if self.families.incomplete {
+                let mut retry = Button::new("retry-typefaces", "Retry", Tone::Standard);
+                if !self.loading {
+                    retry.state = ActionState::Enabled(Box::new(
+                        cx.listener(|picker, _, _, cx| picker.refresh(cx)),
+                    ));
+                }
+                menu = menu
+                    .child(components::inline_message(
+                        "Installed typefaces could not be listed. Geist is available. Try again.",
+                        palette,
+                    ))
+                    .child(retry.render(palette, window));
+            }
+            selector.child(
+                deferred(
+                    anchored()
+                        .attach(target, Anchor::BottomLeft)
+                        .offset(point(px(0.), px(M.tight)))
+                        .child(menu),
+                )
+                .priority(1),
+            )
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) use view::{FamilySelected, TypefacePicker};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumeration_preserves_geist_and_filters_actual_names() {
+        let mut list = FamilyList::default();
+        assert_eq!(list.matching(""), [FONT_FAMILY]);
+        list.settle(vec![
+            "Switzer".into(),
+            "Geist".into(),
+            "Arial".into(),
+            "Arial".into(),
+            "".into(),
+            "Noto Sans 日本語".into(),
+        ]);
+        assert_eq!(
+            list.matching(""),
+            ["Geist", "Arial", "Noto Sans 日本語", "Switzer"]
+        );
+        assert_eq!(list.matching("  SWITZ "), ["Switzer"]);
+        assert_eq!(list.matching("日本語"), ["Noto Sans 日本語"]);
+        assert!(list.matching("unknown").is_empty());
+        assert!(!list.incomplete);
+    }
+
+    #[test]
+    fn empty_enumeration_keeps_default_and_previous_results() {
+        let mut list = FamilyList::default();
+        list.settle(vec![FONT_FAMILY.into(), WORDMARK_FAMILY.into()]);
+        assert!(list.loaded && list.incomplete);
+        assert_eq!(list.matching(""), [FONT_FAMILY]);
+        list.settle(vec!["Installed".into()]);
+        list.settle(Vec::new());
+        assert!(list.incomplete);
+        assert_eq!(list.matching(""), [FONT_FAMILY, "Installed"]);
+    }
+}

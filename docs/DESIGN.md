@@ -8,7 +8,7 @@ Apollo is a compact, source-first media utility. Preserve the existing v0.7.0 wo
 
 ## Color and typography
 
-Dark is the default. The Appearance settings route exposes Dark, Light and System. Dark and Light apply through the shared `Palette` resolver; System uses GPUI window appearance and observes native appearance changes only while selected. Explicit Dark/Light preferences override the app-level native appearance where the platform supports it. Reset appearance restores Dark without changing remembered source/output directories.
+Dark is the default. The Appearance settings route exposes Dark, Light and System. Dark and Light apply through the shared `Palette` resolver; System uses GPUI window appearance and observes native appearance changes only while selected. Explicit Dark/Light preferences override the app-level native appearance where the platform supports it. Reset appearance restores Dark and Geist without changing remembered source/output directories.
 
 | Role | Dark | Light |
 | --- | --- | --- |
@@ -41,6 +41,8 @@ Resolve typography through `TextRole` in `src/ui/design.rs`. Each role specifies
 | Secondary | Geist | 12 / 16 | 400 Regular | Metadata, units, paths and supporting instructions |
 
 Control and Status use the font's OpenType tabular figures (`tnum`) so numeric counts and progress labels remain stable as digits change. Both measurement and rendering use this same feature setting. These are the defaults at 100% UI zoom. U07 owns UI font choice, text size and zoom; the fixed brand family and size remain independent of UI font selection and text size. The OS window title remains Apollo.
+
+The Typeface selector loads GPUI’s actual family names asynchronously when first opened. It uses plain family names, case-insensitive search, keyboard selection and immediate application; the bundled Geist family remains selectable even if enumeration is empty. The requested family is persisted in the existing settings file. All non-brand roles use the selected family only when its upright 400, 500 and 600 faces resolve without simulated weights; otherwise the effective family is Geist and the requested choice remains stored, with explanatory feedback in Settings. The Windows resolver checks the same DirectWrite matching parameters used by pinned GPUI, because the public GPUI font-ID API does not expose actual face weights or simulation flags. No installed fonts are copied, bundled or downloaded. Switzer is available only if installed by the user. Fira Code is reserved for the brand: GPUI prioritizes the bundled Regular face over installed faces of the same family, so the selector excludes it.
 
 Both font assets are embedded and registered once at startup. Geist's variable weight axis supports the requested 400, 500 and 600 weights; Fira Code contains its Regular face. Missing glyphs use Segoe UI, Segoe UI Symbol and DirectWrite system fallback. The pinned GPUI text style API has no supported letter-spacing property, so the wordmark uses the font's native tracking. See [font assets](../assets/fonts/README.md) for asset metadata and provenance.
 

@@ -163,6 +163,9 @@ impl TextInput {
             }
         }
     }
+    pub(super) fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
     pub(super) fn composing(&self) -> bool {
         self.marked.is_some()
     }

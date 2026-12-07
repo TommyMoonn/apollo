@@ -30,6 +30,8 @@ pub mod source_presentation;
 #[cfg(windows)]
 mod text_input;
 pub mod theme;
+#[cfg(any(windows, test))]
+mod typeface_picker;
 pub mod upscale;
 pub mod widgets;
 pub mod workspace;

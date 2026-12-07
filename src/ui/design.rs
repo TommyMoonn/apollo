@@ -66,8 +66,112 @@ pub const DESTRUCTIVE_BORDER: u32 = 0x7e3030ff;
 pub const STATUS_POSITIVE: u32 = 0x16a34aff;
 pub const STATUS_NEGATIVE: u32 = 0xdc2626ff;
 pub const STATUS_PENDING: u32 = 0xb7791fff;
-pub const FONT_FAMILY: &str = "Geist";
+pub const FONT_FAMILY: &str = crate::settings::DEFAULT_TYPEFACE;
 pub const WORDMARK_FAMILY: &str = "Fira Code";
+
+// Apollo has one GPUI window on its foreground thread. The derived family lives
+// here with its role definitions so stateless controls, deferred overlays, and
+// their width measurements use the same value. Preferences remain in AppSettings.
+use std::sync::{Arc, LazyLock};
+static DEFAULT_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| FONT_FAMILY.into());
+static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into());
+
+#[cfg(any(windows, test))]
+thread_local! {
+    static EFFECTIVE_TYPEFACE: std::cell::RefCell<Arc<str>> =
+        std::cell::RefCell::new(Arc::clone(&DEFAULT_FAMILY));
+}
+
+pub fn effective_typeface() -> Arc<str> {
+    #[cfg(any(windows, test))]
+    {
+        EFFECTIVE_TYPEFACE.with(|family| family.borrow().clone())
+    }
+    #[cfg(not(any(windows, test)))]
+    {
+        Arc::clone(&DEFAULT_FAMILY)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn set_effective_typeface(family: &str) {
+    EFFECTIVE_TYPEFACE.with(|current| *current.borrow_mut() = family.into());
+}
+
+/// A UI family must provide all three upright role weights; do not mix faces
+/// from different families or silently accept nearest-weight substitution.
+#[cfg(any(windows, test))]
+fn resolve_typeface(requested: &str, mut exact_face: impl FnMut(&str, u16) -> bool) -> &str {
+    if requested == FONT_FAMILY
+        || (requested != WORDMARK_FAMILY
+            && [400, 500, 600]
+                .into_iter()
+                .all(|weight| exact_face(requested, weight)))
+    {
+        requested
+    } else {
+        FONT_FAMILY
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn apply_typeface(requested: &str, text: &gpui::TextSystem) {
+    let effective = resolve_typeface(requested, |family, weight| {
+        // GPUI's Windows backend uses DirectWrite's first matching face. Its public
+        // font ID API detects absent families but does not expose actual face
+        // weight or simulation flags. Verify those with the same native matcher.
+        exact_windows_face(family, weight) && gpui_resolves_face(text, family, weight)
+    });
+    set_effective_typeface(effective);
+}
+
+#[cfg(windows)]
+pub(super) fn gpui_resolves_face(text: &gpui::TextSystem, family: &str, weight: u16) -> bool {
+    let font = font_for_family(family, weight, weight == 500);
+    let id = text.resolve_font(&font);
+    text.get_font_for_id(id).is_some_and(|resolved| {
+        resolved.family.as_str() == family && resolved.weight == font.weight
+    })
+}
+
+#[cfg(windows)]
+fn exact_windows_face(family: &str, weight: u16) -> bool {
+    use windows::{Win32::Graphics::DirectWrite::*, core::HSTRING};
+    let check = || -> windows::core::Result<bool> {
+        // Use the same collection options and matching parameters as pinned GPUI.
+        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let mut collection = None;
+        unsafe { factory.GetSystemFontCollection(false, &mut collection, true)? };
+        let Some(collection) = collection else {
+            return Ok(false);
+        };
+        let set = unsafe { collection.GetFontSet()? };
+        let matched = unsafe {
+            set.GetMatchingFonts(
+                &HSTRING::from(family),
+                DWRITE_FONT_WEIGHT(i32::from(weight)),
+                DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+            )?
+        };
+        for index in 0..unsafe { matched.GetFontCount() } {
+            let Ok(face) = (unsafe {
+                matched
+                    .GetFontFaceReference(index)
+                    .and_then(|reference| reference.CreateFontFace())
+            }) else {
+                continue;
+            };
+            return Ok(unsafe {
+                face.GetWeight() == DWRITE_FONT_WEIGHT(i32::from(weight))
+                    && face.GetStyle() == DWRITE_FONT_STYLE_NORMAL
+                    && face.GetSimulations() == DWRITE_FONT_SIMULATIONS_NONE
+            });
+        }
+        Ok(false)
+    };
+    check().unwrap_or(false)
+}
 
 /// Default typography roles at 100% UI zoom. Native chrome is OS-owned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +185,9 @@ pub enum TextRole {
     Secondary,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Typography {
-    pub family: &'static str,
+    pub family: std::sync::Arc<str>,
     pub weight: u16,
     pub size: f32,
     pub line_height: f32,
@@ -91,7 +195,7 @@ pub struct Typography {
 }
 
 impl TextRole {
-    pub const fn resolve(self) -> Typography {
+    pub fn resolve(self) -> Typography {
         let (family, weight, size, line_height, tabular_numbers) = match self {
             Self::Wordmark => (WORDMARK_FAMILY, 400, 26., 32., false),
             Self::PageTitle => (FONT_FAMILY, 600, 20., 26., false),
@@ -101,7 +205,11 @@ impl TextRole {
             Self::Secondary => (FONT_FAMILY, 400, 12., 16., false),
         };
         Typography {
-            family,
+            family: if family == WORDMARK_FAMILY {
+                std::sync::Arc::clone(&BRAND_FAMILY)
+            } else {
+                effective_typeface()
+            },
             weight,
             size,
             line_height,
@@ -122,23 +230,31 @@ impl TextRole {
 #[cfg(windows)]
 impl Typography {
     /// Use the same requested face and fallback chain for shaping and painting.
-    pub fn font(self) -> gpui::Font {
-        let mut font = gpui::font(self.family);
-        font.weight = gpui::FontWeight(f32::from(self.weight));
-        if self.tabular_numbers {
-            // Keep counters stable without changing the typeface or shaping digits ourselves.
-            static TABULAR: std::sync::LazyLock<gpui::FontFeatures> =
-                std::sync::LazyLock::new(|| {
-                    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-                });
-            font.features = TABULAR.clone();
-        }
-        font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-            "Segoe UI".into(),
-            "Segoe UI Symbol".into(),
-        ]));
-        font
+    pub fn font(&self) -> gpui::Font {
+        font_for_family(self.family.as_ref(), self.weight, self.tabular_numbers)
     }
+}
+
+#[cfg(windows)]
+fn font_for_family(
+    family: impl Into<gpui::SharedString>,
+    weight: u16,
+    tabular_numbers: bool,
+) -> gpui::Font {
+    let mut font = gpui::font(family);
+    font.weight = gpui::FontWeight(f32::from(weight));
+    if tabular_numbers {
+        // Keep counters stable without changing the typeface or shaping digits ourselves.
+        static TABULAR: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(|| {
+            gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+        });
+        font.features = TABULAR.clone();
+    }
+    font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
+        "Segoe UI".into(),
+        "Segoe UI Symbol".into(),
+    ]));
+    font
 }
 
 pub const SPINNER_CYCLE_MS: u64 = 900;
@@ -234,7 +350,7 @@ mod tests {
             assert_eq!(
                 role.resolve(),
                 Typography {
-                    family,
+                    family: family.into(),
                     weight,
                     size,
                     line_height,
@@ -242,6 +358,53 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn unavailable_or_incomplete_family_falls_back_as_a_unit() {
+        assert_eq!(resolve_typeface("Geist", |_, _| false), "Geist");
+        assert_eq!(resolve_typeface("Installed", |_, _| true), "Installed");
+        assert_eq!(resolve_typeface(WORDMARK_FAMILY, |_, _| true), FONT_FAMILY);
+        assert_eq!(resolve_typeface("Missing", |_, _| false), "Geist");
+        assert_eq!(
+            resolve_typeface("Regular only", |_, weight| weight == 400),
+            "Geist"
+        );
+        assert_eq!(
+            resolve_typeface("No medium", |_, weight| weight != 500),
+            "Geist"
+        );
+        assert_eq!(
+            resolve_typeface("No semibold", |_, weight| weight != 600),
+            "Geist"
+        );
+    }
+
+    #[test]
+    fn effective_family_applies_to_all_roles_except_the_fixed_brand() {
+        let before = effective_typeface();
+        set_effective_typeface("Installed");
+        let roles = [
+            TextRole::PageTitle,
+            TextRole::SectionHeading,
+            TextRole::Body,
+            TextRole::Control,
+            TextRole::Status,
+            TextRole::Secondary,
+        ];
+        let applied = roles.map(TextRole::resolve);
+        let brand = TextRole::Wordmark.resolve();
+        set_effective_typeface(&before);
+        for (role, typography) in roles.into_iter().zip(applied) {
+            let baseline = role.resolve();
+            assert_eq!(&*typography.family, "Installed");
+            assert_eq!(typography.weight, baseline.weight);
+            assert_eq!(typography.size, baseline.size);
+            assert_eq!(typography.line_height, baseline.line_height);
+            assert_eq!(typography.tabular_numbers, baseline.tabular_numbers);
+        }
+        assert_eq!(brand, TextRole::Wordmark.resolve());
+        assert_eq!(&*brand.family, "Fira Code");
     }
 
     fn luminance(value: f64) -> f64 {

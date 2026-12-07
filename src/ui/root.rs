@@ -39,6 +39,7 @@ use super::{
     file_intake,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
     shell,
+    typeface_picker::{FamilySelected, TypefacePicker},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,6 +212,8 @@ struct ApolloRoot {
     settings_path: Option<PathBuf>,
     settings_error: Option<String>,
     settings_dirty: bool,
+    typeface_picker: gpui::Entity<TypefacePicker>,
+    _typeface_subscription: Subscription,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -241,6 +244,15 @@ impl ApolloRoot {
             }
             Err(error) => (None, AppSettings::default(), Some(error)),
         };
+        super::design::apply_typeface(preferences.typeface(), cx.text_system());
+        let typeface_picker = cx.new(TypefacePicker::new);
+        let typeface_subscription = cx.subscribe_in(
+            &typeface_picker,
+            window,
+            |root, _, selected: &FamilySelected, window, cx| {
+                root.set_typeface_preference(&selected.0, window, cx);
+            },
+        );
         let core = Application::with_settings(preferences);
         let dialog_wake = wake.clone();
         let file_dialog = FileDialogOwner::new(
@@ -279,6 +291,8 @@ impl ApolloRoot {
             settings_path,
             settings_error,
             settings_dirty: false,
+            typeface_picker,
+            _typeface_subscription: typeface_subscription,
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -3263,14 +3277,30 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn reset_appearance(&mut self, cx: &mut Context<Self>) {
-        if self.core.settings.theme() == ThemePreference::default() {
+    fn set_typeface_preference(
+        &mut self,
+        family: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_typeface(family);
+        super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
+    fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.core.settings.appearance_is_default() {
             return;
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
+        super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
         cx.set_window_appearance(native_window_appearance(ThemePreference::Dark));
         self.persist_changed_settings(&before);
+        window.refresh();
         cx.notify();
     }
 
@@ -3305,12 +3335,16 @@ impl ApolloRoot {
         }
 
         let mut reset = Button::new("reset-appearance", "Reset appearance", Tone::Standard);
-        if selected != ThemePreference::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                root.reset_appearance(cx);
+        if !self.core.settings.appearance_is_default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.reset_appearance(window, cx);
             })));
         }
 
+        let requested = self.core.settings.typeface();
+        let effective = super::design::effective_typeface();
+        self.typeface_picker
+            .update(cx, |picker, cx| picker.sync(requested, palette, cx));
         div()
             .id("settings-appearance")
             .flex()
@@ -3327,6 +3361,18 @@ impl ApolloRoot {
                     .child(TextRole::Body.apply(div()).child("Theme"))
                     .child(components::selector(choices)),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(M.related))
+                    .child(TextRole::Body.apply(div()).child("Typeface"))
+                    .child(self.typeface_picker.clone()),
+            )
+            .children((requested != effective.as_ref()).then(|| {
+                components::inline_message(format!("Using Geist because {requested} or one of its required weights is unavailable."), palette)
+            }))
             .child(div().h(px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
@@ -3726,6 +3772,10 @@ impl Render for ApolloRoot {
             ));
         }
         let route = self.core.navigation();
+        if !matches!(route, NavigationState::Settings { .. }) || self.exit != ExitState::Open {
+            self.typeface_picker
+                .update(cx, |picker, cx| picker.close(cx));
+        }
         let landing = route == NavigationState::NoSource;
         let animate = !cx.reduce_motion();
         let landing_error = landing
@@ -4486,11 +4536,15 @@ fn open_root(cx: &mut App) -> Result<(), String> {
             Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf").as_slice()),
         ])
         .map_err(|error| format!("Could not register Apollo's fonts: {error:#}"))?;
-    let names = fonts.all_font_names();
-    for family in [FONT_FAMILY, WORDMARK_FAMILY] {
-        if !names.iter().any(|name| name == family) {
+    for (family, weight) in [
+        (FONT_FAMILY, 400),
+        (FONT_FAMILY, 500),
+        (FONT_FAMILY, 600),
+        (WORDMARK_FAMILY, 400),
+    ] {
+        if !super::design::gpui_resolves_face(fonts, family, weight) {
             return Err(format!(
-                "The bundled {family} font family could not be resolved."
+                "The bundled {family} font weight {weight} could not be resolved."
             ));
         }
     }

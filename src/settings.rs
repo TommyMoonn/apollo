@@ -32,10 +32,42 @@ where
         .unwrap_or_default())
 }
 
+pub(crate) const DEFAULT_TYPEFACE: &str = "Geist";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct TypefacePreference(String);
+
+impl Default for TypefacePreference {
+    fn default() -> Self {
+        Self(DEFAULT_TYPEFACE.to_owned())
+    }
+}
+
+impl TypefacePreference {
+    fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        (!value.is_empty() && !value.chars().any(char::is_control)).then(|| Self(value.to_owned()))
+    }
+}
+
+fn deserialize_typeface<'de, D>(deserializer: D) -> Result<TypefacePreference, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(TypefacePreference::parse)
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
     theme: ThemePreference,
+    #[serde(default, deserialize_with = "deserialize_typeface")]
+    typeface: TypefacePreference,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -52,8 +84,26 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn typeface(&self) -> &str {
+        &self.typeface.0
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_typeface(&mut self, family: &str) {
+        if let Some(preference) = TypefacePreference::parse(family) {
+            self.typeface = preference;
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn appearance_is_default(&self) -> bool {
+        self.theme == ThemePreference::default() && self.typeface == TypefacePreference::default()
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn reset_appearance(&mut self) {
         self.theme = ThemePreference::default();
+        self.typeface = TypefacePreference::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -131,7 +181,7 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{AppSettings, ThemePreference};
-    use std::fs;
+    use std::{fs, path::Path};
 
     #[test]
     fn first_launch_and_independent_directories_round_trip() {
@@ -158,10 +208,58 @@ mod tests {
             stored,
             serde_json::json!({
                 "theme": "dark",
+                "typeface": "Geist",
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
         );
+    }
+
+    #[test]
+    fn typeface_round_trips_and_reset_preserves_directory_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.remember_source(&root.path().join("source.mp4"));
+        settings.remember_output(&root.path().join("output.mp4"));
+        assert!(settings.appearance_is_default());
+        settings.set_typeface(" Switzer ");
+        assert_eq!(settings.typeface(), "Switzer");
+        settings.set_typeface("\n");
+        assert_eq!(settings.typeface(), "Switzer");
+        assert!(!settings.appearance_is_default());
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        restored.reset_appearance();
+        assert!(restored.appearance_is_default());
+        assert_eq!(restored.source_directory().as_deref(), Some(root.path()));
+        assert_eq!(
+            restored.output_directory(Path::new("missing")).as_deref(),
+            Some(root.path())
+        );
+        restored.save(&path).unwrap();
+        assert_eq!(AppSettings::load(&path), (restored, None));
+    }
+
+    #[test]
+    fn invalid_typeface_does_not_discard_valid_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(42),
+            serde_json::json!("  "),
+            serde_json::json!("bad\u{0000}name"),
+        ] {
+            fs::write(&path, serde_json::json!({"typeface": invalid, "theme": "light", "last_source_directory": root.path()}).to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.typeface(), "Geist");
+            assert_eq!(settings.theme(), ThemePreference::Light);
+            assert_eq!(settings.source_directory().as_deref(), Some(root.path()));
+        }
     }
 
     #[test]
@@ -170,6 +268,7 @@ mod tests {
         let source = root.path();
         let settings = AppSettings {
             theme: ThemePreference::default(),
+            typeface: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };

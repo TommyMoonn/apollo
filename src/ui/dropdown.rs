@@ -2,14 +2,67 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Anchor, Bounds, Context, EventEmitter, FocusHandle, Pixels, Render, Role, Window, anchored,
-    deferred, div, point, prelude::*, px, rgba,
+    Anchor, Bounds, Context, Div, ElementId, EventEmitter, FocusHandle, Pixels, Render, Role,
+    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px, rgba,
 };
 
 use super::{
     components::{self, ActionIcon, ActionState, Button, Tone},
     design::{METRICS as M, Palette, TextRole},
 };
+
+pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .p(px(M.tight))
+        .rounded(px(M.radius))
+        .border(px(M.rule))
+        .border_color(rgba(palette.border()))
+        .bg(rgba(palette.background))
+        .occlude()
+}
+
+pub(super) fn menu_option(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    highlighted: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let label = label.into();
+    let hover = if selected {
+        palette.pressed()
+    } else {
+        palette.hover()
+    };
+    TextRole::Control.apply(
+        div()
+            .id(id)
+            .role(Role::ListBoxOption)
+            .aria_label(label.clone())
+            .aria_selected(selected)
+            .w_full()
+            .flex()
+            .items_center()
+            .px(px(M.compact))
+            .py(px(M.tight))
+            .rounded(px(M.radius))
+            .bg(rgba(if selected || highlighted {
+                palette.pressed()
+            } else {
+                0
+            }))
+            .text_color(rgba(palette.foreground))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgba(hover)))
+            .active(move |style| style.bg(rgba(palette.pressed())))
+            .focus_visible(|style| style.underline())
+            .child(div().min_w_0().truncate().child(label)),
+    )
+}
 
 /// The consuming form owns the selected value; this event requests a change.
 pub(super) struct Selected(pub usize);
@@ -185,20 +238,11 @@ impl Render for Dropdown {
         let Some(target) = bounds.get().filter(|_| open) else {
             return selector;
         };
-        let menu = div()
-            .id("dropdown-menu")
+        let menu = menu_panel("dropdown-menu", palette)
             .role(Role::ListBox)
             .aria_label(self.name)
             // The trigger already reserves enough space for the widest label and chevron.
             .w(target.size.width)
-            .flex()
-            .flex_col()
-            .p(px(M.tight))
-            .rounded(px(M.radius))
-            .border(px(M.rule))
-            .border_color(rgba(palette.border()))
-            .bg(rgba(palette.background))
-            .occlude()
             .on_mouse_down_out(cx.listener(
                 move |view, event: &gpui::MouseDownEvent, window, cx| {
                     // A trigger click toggles the menu instead of dismissing and reopening it.
@@ -214,40 +258,18 @@ impl Render for Dropdown {
             ))
             .children(self.labels.iter().zip(&self.options).enumerate().map(
                 |(index, (&label, focus))| {
-                    let selected = self.selected == index;
-                    let hover = if selected {
-                        palette.pressed()
-                    } else {
-                        palette.hover()
-                    };
-                    TextRole::Control.apply(
-                        div()
-                            .id(("dropdown-option", index))
-                            .role(Role::ListBoxOption)
-                            .aria_label(label)
-                            .aria_selected(selected)
-                            .track_focus(focus)
-                            .tab_stop(false)
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .px(px(M.compact))
-                            .py(px(M.tight))
-                            .rounded(px(M.radius))
-                            .bg(rgba(if selected { palette.pressed() } else { 0 }))
-                            .text_color(rgba(palette.foreground))
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgba(hover)))
-                            .active(move |style| style.bg(rgba(palette.pressed())))
-                            // A keyboard-only underline distinguishes focus from selection
-                            // without adding an outline or changing the row geometry.
-                            .focus_visible(|style| style.underline())
-                            .child(label)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.choose(index, window, cx);
-                            })),
+                    menu_option(
+                        ("dropdown-option", index),
+                        label,
+                        self.selected == index,
+                        false,
+                        palette,
                     )
+                    .track_focus(focus)
+                    .tab_stop(false)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.choose(index, window, cx);
+                    }))
                 },
             ));
         selector.child(
