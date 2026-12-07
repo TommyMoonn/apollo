@@ -5,7 +5,7 @@ use gpui::{
     Anchor, Animation, AnimationExt, App, AssetSource, Bounds, ClickEvent, Div, ElementId,
     FocusHandle, Pixels, Role, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
     Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem, anchored, canvas, div,
-    percentage, point, prelude::*, px, rgba, svg,
+    percentage, prelude::*, px, rgba, svg,
 };
 
 use super::design::{
@@ -1067,6 +1067,29 @@ pub fn toggle_switch(
     )
 }
 
+/// Keep warning indicators aligned and sized consistently across surfaces.
+pub(super) fn warning_slot_size(window: &Window) -> Pixels {
+    window.pixel_snap(ui_px(20.))
+}
+
+pub(super) fn warning_indicator(role: TextRole, palette: Palette, window: &Window) -> Div {
+    div()
+        .size(warning_slot_size(window))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path("icons/alert-circle.svg")
+                .size(window.pixel_snap(ui_px(16.)))
+                .flex_shrink_0()
+                .relative()
+                .top(-text_center_offset(role, window))
+                .text_color(rgba(palette.status_pending)),
+        )
+}
+
 // Keep GPUI's native hover delay and dismissal. Its tooltip API places views at the
 // pointer, so the view itself uses a window-space anchor measured during prepaint.
 struct TooltipContent {
@@ -1132,8 +1155,9 @@ struct Tooltip(TooltipState);
 impl gpui::Render for Tooltip {
     fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let content = self.0.borrow();
+        let gutter = ui_px(M.compact);
         let surface = div()
-            .max_w(ui_px(340.).min(window.viewport_size().width))
+            .max_w(ui_px(340.).min((window.viewport_size().width - gutter * 2.).max(px(0.))))
             .p(ui_px(M.compact))
             .rounded(radius_px())
             .bg(rgba(content.palette.popover))
@@ -1146,11 +1170,13 @@ impl gpui::Render for Tooltip {
                     .whitespace_normal()
                     .child(content.text.clone()),
             );
+        // Fit the padded footprint, not the painted border. GPUI may clamp the
+        // footprint to the window edge; the transparent gutter stays inside it.
+        let surface = div().p(gutter).child(surface);
         if let Some(bounds) = content.bounds {
             anchored()
                 .anchor(Anchor::TopCenter)
                 .attach(bounds, Anchor::BottomCenter)
-                .offset(point(ui_px(0.), ui_px(M.tight)))
                 .child(surface)
                 .into_any_element()
         } else {

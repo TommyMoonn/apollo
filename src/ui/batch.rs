@@ -13,7 +13,7 @@ fn status(item: &BatchItem) -> &'static str {
         match item.readiness {
             BatchReadiness::Inspecting => "Checking",
             BatchReadiness::Ready => "Ready",
-            BatchReadiness::NeedsAttention => "Needs review",
+            BatchReadiness::NeedsAttention => "Not ready",
             BatchReadiness::Incompatible => "Incompatible",
         }
     }
@@ -41,17 +41,16 @@ mod view {
             design::{METRICS as M, Palette, TextRole, ui_px},
         },
     };
-    use gpui::{Div, FocusHandle, Pixels, Role, Window, div, prelude::*, px, rgba, svg};
+    use gpui::{Div, FocusHandle, Pixels, Role, Window, div, prelude::*, px, rgba};
     use std::path::Path;
 
     const EDIT: &str = "Edit settings";
     const IDENTITY_MIN_WIDTH: f32 = 180.;
-    const REASON_ICON_SIZE: f32 = 16.;
     const TOGGLES: &[&str] = &["Skip", "Include"];
     const STATUSES: &[&str] = &[
         "Checking",
         "Ready",
-        "Needs review",
+        "Not ready",
         "Incompatible",
         "Skipped",
         "Couldn't open",
@@ -67,7 +66,7 @@ mod view {
 
     impl Columns {
         fn new(window: &Window) -> Self {
-            let status = STATUSES
+            let minimum_status = STATUSES
                 .iter()
                 .map(|label| {
                     let text =
@@ -75,7 +74,7 @@ mod view {
                     if *label == "Checking" {
                         text + ui_px(M.spinner_size + M.compact)
                     } else {
-                        text + ui_px(M.tight + REASON_ICON_SIZE)
+                        text + ui_px(M.tight) + components::warning_slot_size(window)
                     }
                 })
                 .fold(ui_px(0.), |a, b| a.max(b));
@@ -84,11 +83,14 @@ mod view {
             toggle.alternate_labels = TOGGLES;
             let toggle = toggle.measured_width(window);
             let content_width = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
-            let stacked = content_width
-                < status
-                    + edit
-                    + toggle
-                    + ui_px(IDENTITY_MIN_WIDTH + 2. * M.related + M.action_gap);
+            let status_space = content_width
+                - edit
+                - toggle
+                - ui_px(IDENTITY_MIN_WIDTH + 2. * M.related + M.action_gap);
+            let stacked = status_space < minimum_status;
+            // Give status its own share of the row rather than letting the file
+            // column consume all spare space. Preserve the minimum file width.
+            let status = minimum_status.max((content_width * 0.24).min(status_space));
             Self {
                 status,
                 edit,
@@ -243,19 +245,8 @@ mod view {
                 div().child(components::spinner("inspection", "Checking", palette).justify_start())
             } else {
                 let icon = reason.map(|_| {
-                    div()
+                    components::warning_indicator(TextRole::Status, palette, window)
                         .id("review-reason-icon")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(ui_px(REASON_ICON_SIZE))
-                        .flex_shrink_0()
-                        .child(
-                            svg()
-                                .path("icons/alert-circle.svg")
-                                .size(ui_px(REASON_ICON_SIZE))
-                                .text_color(rgba(palette.foreground)),
-                        )
                 });
                 let group =
                     components::status(None, status(item), palette, icon).gap(ui_px(M.tight));
@@ -467,6 +458,9 @@ mod tests {
         assert_eq!(status(&skipped), "Skipped");
         skipped.included = true;
         assert_eq!(status(&skipped), "Ready");
+        skipped.readiness = BatchReadiness::NeedsAttention;
+        assert_eq!(status(&skipped), "Not ready");
+        skipped.readiness = BatchReadiness::Ready;
         let batch = BatchSetupState {
             origin: BatchOrigin::NoSource,
             operation: Operation::Remux,

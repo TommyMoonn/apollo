@@ -3900,30 +3900,16 @@ impl ApolloRoot {
         };
         let requested = self.core.settings.typeface();
         let effective = super::design::effective_typeface();
-        let warning_slot_size = window.pixel_snap(ui_px(20.));
-        let warning_icon_size = window.pixel_snap(ui_px(16.));
+        let warning_slot_size = components::warning_slot_size(window);
         let fallback_warning = (requested != effective.as_ref()).then(|| {
             let reason = format!(
                 "Using {effective} because {requested} or one of its required weights is unavailable."
             );
             components::with_tooltip(
-                div()
+                components::warning_indicator(TextRole::Body, palette, window)
                     .id("typeface-fallback-warning")
                     .role(gpui::Role::Image)
-                    .aria_label(reason.clone())
-                    .size(warning_slot_size)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        gpui::svg()
-                            .path("icons/alert-circle.svg")
-                            .size(warning_icon_size)
-                            .flex_shrink_0()
-                            .relative()
-                            .top(-components::text_center_offset(TextRole::Body, window))
-                            .text_color(rgba(palette.status_pending)),
-                    ),
+                    .aria_label(reason.clone()),
                 reason,
                 palette,
             )
