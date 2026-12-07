@@ -106,13 +106,11 @@ impl SchedulerStatus {
     }
 
     fn color(self, palette: crate::ui::design::Palette) -> u32 {
-        use crate::ui::design::{STATUS_NEGATIVE, STATUS_PENDING, STATUS_POSITIVE};
-
         match self {
             Self::Idle => palette.faint(),
-            Self::Running => STATUS_POSITIVE,
-            Self::Stopped | Self::StartUnavailable => STATUS_NEGATIVE,
-            Self::CheckingEncoders | Self::Finishing | Self::Cancelling => STATUS_PENDING,
+            Self::Running => palette.status_positive,
+            Self::Stopped | Self::StartUnavailable => palette.status_negative,
+            Self::CheckingEncoders | Self::Finishing | Self::Cancelling => palette.status_pending,
         }
     }
 }

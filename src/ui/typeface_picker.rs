@@ -488,7 +488,7 @@ mod view {
                 .rounded(px(M.radius))
                 .border(px(M.rule))
                 .border_color(rgba(palette.border()))
-                .bg(rgba(palette.background))
+                .bg(rgba(palette.popover))
                 .occlude()
                 .overflow_hidden()
                 .on_mouse_down_out(cx.listener(

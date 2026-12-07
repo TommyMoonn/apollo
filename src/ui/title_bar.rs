@@ -1,13 +1,9 @@
 //! App-painted Windows caption, with window management owned by GPUI/Win32.
 use gpui::{
-    Div, FontWeight, Pixels, Role, Stateful, Window, WindowControlArea, div, img, prelude::*, px,
-    rgba,
+    Div, FontWeight, Pixels, Role, Stateful, Window, WindowControlArea, div, prelude::*, px, rgba,
 };
 
-use super::{
-    components,
-    design::{FONT_FAMILY, METRICS as M, Palette},
-};
+use super::design::{FONT_FAMILY, METRICS as M, Palette};
 
 pub(super) const HEIGHT: f32 = 32.;
 const BUTTON_WIDTH: f32 = 36.;
@@ -58,8 +54,6 @@ pub(super) fn render(palette: Palette, window: &Window) -> Div {
                         .h_full()
                         .items_center()
                         .px(px(M.related))
-                        .gap(px(M.compact))
-                        .child(img("apollo-logo.png").size(px(16.)).flex_shrink_0())
                         .child(
                             div()
                                 .min_w_0()
@@ -97,7 +91,13 @@ pub(super) fn render(palette: Palette, window: &Window) -> Div {
                     true,
                 )),
         )
-        .child(components::separator(palette))
+        .child(
+            div()
+                .w_full()
+                .h(px(M.rule))
+                .flex_shrink_0()
+                .bg(rgba(palette.caption_separator)),
+        )
 }
 
 fn caption_button(

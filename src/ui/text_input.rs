@@ -629,7 +629,7 @@ impl Element for InputLine {
                         point(origin.x + line.x_for_index(selection.start), bounds.top()),
                         point(origin.x + line.x_for_index(selection.end), bounds.bottom()),
                     ),
-                    rgba(palette.border()),
+                    rgba(palette.selection),
                 ));
             }
             if line.text.is_empty() {
@@ -735,6 +735,7 @@ impl Render for TextInput {
                     .border(px(M.rule))
                     .rounded(px(M.radius))
                     .border_color(rgba(palette.border()))
+                    .bg(rgba(palette.control))
             })
             .text_color(rgba(
                 if self.enabled
@@ -811,6 +812,7 @@ impl Render for TextInput {
             .rounded(px(M.radius))
             .border(px(M.rule))
             .border_color(rgba(palette.border()))
+            .bg(rgba(palette.control))
             .overflow_hidden()
             .child(decrement.render_joined_icon(ActionIcon::Minus, palette, window))
             .child(divider())

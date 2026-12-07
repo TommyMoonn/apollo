@@ -3,20 +3,73 @@
 #[cfg(any(windows, test))]
 use crate::settings::ThemePreference;
 
+/// Semantic colors are resolved once for each surface. Light is not an inversion
+/// of dark: controls, popovers and interaction states have their own neutral fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub background: u32,
     pub foreground: u32,
+    pub control: u32,
+    pub popover: u32,
+    pub caption_separator: u32,
+    pub selection: u32,
+    secondary: u32,
+    faint: u32,
+    separator: u32,
+    border: u32,
+    hover: u32,
+    pressed: u32,
+    disabled: u32,
+    primary_hover: u32,
+    primary_pressed: u32,
+    pub destructive_border: u32,
+    pub status_positive: u32,
+    pub status_negative: u32,
+    pub status_pending: u32,
 }
 
 impl Palette {
     pub const DARK: Self = Self {
         background: 0x000000ff,
         foreground: 0xffffffff,
+        control: 0x000000ff,
+        popover: 0x000000ff,
+        caption_separator: 0xffffff2e,
+        selection: 0xffffff4d,
+        secondary: 0xffffffa8,
+        faint: 0xffffff7a,
+        separator: 0xffffff2e,
+        border: 0xffffff4d,
+        hover: 0xffffff0e,
+        pressed: 0xffffff1c,
+        disabled: 0xffffff57,
+        primary_hover: 0xffffffe0,
+        primary_pressed: 0xffffffc2,
+        destructive_border: 0x7e3030ff,
+        status_positive: 0x16a34aff,
+        status_negative: 0xdc2626ff,
+        status_pending: 0xb7791fff,
     };
     pub const LIGHT: Self = Self {
-        background: 0xffffffff,
-        foreground: 0x000000ff,
+        background: 0xfafafaff,
+        foreground: 0x171717ff,
+        control: 0xf5f5f5ff,
+        popover: 0xffffffff,
+        caption_separator: 0xd4d4d4ff,
+        selection: 0xd4d4d4ff,
+        secondary: 0x5e5e5eff,
+        faint: 0x737373ff,
+        separator: 0xdededeff,
+        border: 0xbdbdbdff,
+        hover: 0xebebebff,
+        pressed: 0xe2e2e2ff,
+        disabled: 0xa3a3a3ff,
+        primary_hover: 0x303030ff,
+        primary_pressed: 0x454545ff,
+        destructive_border: 0xb91c1cff,
+        status_positive: 0x15803dff,
+        status_negative: 0xb91c1cff,
+        status_pending: 0xa16207ff,
     };
 
     #[cfg(any(windows, test))]
@@ -29,43 +82,43 @@ impl Palette {
         }
     }
 
-    const fn ink(self, alpha: u8) -> u32 {
-        (self.foreground & 0xffffff00) | alpha as u32
+    pub const fn secondary(self) -> u32 {
+        self.secondary
     }
 
-    pub const fn secondary(self) -> u32 {
-        self.ink(168)
-    }
     pub const fn faint(self) -> u32 {
-        self.ink(122)
+        self.faint
     }
+
     pub const fn separator(self) -> u32 {
-        self.ink(46)
+        self.separator
     }
+
     pub const fn border(self) -> u32 {
-        self.ink(77)
+        self.border
     }
+
     pub const fn hover(self) -> u32 {
-        self.ink(14)
+        self.hover
     }
+
     pub const fn pressed(self) -> u32 {
-        self.ink(28)
+        self.pressed
     }
+
     pub const fn disabled(self) -> u32 {
-        self.ink(87)
+        self.disabled
     }
+
     pub const fn primary_hover(self) -> u32 {
-        self.ink(224)
+        self.primary_hover
     }
+
     pub const fn primary_pressed(self) -> u32 {
-        self.ink(194)
+        self.primary_pressed
     }
 }
 
-pub const DESTRUCTIVE_BORDER: u32 = 0x7e3030ff;
-pub const STATUS_POSITIVE: u32 = 0x16a34aff;
-pub const STATUS_NEGATIVE: u32 = 0xdc2626ff;
-pub const STATUS_PENDING: u32 = 0xb7791fff;
 pub const FONT_FAMILY: &str = crate::settings::DEFAULT_TYPEFACE;
 pub const WORDMARK_FAMILY: &str = "Fira Code";
 
@@ -463,45 +516,63 @@ mod tests {
         set_effective_typeface(FONT_FAMILY);
     }
 
-    fn luminance(value: f64) -> f64 {
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
+    fn composite(ink: u32, background: u32) -> u32 {
+        let alpha = f64::from(ink & 255) / 255.;
+        [24, 16, 8].into_iter().fold(255, |color, shift| {
+            let channel = |rgba: u32| f64::from((rgba >> shift) & 255);
+            let mixed = channel(ink) * alpha + channel(background) * (1. - alpha);
+            color | ((mixed.round() as u32) << shift)
+        })
     }
 
-    fn composite(ink: u32, background: u32) -> f64 {
-        let alpha = f64::from(ink & 255) / 255.;
-        let gray = |color: u32| f64::from((color >> 24) & 255) / 255.;
-        luminance(gray(ink) * alpha + gray(background) * (1. - alpha))
+    fn luminance(color: u32) -> f64 {
+        let linear = |shift: u32| {
+            let value = f64::from((color >> shift) & 255) / 255.;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(24) + 0.7152 * linear(16) + 0.0722 * linear(8)
+    }
+
+    fn contrast(foreground: u32, background: u32) -> f64 {
+        let a = luminance(composite(foreground, background));
+        let b = luminance(background);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]
     fn essential_labels_keep_normal_text_contrast_in_both_palettes() {
         for palette in [Palette::DARK, Palette::LIGHT] {
-            let background = composite(palette.background, palette.background);
-            let contrast = |a: f64, b: f64| (a.max(b) + 0.05) / (a.min(b) + 0.05);
-            assert!(
-                contrast(
-                    composite(palette.secondary(), palette.background),
-                    background
-                ) >= 4.5
-            );
-            for fill in [palette.background, palette.hover(), palette.pressed()] {
-                assert!(
-                    contrast(
-                        composite(palette.foreground, palette.background),
-                        composite(fill, palette.background)
-                    ) >= 4.5
-                );
+            for surface in [palette.background, palette.control, palette.popover] {
+                for fill in [0, palette.hover(), palette.pressed(), palette.selection] {
+                    let background = composite(fill, surface);
+                    assert!(contrast(palette.foreground, background) >= 4.5);
+                }
+                assert!(contrast(palette.secondary(), surface) >= 4.5);
+                for fill in [
+                    palette.foreground,
+                    palette.primary_hover(),
+                    palette.primary_pressed(),
+                ] {
+                    assert!(contrast(palette.background, composite(fill, surface)) >= 4.5);
+                }
             }
-            for fill in [
-                palette.foreground,
-                palette.primary_hover(),
-                palette.primary_pressed(),
+        }
+    }
+
+    #[test]
+    fn scheduler_status_indicators_remain_distinguishable_on_both_palettes() {
+        for palette in [Palette::DARK, Palette::LIGHT] {
+            for color in [
+                palette.status_positive,
+                palette.status_negative,
+                palette.status_pending,
+                palette.faint(),
             ] {
-                assert!(contrast(composite(fill, palette.background), background) >= 4.5);
+                assert!(contrast(color, palette.background) >= 3.);
             }
         }
     }

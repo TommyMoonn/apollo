@@ -20,7 +20,7 @@ pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
         .rounded(px(M.radius))
         .border(px(M.rule))
         .border_color(rgba(palette.border()))
-        .bg(rgba(palette.background))
+        .bg(rgba(palette.popover))
         .occlude()
 }
 

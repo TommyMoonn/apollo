@@ -41,8 +41,8 @@ pub mod workspace;
 
 use crate::media::error::MediaError;
 
-/// Default GPUI drawable window dimensions in logical pixels.
-pub const DEFAULT_WINDOW_DIMENSIONS: (f32, f32) = (992.0, 744.0);
+/// Default GPUI workspace dimensions in logical pixels, excluding the caption.
+pub const DEFAULT_WINDOW_DIMENSIONS: (f32, f32) = (1024.0, 640.0);
 /// Retained legacy layout reference, independent of the startup window size.
 pub const REFERENCE_CONTENT_DIMENSIONS: (f32, f32) = (820.0, 540.0);
 pub const MINIMUM_CONTENT_DIMENSIONS: (f32, f32) = (400.0, 260.0);

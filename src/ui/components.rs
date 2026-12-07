@@ -7,7 +7,7 @@ use gpui::{
     WindowTextSystem, anchored, canvas, div, percentage, point, prelude::*, px, rgba, svg,
 };
 
-use super::design::{DESTRUCTIVE_BORDER, METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole};
+use super::design::{METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -210,8 +210,11 @@ impl<'a> Button<'a> {
             palette.pressed()
         } else if primary && (enabled || busy) {
             palette.foreground
+        } else if quiet {
+            // Quiet actions inherit the local surface rather than painting the page over it.
+            0
         } else {
-            palette.background
+            palette.control
         };
         let border = if !enabled && !busy {
             palette.disabled()
@@ -305,7 +308,7 @@ impl<'a> Button<'a> {
             .active(move |style| {
                 let style = style.bg(rgba(pressed));
                 if destructive {
-                    style.border_color(rgba(DESTRUCTIVE_BORDER))
+                    style.border_color(rgba(palette.destructive_border))
                 } else {
                     style
                 }
@@ -959,7 +962,7 @@ pub fn toggle_switch(
         .rounded_full()
         .border_1()
         .border_color(rgba(if on { ink } else { off_ink }))
-        .bg(rgba(if on { ink } else { palette.background }))
+        .bg(rgba(if on { ink } else { palette.control }))
         .flex()
         .items_center()
         .when(on, |track| track.justify_end())
@@ -1071,7 +1074,7 @@ impl gpui::Render for Tooltip {
             .max_w(px(340.).min(window.viewport_size().width))
             .p(px(M.compact))
             .rounded(px(M.radius))
-            .bg(rgba(content.palette.background))
+            .bg(rgba(content.palette.popover))
             .border(px(M.rule))
             .border_color(rgba(content.palette.border()))
             .child(
@@ -1161,7 +1164,7 @@ impl ConfirmationModal {
                         .rounded(px(M.radius))
                         .border(px(M.rule))
                         .border_color(rgba(palette.border()))
-                        .bg(rgba(palette.background))
+                        .bg(rgba(palette.popover))
                         .p(px(M.focal))
                         .flex()
                         .flex_col()
