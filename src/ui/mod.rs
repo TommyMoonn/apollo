@@ -19,6 +19,8 @@ pub mod legacy;
 pub mod media_error;
 mod media_lifecycle;
 mod number;
+#[cfg(any(windows, test))]
+mod opacity_slider;
 #[cfg(windows)]
 mod output;
 pub mod queue;
