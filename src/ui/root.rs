@@ -4361,13 +4361,9 @@ impl Render for ApolloRoot {
         let queue_label = super::queue_count_label(self.core.queue.scheduler().pending_count());
         let mut queue = Button::new("queue", &queue_label, Tone::Standard);
         queue.alternate_labels = &["Queue", "Queue (99)"];
-        let mut settings = Button::new("settings", "Settings", Tone::Standard);
         if self.can_navigate() {
             queue.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                 root.navigate(Application::enter_queue, window, cx)
-            })));
-            settings.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.navigate(Application::enter_settings, window, cx)
             })));
         }
         let mut back = Button::new("shell-back", "Back", Tone::Quiet);
@@ -4408,7 +4404,10 @@ impl Render for ApolloRoot {
                         None => file_intake::landing(open, palette),
                     },
                 },
-                shell::navigation_actions(queue, settings, palette, window),
+                div()
+                    .flex()
+                    .justify_center()
+                    .child(queue.render(palette, window)),
             ),
             NavigationState::SourceWorkspace { active_operation } => {
                 let mut close = Button::new("close-source", "Back to file selection", Tone::Quiet);
@@ -4453,7 +4452,7 @@ impl Render for ApolloRoot {
                                 .justify_end()
                                 .gap(ui_px(M.action_gap))
                                 .child(open)
-                                .child(shell::navigation_actions(queue, settings, palette, window)),
+                                .child(queue.render(palette, window)),
                             palette,
                         )
                     })
@@ -4498,7 +4497,7 @@ impl Render for ApolloRoot {
                         .items_center()
                         .gap(ui_px(M.action_gap))
                         .child(add)
-                        .child(shell::navigation_actions(queue, settings, palette, window)),
+                        .child(queue.render(palette, window)),
                     palette,
                 );
                 if let Some(batch) = self.core.batch_setup.as_ref() {
@@ -5082,6 +5081,21 @@ impl Render for ApolloRoot {
             )
         };
 
+        // Keep the existing Settings route contract: editors and temporary routes
+        // must be left through their own Back/Cancel action before navigating.
+        let settings = if self.can_navigate()
+            && matches!(
+                route,
+                NavigationState::NoSource
+                    | NavigationState::SourceWorkspace { .. }
+                    | NavigationState::BatchSetup
+            ) {
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.navigate(Application::enter_settings, window, cx)
+            })))
+        } else {
+            ActionState::Disabled
+        };
         let root = TextRole::Body
             .apply(div())
             .id("apollo-root")
@@ -5142,7 +5156,7 @@ impl Render for ApolloRoot {
                 }
             }))
             .when(!window.is_fullscreen(), |root| {
-                root.child(title_bar::render(palette, window))
+                root.child(title_bar::render(palette, window, settings))
             })
             .child(
                 div()

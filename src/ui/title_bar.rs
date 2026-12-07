@@ -1,9 +1,13 @@
 //! App-painted Windows caption, with window management owned by GPUI/Win32.
 use gpui::{
     Div, FontWeight, Pixels, Role, Stateful, Window, WindowControlArea, div, prelude::*, px, rgba,
+    svg,
 };
 
-use super::design::{METRICS as M, Palette};
+use super::{
+    components::{self, ActionIcon, ActionState},
+    design::{METRICS as M, Palette},
+};
 
 pub(super) const HEIGHT: f32 = 32.;
 const BUTTON_WIDTH: f32 = 36.;
@@ -18,7 +22,7 @@ pub(super) fn height(window: &Window) -> Pixels {
     }
 }
 
-pub(super) fn render(palette: Palette, window: &Window) -> Div {
+pub(super) fn render(palette: Palette, window: &Window, settings: ActionState) -> Div {
     let active = window.is_window_active();
     let foreground = if active {
         palette.foreground
@@ -53,6 +57,7 @@ pub(super) fn render(palette: Palette, window: &Window) -> Div {
                         .min_w_0()
                         .h_full(),
                 )
+                .child(settings_button(settings, palette, foreground))
                 .child(caption_button(
                     "Minimize",
                     "\u{e921}",
@@ -85,6 +90,50 @@ pub(super) fn render(palette: Palette, window: &Window) -> Div {
                 .flex_shrink_0()
                 .bg(rgba(palette.caption_separator)),
         )
+}
+
+/// A client-area action with fixed caption geometry, independent of content zoom.
+fn settings_button(state: ActionState, palette: Palette, foreground: u32) -> Stateful<Div> {
+    let click = match state {
+        ActionState::Enabled(click) | ActionState::Selected(click) => Some(click),
+        ActionState::Disabled | ActionState::Busy => None,
+    };
+    let enabled = click.is_some();
+    let button = div()
+        .id("settings")
+        .role(Role::Button)
+        .aria_label("Settings")
+        .occlude()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(BUTTON_WIDTH))
+        .h_full()
+        .border(px(M.focus_width))
+        .border_color(rgba(0x00000000))
+        .child(
+            svg()
+                .path(ActionIcon::Settings.path())
+                .size(px(16.))
+                .text_color(rgba(if enabled {
+                    foreground
+                } else {
+                    palette.disabled()
+                })),
+        );
+    let button = if let Some(click) = click {
+        button
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgba(palette.hover())))
+            .active(move |style| style.bg(rgba(palette.pressed())))
+            .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
+            .on_click(click)
+    } else {
+        button
+    };
+    components::with_tooltip(button, "Settings", palette)
 }
 
 fn caption_button(

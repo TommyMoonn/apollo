@@ -2,29 +2,13 @@
 //! body space; otherwise the page itself is the only scroll owner.
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{Div, SharedString, Stateful, Window, div, prelude::*, px, rgba};
+use gpui::{Div, SharedString, Stateful, div, prelude::*, px, rgba};
 
 use super::{
-    components::{self, ActionIcon, Button},
+    components,
     design::{EntranceFrame, METRICS as M, Palette, TextRole, ui_px},
     title_bar,
 };
-
-pub fn navigation_actions(
-    queue: Button<'_>,
-    settings: Button<'_>,
-    palette: Palette,
-    window: &Window,
-) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_center()
-        .items_center()
-        .gap(ui_px(M.action_gap))
-        .child(queue.render(palette, window))
-        .child(settings.render_icon(ActionIcon::Settings, palette, window))
-}
 
 /// One identity geometry for navigable surfaces, independent of title role or
 /// the presence of metadata. Actions reflow as a group rather than moving the back arrow.

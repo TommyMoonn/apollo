@@ -43,7 +43,7 @@ pub enum ActionIcon {
 }
 
 impl ActionIcon {
-    fn path(self) -> &'static str {
+    pub(super) fn path(self) -> &'static str {
         match self {
             Self::Back => "icons/arrow-left.svg",
             Self::Settings => "icons/settings.svg",
