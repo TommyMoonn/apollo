@@ -933,7 +933,7 @@ impl ApolloRoot {
         if batch.operation == operation {
             return;
         }
-        if batch.defaults.is_some() || batch.items.iter().any(|item| item.overridden) {
+        if batch.has_custom_settings() {
             self.invalidate_drag();
             self.pending_batch_operation = Some(operation);
             self.batch_operation_modal.focus_cancel(window, cx);
@@ -1002,7 +1002,7 @@ impl ApolloRoot {
         })));
         self.batch_operation_modal.render(
             &format!("Switch to {}?", operation.label()),
-            "Changing operation resets shared and individual settings for this batch.",
+            "Changing operation discards your custom shared or individual settings for this batch.",
             cancel,
             change,
             palette,

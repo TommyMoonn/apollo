@@ -167,6 +167,40 @@ impl BatchItem {
 }
 
 impl BatchSetupState {
+    // Shared settings are source-independent, including before inspection settles.
+    fn shared_editor_media(&self) -> Option<MediaFile> {
+        Some(MediaFile {
+            path: self.items.first()?.path.clone(),
+            duration: None,
+            streams: Vec::new(),
+            video_streams: Vec::new(),
+            audio_streams: Vec::new(),
+        })
+    }
+
+    fn initial_defaults(&self) -> Option<BatchDefaults> {
+        let editor =
+            OperationEditorState::new(0, None, self.shared_editor_media()?, self.operation);
+        batch_defaults_from_editor(&editor)
+    }
+
+    fn initialize_defaults_if_ready(&mut self) {
+        if self.defaults.is_none()
+            && self
+                .items
+                .iter()
+                .any(|item| matches!(item.source, BatchSourceState::Ready { .. }))
+        {
+            self.defaults = self.initial_defaults();
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn has_custom_settings(&self) -> bool {
+        self.items.iter().any(|item| item.overridden)
+            || (self.defaults.is_some() && self.defaults != self.initial_defaults())
+    }
+
     /// Repeated inputs are intentional independent items; warn rather than discard them.
     #[cfg(any(windows, test))]
     pub(crate) fn has_repeated_sources(&self) -> bool {
@@ -344,15 +378,7 @@ impl Application {
                 }
             }
         }
-        if batch.defaults.is_none()
-            && let Some(media) = batch.items.iter().find_map(|item| match &item.source {
-                BatchSourceState::Ready { media, .. } => Some(media.clone()),
-                BatchSourceState::Inspecting | BatchSourceState::Failed => None,
-            })
-        {
-            let editor = OperationEditorState::new(0, None, media, batch.operation);
-            batch.defaults = batch_defaults_from_editor(&editor);
-        }
+        batch.initialize_defaults_if_ready();
         refresh_batch_items(batch, capabilities);
         self.refresh_batch_admission();
         if complete {
@@ -433,17 +459,8 @@ impl Application {
         let defaults = batch.defaults.clone();
         let (source_identity, media, request) = match target {
             BatchEditTarget::Defaults => {
-                let Some(item) = batch.items.first() else {
+                let Some(media) = batch.shared_editor_media() else {
                     return false;
-                };
-                // Typed drafts need a path for their private output-name state, but
-                // shared settings must not inherit any item's source metadata.
-                let media = MediaFile {
-                    path: item.path.clone(),
-                    duration: None,
-                    streams: Vec::new(),
-                    video_streams: Vec::new(),
-                    audio_streams: Vec::new(),
                 };
                 (None, media, None)
             }
@@ -727,13 +744,7 @@ impl Application {
             for item in &mut batch.items {
                 item.overridden = false;
             }
-            if let Some(media) = batch.items.iter().find_map(|item| match &item.source {
-                BatchSourceState::Ready { media, .. } => Some(media.clone()),
-                BatchSourceState::Inspecting | BatchSourceState::Failed => None,
-            }) {
-                let editor = OperationEditorState::new(0, None, media, operation);
-                batch.defaults = batch_defaults_from_editor(&editor);
-            }
+            batch.initialize_defaults_if_ready();
             refresh_batch_items(batch, capabilities);
             self.refresh_batch_admission();
         }

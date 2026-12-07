@@ -181,6 +181,78 @@ fn excluded_video_only_first_source_does_not_block_audio_extract_defaults() {
 }
 
 #[test]
+fn operation_switch_protects_only_custom_shared_settings() {
+    let (directory, path) = temp_file("operation-switch");
+    let mut app = app();
+    app.batch_setup = Some(BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::AudioMix,
+        defaults: None,
+        items: vec![BatchItem {
+            id: BatchItemId(0),
+            path: path.clone(),
+            included: true,
+            source: BatchSourceState::Inspecting,
+            operation: None,
+            readiness: BatchReadiness::Inspecting,
+            reason: None,
+            overridden: false,
+        }],
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    // Applying the unmodified shared editor before inspection is not an edit.
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    app.batch_setup.as_mut().unwrap().items[0].source = ready_batch_source(media(&path));
+    for operation in Operation::ALL {
+        app.select_batch_operation(operation);
+        let batch = app.batch_setup.as_ref().unwrap();
+        assert!(batch.defaults.is_some(), "{operation:?}");
+        assert!(!batch.has_custom_settings(), "{operation:?}");
+        assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+        assert!(app.save_batch_edit());
+        assert!(
+            !app.batch_setup.as_ref().unwrap().has_custom_settings(),
+            "{operation:?}"
+        );
+    }
+
+    app.select_batch_operation(Operation::Remux);
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    app.batch_edit
+        .as_mut()
+        .unwrap()
+        .remux
+        .set_container(MediaContainer::Mp4);
+    assert!(app.finish_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    app.batch_edit
+        .as_mut()
+        .unwrap()
+        .remux
+        .set_container(MediaContainer::Mp4);
+    assert!(app.save_batch_edit());
+    assert!(app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    app.batch_edit
+        .as_mut()
+        .unwrap()
+        .remux
+        .set_container(MediaContainer::Matroska);
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+
+    assert_no_batch_execution(&app);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn batch_override_cancel_is_non_mutating_and_save_updates_only_the_item() {
     let (directory, path) = temp_file("batch-override");
     let source = media(&path);
@@ -207,6 +279,10 @@ fn batch_override_cancel_is_non_mutating_and_save_updates_only_the_item() {
         append_error: None,
     });
     app.show_batch_setup();
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
 
     assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));
     app.batch_edit
@@ -235,6 +311,7 @@ fn batch_override_cancel_is_non_mutating_and_save_updates_only_the_item() {
             .map(QueuedOperation::output),
         Some(saved_output.as_path())
     );
+    assert!(app.batch_setup.as_ref().unwrap().has_custom_settings());
     let saved_operation = app.batch_setup.as_ref().unwrap().items[0].operation.clone();
     assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
     app.batch_edit
@@ -246,6 +323,17 @@ fn batch_override_cancel_is_non_mutating_and_save_updates_only_the_item() {
     let item = &app.batch_setup.as_ref().unwrap().items[0];
     assert!(item.overridden);
     assert_eq!(item.operation, saved_operation);
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    app.batch_edit
+        .as_mut()
+        .unwrap()
+        .remux
+        .set_container(MediaContainer::Matroska);
+    assert!(app.save_batch_edit());
+    assert!(app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));
+    assert!(app.reset_batch_override());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
     assert_no_batch_execution(&app);
     fs::remove_dir_all(directory).unwrap();
 }
