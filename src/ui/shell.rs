@@ -7,6 +7,7 @@ use gpui::{Div, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 use super::{
     components::{self, ActionIcon, Button},
     design::{METRICS as M, Palette, TextRole},
+    title_bar,
 };
 
 pub fn navigation_actions(
@@ -146,8 +147,8 @@ pub fn page(
             let chrome =
                 header.size.height + footer.size.height + px(2. * (M.inset + M.related + M.rule));
             // Reserve enough space for two control rows and their spacing.
-            let fallback =
-                window.viewport_size().height < chrome + px(2. * M.primary_height + M.related);
+            let fallback = window.viewport_size().height - title_bar::height(window)
+                < chrome + px(2. * M.primary_height + M.related);
             if whole_page_scroll.replace(fallback) != fallback {
                 window.defer(cx, |window, _| window.refresh());
             }

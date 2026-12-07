@@ -38,7 +38,7 @@ use super::{
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY},
     file_intake,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
-    shell,
+    shell, title_bar,
     typeface_picker::{FamilySelected, TypefacePicker},
 };
 
@@ -4559,6 +4559,8 @@ impl Render for ApolloRoot {
             .track_focus(&self.focus)
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(rgba(palette.background))
             .text_color(rgba(palette.foreground))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
@@ -4606,10 +4608,19 @@ impl Render for ApolloRoot {
                     cx.stop_propagation();
                 }
             }))
-            .child(body)
-            .children(
-                self.pending_batch_operation
-                    .map(|operation| self.batch_operation_view(operation, palette, window, cx)),
+            .when(!window.is_fullscreen(), |root| {
+                root.child(title_bar::render(palette, window))
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body)
+                    .children(self.pending_batch_operation.map(|operation| {
+                        self.batch_operation_view(operation, palette, window, cx)
+                    })),
             )
             .border(px(M.rule))
             .border_color(rgba(palette.background))
@@ -4682,17 +4693,17 @@ fn open_root(cx: &mut App) -> Result<(), String> {
     }
     let (width, height) = DEFAULT_WINDOW_DIMENSIONS;
     let (min_width, min_height) = MINIMUM_CONTENT_DIMENSIONS;
-    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let bounds = Bounds::centered(None, size(px(width), px(height + title_bar::HEIGHT)), cx);
     let mut icon_result = Ok(());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Subpixel glyph rendering requires an opaque native window.
             window_background: WindowBackgroundAppearance::Opaque,
-            window_min_size: Some(size(px(min_width), px(min_height))),
+            window_min_size: Some(size(px(min_width), px(min_height + title_bar::HEIGHT))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Apollo".into()),
-                appears_transparent: false,
+                appears_transparent: true,
                 ..Default::default()
             }),
             ..Default::default()

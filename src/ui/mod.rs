@@ -31,6 +31,8 @@ pub mod source_presentation;
 #[cfg(windows)]
 mod text_input;
 pub mod theme;
+#[cfg(windows)]
+mod title_bar;
 #[cfg(any(windows, test))]
 mod typeface_picker;
 pub mod upscale;

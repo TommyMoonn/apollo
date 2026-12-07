@@ -663,9 +663,13 @@ pub fn centered_state(
 
 const SPINNER_PATH: &str = "icons/spinner.svg";
 
-/// Embed the bundled Lucide SVGs (see THIRD_PARTY_NOTICES.md), independent of the working directory.
+/// Embed the application logo and bundled Lucide SVGs (see THIRD_PARTY_NOTICES.md).
 pub struct Assets;
-const ICON_ASSETS: &[(&str, &[u8])] = &[
+const EMBEDDED_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "apollo-logo.png",
+        include_bytes!("../../assets/apollo-logo.png"),
+    ),
     (
         "icons/chevron-left.svg",
         include_bytes!("../../assets/icons/chevron-left.svg"),
@@ -758,14 +762,14 @@ const ICON_ASSETS: &[(&str, &[u8])] = &[
 ];
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICON_ASSETS
+        Ok(EMBEDDED_ASSETS
             .iter()
             .find(|(name, _)| *name == path)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(ICON_ASSETS
+        Ok(EMBEDDED_ASSETS
             .iter()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| (*name).into())
