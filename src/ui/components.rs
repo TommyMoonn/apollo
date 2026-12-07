@@ -362,10 +362,14 @@ pub(super) fn text_width(text: &WindowTextSystem, role: TextRole, label: &str) -
         .ceil()
 }
 
-/// Center a stable capital-height reference instead of the font's full line box.
-/// GPUI caches the reference layout; all control labels share the same baseline.
 pub(super) fn control_text_offset(window: &Window) -> Pixels {
-    let typography = TextRole::Control.resolve();
+    text_center_offset(TextRole::Control, window)
+}
+
+/// Center a stable capital-height reference instead of the font's full line box.
+/// GPUI caches the reference layout for the resolved font and size.
+pub(super) fn text_center_offset(role: TextRole, window: &Window) -> Pixels {
+    let typography = role.resolve();
     let text = window.text_system();
     let size = px(typography.size);
     let font = typography.font();
