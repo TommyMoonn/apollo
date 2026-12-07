@@ -522,7 +522,12 @@ mod view {
                     anchored()
                         .attach(target, Anchor::BottomLeft)
                         .offset(point(ui_px(0.), ui_px(M.tight)))
-                        .child(menu),
+                        .child(components::fade_in(
+                            menu,
+                            "typeface-entry",
+                            crate::ui::design::effective_motion().detail_ms,
+                            0.65,
+                        )),
                 )
                 .priority(1),
             )

@@ -3,8 +3,9 @@ use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, Animation, AnimationExt, App, AssetSource, Bounds, ClickEvent, Div, ElementId,
-    FocusHandle, Pixels, Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window,
-    WindowTextSystem, anchored, canvas, div, percentage, point, prelude::*, px, rgba, svg,
+    FocusHandle, Pixels, Role, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
+    Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem, anchored, canvas, div,
+    percentage, point, prelude::*, px, rgba, svg,
 };
 
 use super::design::{
@@ -422,6 +423,47 @@ pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
         .children(items)
 }
 
+/// Joined settings choices, with the same button focus and interaction contract.
+pub(super) fn segmented_selector(
+    items: impl IntoIterator<Item = Stateful<Div>>,
+    palette: Palette,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .max_w_full()
+        .gap(ui_px(1.))
+        .p(ui_px(2.))
+        .rounded(radius_px())
+        .border(ui_px(M.rule))
+        .border_color(rgba(palette.border()))
+        .bg(rgba(palette.control))
+        .children(items)
+}
+
+/// Paint-only entry feedback. Keep element identity stable across policy changes;
+/// GPUI snaps one-shot animations to their end when reduced motion is enabled.
+pub(super) fn fade_in<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    duration_ms: u64,
+    initial_opacity: f32,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(duration_ms.max(1)))
+            .with_easing(gpui::ease_out_quint()),
+        move |element, progress| {
+            element.opacity(if duration_ms == 0 {
+                1.
+            } else {
+                initial_opacity + (1. - initial_opacity) * progress
+            })
+        },
+    )
+}
+
 pub fn selectable_row(button: Button<'_>, palette: Palette, window: &Window) -> Stateful<Div> {
     button
         .render(palette, window)
@@ -802,7 +844,9 @@ fn spinner_icon(id: &'static str, color: u32) -> gpui::AnyElement {
         // A new duration gets a new animation state, not a stale phase from the old cycle.
         icon.with_animation(
             (id, cycle),
-            Animation::new(Duration::from_millis(cycle)).repeat(),
+            Animation::new(Duration::from_millis(cycle))
+                .repeat()
+                .with_max_fps(60.),
             |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
         )
         .into_any_element()
@@ -947,6 +991,18 @@ pub fn toggle_switch(
     } else {
         palette.disabled()
     };
+    let duration = effective_motion().detail_ms;
+    // Critically damped; the thumb retargets from its current position on rapid clicks.
+    // The track, hit area and logical switch state change immediately.
+    let frequency = 6. / (duration.max(1) as f32 / 1000.);
+    let spring = SpringAnimation::new(SpringConfig::new(frequency * frequency, 2. * frequency, 1.))
+        .to(if on { 1.0_f32 } else { 0. })
+        .with_epsilon(0.005)
+        .playback(if duration == 0 || !enabled {
+            SpringPlayback::Completed
+        } else {
+            SpringPlayback::Running
+        });
     let track = div()
         .w(ui_px(40.))
         .h(ui_px(22.))
@@ -957,14 +1013,16 @@ pub fn toggle_switch(
         .bg(rgba(if on { ink } else { palette.control }))
         .flex()
         .items_center()
-        .when(on, |track| track.justify_end())
-        .when(!on, |track| track.justify_start())
         .px(ui_px(3.))
-        .child(div().size(ui_px(14.)).rounded_full().bg(rgba(if on {
-            palette.background
-        } else {
-            off_ink
-        })));
+        .child(
+            div()
+                .size(ui_px(14.))
+                .rounded_full()
+                .bg(rgba(if on { palette.background } else { off_ink }))
+                .with_spring("switch-thumb", spring, |thumb, progress| {
+                    thumb.relative().left(ui_px(18.) * progress.clamp(0., 1.))
+                }),
+        );
     let mut control = div()
         .id(id)
         .role(Role::Switch)
@@ -1142,7 +1200,7 @@ impl ConfirmationModal {
                 .items_center()
                 .justify_center()
                 .p(ui_px(M.focal))
-                .child(
+                .child(fade_in(
                     div()
                         .id("confirmation-modal")
                         .role(Role::AlertDialog)
@@ -1181,7 +1239,10 @@ impl ConfirmationModal {
                                         .track_focus(&self.confirm_focus),
                                 ),
                         ),
-                ),
+                    "confirmation-entry",
+                    effective_motion().detail_ms,
+                    0.65,
+                )),
         )
         .with_priority(10)
     }

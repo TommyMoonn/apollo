@@ -29,7 +29,7 @@ use crate::{
     },
     file_dialog::{FileDialogOwner, FileDialogStartError},
     native::{self, WindowOwner},
-    settings::{self, AppSettings, ThemePreference},
+    settings::{self, AppSettings, ReduceMotion, ThemePreference},
 };
 
 use super::{
@@ -220,8 +220,6 @@ struct ApolloRoot {
     _ui_zoom_subscription: Subscription,
     corner_radius_input: gpui::Entity<super::text_input::TextInput>,
     _corner_radius_subscription: Subscription,
-    animation_speed_input: gpui::Entity<super::text_input::TextInput>,
-    _animation_speed_subscription: Subscription,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -257,7 +255,9 @@ impl ApolloRoot {
         super::design::apply_font_size(preferences.font_size());
         super::design::apply_ui_zoom(preferences.ui_zoom());
         super::design::apply_corner_radius(preferences.corner_radius());
-        super::design::apply_motion(preferences.animation_speed(), cx.reduce_motion());
+        let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
+        cx.set_reduce_motion(reduced);
+        super::design::apply_motion(preferences.animation_speed(), reduced);
         let font_size_input = cx.new(|cx| {
             super::text_input::TextInput::new_stepper(
                 i16::from(preferences.font_size()),
@@ -309,24 +309,6 @@ impl ApolloRoot {
             |root, _, changed: &super::text_input::Changed, window, cx| {
                 if let Ok(radius) = changed.0.parse::<u8>() {
                     root.set_corner_radius_preference(radius, window, cx);
-                }
-            },
-        );
-        let animation_speed_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
-                i16::from(preferences.animation_speed()),
-                "Animation speed".to_owned(),
-                super::number::ANIMATION_SPEED_SPEC,
-                window,
-                cx,
-            )
-        });
-        let animation_speed_subscription = cx.subscribe_in(
-            &animation_speed_input,
-            window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
-                if let Ok(speed) = changed.0.parse::<u8>() {
-                    root.set_animation_speed_preference(speed, window, cx);
                 }
             },
         );
@@ -384,8 +366,6 @@ impl ApolloRoot {
             _ui_zoom_subscription: ui_zoom_subscription,
             corner_radius_input,
             _corner_radius_subscription: corner_radius_subscription,
-            animation_speed_input,
-            _animation_speed_subscription: animation_speed_subscription,
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -3511,17 +3491,39 @@ impl ApolloRoot {
         if self.core.settings == before {
             return;
         }
-        super::design::apply_motion(self.core.settings.animation_speed(), cx.reduce_motion());
+        self.refresh_os_motion(window, cx);
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
+    fn set_reduce_motion_preference(
+        &mut self,
+        preference: ReduceMotion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_reduce_motion(preference);
+        if self.core.settings == before {
+            return;
+        }
+        self.refresh_os_motion(window, cx);
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
     }
 
     fn refresh_os_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let reduced_motion = native::reduce_motion();
-        if cx.reduce_motion() != reduced_motion {
-            cx.set_reduce_motion(reduced_motion);
-            super::design::apply_motion(self.core.settings.animation_speed(), reduced_motion);
+        let reduced = self
+            .core
+            .settings
+            .reduce_motion()
+            .resolve(native::reduce_motion());
+        let old = super::design::effective_motion();
+        cx.set_reduce_motion(reduced);
+        super::design::apply_motion(self.core.settings.animation_speed(), reduced);
+        if old != super::design::effective_motion() {
             window.refresh();
             cx.notify();
         }
@@ -3533,7 +3535,7 @@ impl ApolloRoot {
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
-        super::design::apply_motion(self.core.settings.animation_speed(), cx.reduce_motion());
+        self.refresh_os_motion(window, cx);
         super::design::apply_corner_radius(self.core.settings.corner_radius());
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
         super::design::apply_font_size(self.core.settings.font_size());
@@ -3627,13 +3629,64 @@ impl ApolloRoot {
             &self.corner_radius_input,
             cx,
         );
-        let animation_speed_row = numeric_row(
-            "Animation speed",
-            self.core.settings.animation_speed(),
-            "%",
-            &self.animation_speed_input,
-            cx,
-        );
+        let motion_choices = [
+            (ReduceMotion::System, "motion-system", "System"),
+            (ReduceMotion::Always, "motion-always", "Always"),
+            (ReduceMotion::Never, "motion-never", "Never"),
+        ]
+        .map(|(preference, id, label)| {
+            let mut button = Button::new(id, label, Tone::Quiet);
+            let callback = cx.listener(move |root, _, window, cx| {
+                root.set_reduce_motion_preference(preference, window, cx);
+            });
+            let selected = self.core.settings.reduce_motion() == preference;
+            button.state = if selected {
+                ActionState::Selected(Box::new(callback))
+            } else {
+                ActionState::Enabled(Box::new(callback))
+            };
+            button
+                .render(palette, window)
+                .role(gpui::Role::RadioButton)
+                .aria_toggled(if selected {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+        });
+        let speed_choices = settings::ANIMATION_SPEEDS.map(|speed| {
+            let label = format!("{speed}%");
+            let mut button = Button::new(("motion-speed", u64::from(speed)), &label, Tone::Quiet);
+            let callback = cx.listener(move |root, _, window, cx| {
+                root.set_animation_speed_preference(speed, window, cx);
+            });
+            let selected = self.core.settings.animation_speed() == speed;
+            button.state = if selected {
+                ActionState::Selected(Box::new(callback))
+            } else {
+                ActionState::Enabled(Box::new(callback))
+            };
+            button
+                .render(palette, window)
+                .role(gpui::Role::RadioButton)
+                .aria_toggled(if selected {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+        });
+        let motion_row = |label: &'static str, choices: gpui::Div| {
+            div()
+                .flex()
+                .flex_wrap()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap(ui_px(M.related))
+                .child(TextRole::Body.apply(div()).child(label))
+                .child(choices)
+        };
         let requested = self.core.settings.typeface();
         let effective = super::design::effective_typeface();
         self.typeface_picker
@@ -3676,8 +3729,8 @@ impl ApolloRoot {
             .child(font_size_row)
             .child(ui_zoom_row)
             .child(corner_radius_row)
-            .child(animation_speed_row)
-            .children(cx.reduce_motion().then(|| components::inline_message("Windows reduced motion is enabled. Decorative animations are disabled.", palette)))
+            .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
+            .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette)))
             .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
@@ -4697,6 +4750,7 @@ impl Render for ApolloRoot {
                     self.whole_page_scroll.clone()
                 },
                 (route == NavigationState::BatchSetup).then_some(&self.batch_scroll),
+                self.core.navigation_revision(),
             )
         } else {
             div().id("exit-page").size_full().overflow_y_scroll().child(

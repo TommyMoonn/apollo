@@ -115,6 +115,7 @@ pub fn page(
     footer: Div,
     whole_page_scroll: Rc<Cell<bool>>,
     retained_scroll: Option<&gpui::ScrollHandle>,
+    navigation_revision: u64,
 ) -> Stateful<Div> {
     let scroll_page = whole_page_scroll.get();
     let body = div()
@@ -124,7 +125,12 @@ pub fn page(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(body.flex_auto().flex_shrink_0());
+        .child(components::fade_in(
+            body.flex_auto().flex_shrink_0(),
+            ("route-entry", navigation_revision),
+            super::design::effective_motion().surface_ms,
+            0.70,
+        ));
     let body = if scroll_page {
         body.flex_auto().flex_shrink_0()
     } else {

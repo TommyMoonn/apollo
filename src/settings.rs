@@ -164,8 +164,7 @@ where
         .unwrap_or_default())
 }
 
-pub(crate) const MIN_ANIMATION_SPEED: u8 = 0;
-pub(crate) const MAX_ANIMATION_SPEED: u8 = 200;
+pub(crate) const ANIMATION_SPEEDS: [u8; 4] = [50, 100, 150, 200];
 pub(crate) const DEFAULT_ANIMATION_SPEED: u8 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -180,9 +179,7 @@ impl Default for AnimationSpeed {
 
 impl AnimationSpeed {
     fn parse(value: u8) -> Option<Self> {
-        (MIN_ANIMATION_SPEED..=MAX_ANIMATION_SPEED)
-            .contains(&value)
-            .then_some(Self(value))
+        ANIMATION_SPEEDS.contains(&value).then_some(Self(value))
     }
 }
 
@@ -194,8 +191,47 @@ where
     Ok(value
         .as_u64()
         .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| (1..=200).contains(value))
+        .and_then(|value| {
+            ANIMATION_SPEEDS.into_iter().min_by_key(|speed| {
+                // Preserve old custom speeds by snapping to the closest preset; ties prefer faster.
+                (speed.abs_diff(value), std::cmp::Reverse(*speed))
+            })
+        })
         .and_then(AnimationSpeed::parse)
         .unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReduceMotion {
+    #[default]
+    System,
+    Always,
+    Never,
+}
+
+impl ReduceMotion {
+    #[cfg(any(windows, test))]
+    pub(crate) const fn resolve(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
+fn deserialize_reduce_motion<'de, D>(deserializer: D) -> Result<ReduceMotion, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("always") => ReduceMotion::Always,
+        Some("never") => ReduceMotion::Never,
+        _ => ReduceMotion::System,
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +248,8 @@ pub(crate) struct AppSettings {
     corner_radius: CornerRadius,
     #[serde(default, deserialize_with = "deserialize_animation_speed")]
     animation_speed: AnimationSpeed,
+    #[serde(default, deserialize_with = "deserialize_reduce_motion")]
+    reduce_motion: ReduceMotion,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -288,6 +326,16 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn reduce_motion(&self) -> ReduceMotion {
+        self.reduce_motion
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_reduce_motion(&mut self, preference: ReduceMotion) {
+        self.reduce_motion = preference;
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.typeface == TypefacePreference::default()
@@ -295,6 +343,7 @@ impl AppSettings {
             && self.ui_zoom == UiZoom::default()
             && self.corner_radius == CornerRadius::default()
             && self.animation_speed == AnimationSpeed::default()
+            && self.reduce_motion == ReduceMotion::default()
     }
 
     #[cfg(any(windows, test))]
@@ -305,6 +354,7 @@ impl AppSettings {
         self.ui_zoom = UiZoom::default();
         self.corner_radius = CornerRadius::default();
         self.animation_speed = AnimationSpeed::default();
+        self.reduce_motion = ReduceMotion::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -340,7 +390,21 @@ impl AppSettings {
     pub(crate) fn load(path: &Path) -> (Self, Option<String>) {
         use std::{fs, io::ErrorKind};
         let result = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .and_then(|mut value| {
+                    // The old zero-speed setting meant no motion. Preserve that intent.
+                    if let Some(object) = value.as_object_mut()
+                        && !object.contains_key("reduce_motion")
+                        && object
+                            .get("animation_speed")
+                            .and_then(serde_json::Value::as_u64)
+                            == Some(0)
+                    {
+                        object.insert("reduce_motion".into(), serde_json::json!("always"));
+                    }
+                    serde_json::from_value(value)
+                })
+                .map_err(|error| error.to_string()),
             Err(error) if error.kind() == ErrorKind::NotFound => return (Self::default(), None),
             Err(error) => Err(error.to_string()),
         };
@@ -381,30 +445,68 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, ThemePreference};
+    use super::{AppSettings, ReduceMotion, ThemePreference};
     use std::{fs, path::Path};
 
     #[test]
-    fn animation_speed_persists_zero_and_positive_bounds_and_resets() {
+    fn motion_preferences_persist_presets_and_reset() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let mut settings = AppSettings::default();
         assert_eq!(settings.animation_speed(), 100);
-        settings.set_animation_speed(0);
+        settings.set_reduce_motion(ReduceMotion::Always);
         assert!(!settings.appearance_is_default());
         settings.remember_source(&root.path().join("clip.mp4"));
-        for speed in [0, 1, 75, 200] {
+        for speed in [50, 100, 150, 200] {
             settings.set_animation_speed(speed);
             settings.save(&path).unwrap();
             let (restored, error) = AppSettings::load(&path);
             assert_eq!(error, None);
             assert_eq!(restored, settings);
         }
+        settings.set_animation_speed(75);
+        settings.set_animation_speed(0);
         settings.set_animation_speed(201);
         assert_eq!(settings.animation_speed(), 200);
+        assert_eq!(settings.reduce_motion(), ReduceMotion::Always);
         settings.reset_appearance();
         assert!(settings.appearance_is_default());
         assert_eq!(settings.source_directory(), Some(root.path().to_owned()));
+    }
+
+    #[test]
+    fn reduce_motion_overrides_only_when_requested() {
+        for system in [false, true] {
+            assert_eq!(ReduceMotion::System.resolve(system), system);
+            assert!(ReduceMotion::Always.resolve(system));
+            assert!(!ReduceMotion::Never.resolve(system));
+        }
+    }
+
+    #[test]
+    fn legacy_motion_preferences_migrate_without_losing_user_intent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for (old, explicit, speed, motion) in [
+            (0, None, 100, ReduceMotion::Always),
+            (0, Some("never"), 100, ReduceMotion::Never),
+            (1, None, 50, ReduceMotion::System),
+            (75, None, 100, ReduceMotion::System),
+            (124, None, 100, ReduceMotion::System),
+            (125, Some("always"), 150, ReduceMotion::Always),
+            (199, Some("invalid"), 200, ReduceMotion::System),
+        ] {
+            let mut json = serde_json::json!({"animation_speed":old,"theme":"light"});
+            if let Some(explicit) = explicit {
+                json["reduce_motion"] = serde_json::json!(explicit);
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.animation_speed(), speed);
+            assert_eq!(settings.reduce_motion(), motion);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+        }
     }
 
     #[test]
@@ -573,6 +675,7 @@ mod tests {
                 "ui_zoom": 100,
                 "corner_radius": 4,
                 "animation_speed": 100,
+                "reduce_motion": "system",
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -698,6 +801,7 @@ mod tests {
             ui_zoom: Default::default(),
             corner_radius: Default::default(),
             animation_speed: Default::default(),
+            reduce_motion: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };
