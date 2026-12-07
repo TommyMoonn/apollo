@@ -3,9 +3,8 @@ use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
     Anchor, Animation, AnimationExt, App, AssetSource, Bounds, ClickEvent, Div, ElementId,
-    FocusHandle, Pixels, Role, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
-    Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem, anchored, canvas, div,
-    percentage, prelude::*, px, rgba, svg,
+    FocusHandle, Pixels, Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window,
+    WindowTextSystem, anchored, canvas, div, percentage, prelude::*, px, rgba, svg,
 };
 
 use super::design::{
@@ -954,7 +953,7 @@ fn spinner_icon(id: &'static str, color: u32) -> gpui::AnyElement {
         icon.with_animation(
             (id, cycle),
             Animation::new(Duration::from_millis(cycle))
-                .repeat()
+                .repeat_synced()
                 .with_max_fps(60.),
             |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
         )
@@ -1100,18 +1099,8 @@ pub fn toggle_switch(
     } else {
         palette.disabled()
     };
-    let duration = effective_motion().detail_ms;
-    // Critically damped; the thumb retargets from its current position on rapid clicks.
-    // The track, hit area and logical switch state change immediately.
-    let frequency = 6. / (duration.max(1) as f32 / 1000.);
-    let spring = SpringAnimation::new(SpringConfig::new(frequency * frequency, 2. * frequency, 1.))
-        .to(if on { 1.0_f32 } else { 0. })
-        .with_epsilon(0.005)
-        .playback(if duration == 0 || !enabled {
-            SpringPlayback::Completed
-        } else {
-            SpringPlayback::Running
-        });
+    // Retarget from the current thumb position; the logical state is immediate.
+    let spring = super::motion::detail_spring(if on { 1. } else { 0. }, !enabled, 0.005);
     let track = div()
         .w(ui_px(40.))
         .h(ui_px(22.))

@@ -50,102 +50,160 @@ fn polarity_label(polarity: ThemePolarity) -> &'static str {
 /// A compact Apollo workspace, drawn from the candidate's actual opaque palette.
 /// No nested live controls, screenshots, or independent color constants.
 fn miniature(palette: Palette) -> Div {
-    let line = |width: f32, color| {
-        div()
-            .w(ui_px(width))
-            .max_w_full()
-            .h(ui_px(4.))
-            .rounded(radius_px())
-            .bg(rgba(color))
-    };
-    let tab = |selected| {
-        div()
-            .flex_1()
-            .min_w_0()
-            .h(ui_px(11.))
-            .rounded(radius_px())
-            .border(ui_px(M.rule))
-            .border_color(rgba(if selected {
-                palette.foreground
-            } else {
-                palette.border()
-            }))
-            .bg(rgba(if selected {
-                palette.control_pressed()
-            } else {
-                palette.control
-            }))
-    };
+    let radius = radius_px();
+    let rule = ui_px(M.rule);
     div()
         .w_full()
         .min_w_0()
         .h(ui_px(132.))
         .overflow_hidden()
-        .rounded(radius_px())
-        .border(ui_px(M.rule))
+        .rounded(radius)
+        .border(rule)
         .border_color(rgba(palette.border()))
         .bg(rgba(palette.background))
-        .flex()
-        .flex_col()
-        .gap(ui_px(5.))
         .p(ui_px(7.))
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(ui_px(4.))
-                .children((0..4).map(|_| line(6., palette.secondary()))),
-        )
-        .child(components::separator(palette))
-        .child(line(66., palette.foreground))
-        .child(
-            div()
-                .flex()
-                .gap(ui_px(3.))
-                .children((0..5).map(|i| tab(i == 0))),
-        )
-        .children((0..3).map(|_| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(3.))
-                .h(ui_px(12.))
-                .rounded(radius_px())
-                .bg(rgba(palette.control))
-                .px(ui_px(3.))
-                .child(line(32., palette.secondary()))
-                .child(line(14., palette.foreground))
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(ui_px(5.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(ui_px(4.))
-                        .bg(rgba(palette.track()))
-                        .child(
-                            div()
-                                .w(gpui::relative(0.6))
-                                .h_full()
-                                .bg(rgba(palette.progress)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(ui_px(37.))
-                        .h(ui_px(10.))
-                        .rounded(radius_px())
-                        .bg(rgba(palette.primary))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(line(18., palette.primary_foreground)),
-                ),
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    // These are illustrations, not interactive controls. Paint the fixed
+                    // geometry directly instead of laying out each of its tiny nodes on
+                    // every scroll or window-opacity frame.
+                    let width = bounds.size.width;
+                    let gap = ui_px(3.);
+                    let zero = px(0.);
+                    let rect = |window: &mut Window,
+                                x,
+                                y,
+                                w: gpui::Pixels,
+                                h: gpui::Pixels,
+                                color,
+                                r: gpui::Pixels| {
+                        let w = w.min(width - x).max(zero);
+                        if w > zero && h > zero {
+                            let bounds = gpui::Bounds::new(
+                                bounds.origin + gpui::point(x, y),
+                                gpui::size(w, h),
+                            );
+                            window.paint_quad(
+                                gpui::fill(bounds, rgba(color))
+                                    .corner_radii(gpui::Corners::all(r.min(w / 2.).min(h / 2.))),
+                            );
+                        }
+                    };
+                    let at = ui_px;
+                    for i in 0..4 {
+                        let x = (width - at(6.) - at(10.) * i as f32).max(zero);
+                        rect(window, x, zero, at(6.), at(4.), palette.secondary(), radius);
+                    }
+                    rect(window, zero, at(9.), width, rule, palette.separator(), zero);
+                    let heading_y = at(14.) + rule;
+                    rect(
+                        window,
+                        zero,
+                        heading_y,
+                        at(66.),
+                        at(4.),
+                        palette.foreground,
+                        radius,
+                    );
+                    let tab_y = heading_y + at(9.);
+                    let tab_width = ((width - gap * 4.) / 5.).max(zero);
+                    for i in 0..5 {
+                        if tab_width <= zero {
+                            break;
+                        }
+                        let x = (tab_width + gap) * i as f32;
+                        let tab = gpui::Bounds::new(
+                            bounds.origin + gpui::point(x, tab_y),
+                            gpui::size(tab_width, at(11.)),
+                        );
+                        let selected = i == 0;
+                        window.paint_quad(
+                            gpui::fill(
+                                tab,
+                                rgba(if selected {
+                                    palette.control_pressed()
+                                } else {
+                                    palette.control
+                                }),
+                            )
+                            .corner_radii(gpui::Corners::all(
+                                radius.min(tab_width / 2.).min(at(5.5)),
+                            ))
+                            .border_widths(gpui::Edges::all(rule))
+                            .border_color(rgba(if selected {
+                                palette.foreground
+                            } else {
+                                palette.border()
+                            })),
+                        );
+                    }
+                    let rows_y = tab_y + at(16.);
+                    for i in 0..3 {
+                        let y = rows_y + at(17.) * i as f32;
+                        rect(window, zero, y, width, at(12.), palette.control, radius);
+                        rect(
+                            window,
+                            gap,
+                            y + at(4.),
+                            at(32.),
+                            at(4.),
+                            palette.secondary(),
+                            radius,
+                        );
+                        rect(
+                            window,
+                            (width - at(17.)).max(zero),
+                            y + at(4.),
+                            at(14.),
+                            at(4.),
+                            palette.foreground,
+                            radius,
+                        );
+                    }
+                    let footer_y = rows_y + at(51.);
+                    let button_x = (width - at(37.)).max(zero);
+                    let progress_width = (button_x - at(5.)).max(zero);
+                    rect(
+                        window,
+                        zero,
+                        footer_y + at(3.),
+                        progress_width,
+                        at(4.),
+                        palette.track(),
+                        zero,
+                    );
+                    rect(
+                        window,
+                        zero,
+                        footer_y + at(3.),
+                        progress_width * 0.6,
+                        at(4.),
+                        palette.progress,
+                        zero,
+                    );
+                    rect(
+                        window,
+                        button_x,
+                        footer_y,
+                        at(37.),
+                        at(10.),
+                        palette.primary,
+                        radius,
+                    );
+                    rect(
+                        window,
+                        button_x + at(9.5),
+                        footer_y + at(3.),
+                        at(18.),
+                        at(4.),
+                        palette.primary_foreground,
+                        radius,
+                    );
+                },
+            )
+            .size_full(),
         )
 }
 
@@ -486,13 +544,14 @@ impl ApolloRoot {
                 .on_children_prepainted({
                     let scroll = carousel.clone();
                     let handle = handle.clone();
+                    let owner = cx.entity_id();
                     move |_, window, cx| {
                         scroll.sync();
                         // Refresh edge hints when the actual viewport changes.
                         if edges(&handle) != (can_previous, can_next)
                             || (handle.max_offset().x > px(0.5)) != overflow
                         {
-                            window.defer(cx, |window, _| window.refresh());
+                            window.defer(cx, move |_, cx| cx.notify(owner));
                         }
                     }
                 })
@@ -532,7 +591,15 @@ impl ApolloRoot {
                     if !visible {
                         continue;
                     }
-                    row = row.child(edge_fade(left, palette));
+                    // Use the moving scroll position as the fade clock, so edge
+                    // hints and arrows settle with the rail without another animation.
+                    let hidden = if left {
+                        -handle.offset().x
+                    } else {
+                        handle.max_offset().x + handle.offset().x
+                    };
+                    let fade = (hidden / ui_px(32.)).clamp(0., 1.);
+                    row = row.child(edge_fade(left, palette).opacity(fade));
                     let description = format!("Show {action} {label} themes");
                     let mut button = Button::new(
                         SharedString::from(format!("themes-{label}-{action}")),
@@ -559,7 +626,8 @@ impl ApolloRoot {
                         .h(ui_px(132. + 2. * (M.compact + M.rule)))
                         .flex()
                         .items_center()
-                        .child(button.render_icon(icon, palette, window).occlude());
+                        .child(button.render_icon(icon, palette, window).occlude())
+                        .opacity(fade);
                     row = row.child(if left {
                         control.left_0()
                     } else {

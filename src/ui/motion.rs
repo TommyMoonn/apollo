@@ -76,19 +76,80 @@ impl<T> DragFrame<T> {
     }
 }
 
+/// Continuous pointer presentation, independent of the owner's discrete value.
+/// A release always uses the latest pointer, even when a frame is still pending.
+#[derive(Default)]
+pub(super) struct PointerDrag {
+    fraction: Option<f32>,
+    frame: DragFrame<f32>,
+}
+
+impl PointerDrag {
+    pub fn active(&self) -> bool {
+        self.fraction.is_some()
+    }
+
+    pub fn fraction(&self) -> Option<f32> {
+        self.fraction
+    }
+
+    pub fn move_to(&mut self, fraction: f32) -> bool {
+        let fraction = fraction.clamp(0., 1.);
+        if self.fraction == Some(fraction) {
+            return false;
+        }
+        self.fraction = Some(fraction);
+        self.frame.push(fraction)
+    }
+
+    pub fn take_frame(&mut self) -> Option<f32> {
+        self.frame.take()
+    }
+
+    pub fn finish(&mut self, release: Option<f32>) -> Option<f32> {
+        let previous = self.fraction.take()?;
+        let _ = self.frame.cancel();
+        Some(release.unwrap_or(previous).clamp(0., 1.))
+    }
+
+    pub fn cancel(&mut self) {
+        self.fraction = None;
+        let _ = self.frame.cancel();
+    }
+}
+
 #[cfg(windows)]
 mod native {
     use super::Glide;
     use crate::ui::design::effective_motion;
     use gpui::{
-        App, Div, EntityId, Pixels, Point, ScrollEvent, ScrollHandle, Stateful, Window, prelude::*,
-        px,
+        App, Div, EntityId, Pixels, Point, ScrollEvent, ScrollHandle, SpringAnimation,
+        SpringConfig, SpringPlayback, Stateful, Window, prelude::*, px,
     };
     use std::{
         cell::RefCell,
         rc::{Rc, Weak},
         time::Instant,
     };
+
+    /// Shared critically damped spring for small presentation details. The
+    /// target is never delayed; direct manipulation can bypass interpolation.
+    pub(in crate::ui) fn detail_spring(
+        target: f32,
+        immediate: bool,
+        epsilon: f32,
+    ) -> SpringAnimation<f32> {
+        let duration = effective_motion().detail_ms;
+        let frequency = 6. / (duration.max(1) as f32 / 1000.);
+        SpringAnimation::new(SpringConfig::new(frequency * frequency, 2. * frequency, 1.))
+            .to(target)
+            .with_epsilon(epsilon)
+            .playback(if immediate || duration == 0 {
+                SpringPlayback::Completed
+            } else {
+                SpringPlayback::Running
+            })
+    }
 
     #[derive(Clone, Copy)]
     enum Axis {
@@ -309,7 +370,7 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) use native::SmoothScroll;
+pub(super) use native::{SmoothScroll, detail_spring};
 
 #[cfg(test)]
 mod tests {
@@ -360,6 +421,35 @@ mod tests {
         glide.jump(-100.);
         assert_eq!(glide.target, -100.);
         assert!(!glide.running());
+    }
+
+    #[test]
+    fn pointer_presentation_is_continuous_and_release_wins_over_pending_frame() {
+        let mut drag = PointerDrag::default();
+        assert!(!drag.active());
+        assert!(drag.move_to(0.125));
+        assert!(!drag.move_to(0.129));
+        assert_eq!(drag.fraction(), Some(0.129));
+        assert_eq!(drag.take_frame(), Some(0.129));
+        assert!(!drag.move_to(0.129));
+        assert!(drag.move_to(0.75));
+        assert_eq!(drag.finish(Some(1.2)), Some(1.));
+        assert!(!drag.active());
+        assert_eq!(drag.take_frame(), None);
+    }
+
+    #[test]
+    fn pointer_cancel_and_lost_release_do_not_apply_stale_samples() {
+        let mut drag = PointerDrag::default();
+        assert!(drag.move_to(0.2));
+        drag.cancel();
+        assert_eq!(drag.finish(None), None);
+        // A new drag can reuse the callback already queued by the old drag.
+        assert!(!drag.move_to(0.6));
+        assert_eq!(drag.take_frame(), Some(0.6));
+        assert!(drag.move_to(0.7));
+        assert_eq!(drag.finish(None), Some(0.7));
+        assert_eq!(drag.take_frame(), None);
     }
 
     #[test]

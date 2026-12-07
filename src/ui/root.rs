@@ -2176,7 +2176,7 @@ impl ApolloRoot {
             .is_none_or(|controls| controls.session != session)
         {
             let input = cx.new(|cx| TextInput::new_timestamp(text.clone(), window, cx));
-            let scrubber = cx.new(Scrubber::new);
+            let scrubber = cx.new(|cx| Scrubber::new(window, cx));
             let step = cx.new(|cx| Dropdown::new("Frame step", &STEP_LABELS, step_index, cx));
             let custom_step = cx.new(|cx| {
                 TextInput::new_labeled(custom_text.clone(), "Custom frame step (1–100)", cx)

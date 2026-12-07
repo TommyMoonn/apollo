@@ -31,11 +31,12 @@ mod view {
     use super::{RangeInclusive, SliderRange};
     use crate::ui::{
         design::{METRICS as M, Palette, radius_px, ui_px},
-        motion::DragFrame,
+        motion::{PointerDrag, detail_spring},
     };
     use gpui::{
-        Bounds, Context, CursorStyle, EventEmitter, FocusHandle, MouseButton, Pixels, Render, Role,
-        Subscription, Window, div, prelude::*, relative, rgba,
+        AnimationExt, App, Bounds, Context, Corners, CursorStyle, DispatchPhase, EventEmitter,
+        FocusHandle, MouseButton, MouseMoveEvent, Pixels, Render, Role, Subscription, Window,
+        canvas, div, fill, point, prelude::*, rgba, size,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -54,9 +55,7 @@ mod view {
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         value: u8,
         enabled: bool,
-        dragging: bool,
-        drag_fraction: Option<f32>,
-        drag_frame: DragFrame<f32>,
+        drag: PointerDrag,
         palette: Palette,
     }
     impl EventEmitter<SliderChanged> for Slider {}
@@ -73,12 +72,7 @@ mod view {
             let range = SliderRange::new(range);
             let focus = cx.focus_handle().tab_stop(true).tab_index(0);
             let subscription = cx.on_blur(&focus, window, |slider, _, cx| {
-                if slider.dragging {
-                    let fraction = slider.drag_frame.cancel().or(slider.drag_fraction);
-                    let value =
-                        fraction.map_or(slider.value, |fraction| slider.range.value_at(fraction));
-                    slider.edit(value, true, cx);
-                }
+                slider.finish_drag(None, cx);
             });
             Self {
                 id,
@@ -90,9 +84,7 @@ mod view {
                 _blur_subscription: subscription,
                 bounds: Rc::new(Cell::new(None)),
                 enabled: true,
-                dragging: false,
-                drag_fraction: None,
-                drag_frame: DragFrame::default(),
+                drag: PointerDrag::default(),
                 palette: Palette::DARK,
             }
         }
@@ -105,9 +97,7 @@ mod view {
             }
         }
         pub fn cancel_drag(&mut self) {
-            self.dragging = false;
-            self.drag_fraction = None;
-            let _ = self.drag_frame.cancel();
+            self.drag.cancel();
         }
         fn pointer_fraction(&self, x: Pixels) -> Option<f32> {
             let bounds = self.bounds.get()?;
@@ -132,53 +122,92 @@ mod view {
             let Some(fraction) = self.pointer_fraction(x) else {
                 return;
             };
-            if self.drag_frame.push(fraction) {
+            if self.drag.move_to(fraction) {
                 cx.on_next_frame(window, |view, _, cx| {
-                    let Some(fraction) = view.drag_frame.take() else {
+                    let Some(fraction) = view.drag.take_frame() else {
                         return;
                     };
-                    if !view.enabled || !view.dragging {
+                    if !view.enabled || !view.drag.active() {
                         return;
                     }
-                    let previous = view.drag_fraction.replace(fraction);
                     let value = view.range.value_at(fraction);
                     if value == view.value {
-                        // Paint sub-step pointer motion without notifying the root.
-                        if previous != Some(fraction) {
-                            cx.notify();
-                        }
+                        // Paint fractional motion even when the integer is unchanged.
+                        cx.notify();
                     } else {
                         view.edit(value, false, cx);
                     }
                 });
             }
         }
-        fn release(&mut self, x: Pixels, cx: &mut Context<Self>) {
-            if self.dragging {
-                let fraction = self
-                    .pointer_fraction(x)
-                    .or(self.drag_frame.cancel())
-                    .or(self.drag_fraction);
-                let value = fraction.map_or(self.value, |fraction| self.range.value_at(fraction));
-                self.edit(value, true, cx);
+        fn finish_drag(&mut self, x: Option<Pixels>, cx: &mut Context<Self>) {
+            let fraction = x.and_then(|x| self.pointer_fraction(x));
+            if let Some(fraction) = self.drag.finish(fraction) {
+                self.edit(self.range.value_at(fraction), true, cx);
             }
         }
+    }
+
+    /// Paint the moving fill and thumb inside one measured layout element.
+    /// Listen during window capture so a drag keeps tracking outside the track
+    /// without starting a GPUI drag-and-drop preview (which refreshes the window).
+    pub(in crate::ui) fn slider_track(
+        measured: Rc<Cell<Option<Bounds<Pixels>>>>,
+        fraction: f32,
+        colors: [u32; 3],
+        on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let diameter = ui_px(M.icon_size);
+        canvas(
+            move |bounds, _, _| measured.set(Some(bounds)),
+            move |bounds, (), window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        on_move(event, window, cx);
+                    }
+                });
+                if bounds.size.width <= gpui::px(0.) {
+                    return;
+                }
+                let radius = bounds.size.height / 2.;
+                let width = bounds.size.width * fraction.clamp(0., 1.);
+                window.paint_quad(fill(bounds, rgba(colors[0])).corner_radii(Corners::all(radius)));
+                if width > gpui::px(0.) {
+                    let filled = Bounds::new(bounds.origin, size(width, bounds.size.height));
+                    window.paint_quad(
+                        fill(filled, rgba(colors[1]))
+                            .corner_radii(Corners::all(radius.min(width / 2.))),
+                    );
+                }
+                let center = point(bounds.origin.x + width, bounds.center().y);
+                let thumb = Bounds::centered_at(center, size(diameter, diameter));
+                window.paint_quad(
+                    fill(thumb, rgba(colors[2])).corner_radii(Corners::all(diameter / 2.)),
+                );
+            },
+        )
+        .w_full()
+        .h(ui_px(M.tight))
     }
 
     impl Render for Slider {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let palette = self.palette;
             let fraction = self
-                .drag_fraction
+                .drag
+                .fraction()
                 .unwrap_or_else(|| self.range.fraction_at(self.value));
             let bounds = self.bounds.clone();
+            let view = cx.weak_entity();
+            // Direct manipulation must track the pointer, not chase it. Ease only
+            // non-drag value changes and the small final quantization correction.
+            let spring = detail_spring(fraction, self.drag.active() || !self.enabled, 0.001);
             let ink = if self.enabled {
                 palette.foreground
             } else {
                 palette.disabled()
             };
             div()
-                .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                 .id(self.id)
                 .role(Role::Slider)
                 .aria_label(self.label)
@@ -196,31 +225,32 @@ mod view {
                 .rounded(radius_px())
                 .border(ui_px(M.rule))
                 .border_color(rgba(0))
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(ui_px(M.tight))
-                        .rounded_full()
-                        .bg(rgba(palette.track()))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(fraction))
-                                .rounded_full()
-                                .bg(rgba(ink)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(relative(fraction))
-                                .top(ui_px((M.tight - M.icon_size) / 2.))
-                                .ml(ui_px(-M.icon_size / 2.))
-                                .size(ui_px(M.icon_size))
-                                .rounded_full()
-                                .bg(rgba(ink)),
-                        ),
-                )
+                .child(div().w_full().with_spring(
+                    "slider-position",
+                    spring,
+                    move |element, progress| {
+                        element.child(slider_track(
+                            bounds,
+                            progress,
+                            [palette.track(), ink, ink],
+                            move |event, window, cx| {
+                                let Some(view) = view.upgrade() else {
+                                    return;
+                                };
+                                if !view.read(cx).drag.active() {
+                                    return;
+                                }
+                                view.update(cx, |view, cx| {
+                                    if event.pressed_button == Some(MouseButton::Left) {
+                                        view.drag_to(event.position.x, window, cx);
+                                    } else {
+                                        view.finish_drag(None, cx);
+                                    }
+                                });
+                            },
+                        ))
+                    },
+                ))
                 .when(self.enabled, |element| {
                     element
                         .track_focus(&self.focus)
@@ -231,28 +261,19 @@ mod view {
                             MouseButton::Left,
                             cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                                 window.focus(&view.focus, cx);
-                                view.dragging = true;
                                 view.drag_to(event.position.x, window, cx);
                             }),
                         )
-                        .on_mouse_move(cx.listener(
-                            |view, event: &gpui::MouseMoveEvent, window, cx| {
-                                if view.dragging && event.pressed_button == Some(MouseButton::Left)
-                                {
-                                    view.drag_to(event.position.x, window, cx);
-                                }
-                            },
-                        ))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
-                                view.release(event.position.x, cx)
+                                view.finish_drag(Some(event.position.x), cx)
                             }),
                         )
                         .on_mouse_up_out(
                             MouseButton::Left,
                             cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
-                                view.release(event.position.x, cx)
+                                view.finish_drag(Some(event.position.x), cx)
                             }),
                         )
                         .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
@@ -290,7 +311,7 @@ mod view {
 }
 
 #[cfg(windows)]
-pub(super) use view::{Slider, SliderChanged};
+pub(super) use view::{Slider, SliderChanged, slider_track};
 
 #[cfg(test)]
 mod tests {

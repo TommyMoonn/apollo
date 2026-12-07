@@ -1,4 +1,5 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
+use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba};
 
 use crate::settings::{self, InterfaceDensity, ReduceMotion};
 use crate::ui::{
