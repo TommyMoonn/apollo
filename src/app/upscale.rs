@@ -408,6 +408,7 @@ mod tests {
             crate::app::QueueAction::CancelQueue,
             MediaProcessWake::default,
         );
+        assert!(app.queue.scheduler().jobs().is_empty());
         app.upscale_draft_mut(session)
             .unwrap()
             .1
@@ -419,8 +420,8 @@ mod tests {
             MediaProcessWake::default
         ));
         assert!(matches!(app.navigation(), NavigationState::Queue { .. }));
-        assert_eq!(app.queue.scheduler().jobs().len(), 3);
-        assert!(app.queue.scheduler().jobs()[2].state().is_terminal());
+        assert_eq!(app.queue.scheduler().jobs().len(), 1);
+        assert!(app.queue.scheduler().jobs()[0].state().is_terminal());
     }
 
     #[test]

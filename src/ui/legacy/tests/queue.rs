@@ -67,9 +67,10 @@ fn queue_cancel_requires_confirmation_and_dismissal_keeps_waiting_jobs() {
     app.handle_queue_view_action(QueueAction::CancelQueue);
     app.resolve_queue_cancellation(true);
     assert!(!app.confirm_cancel_queue);
+    assert!(app.core.queue.scheduler().jobs().is_empty());
     assert_eq!(
-        app.core.queue.scheduler().jobs()[0].state(),
-        &QueueJobState::Cancelled
+        app.core.queue.scheduler().run_state(),
+        QueueRunState::Stopped
     );
     fs::remove_dir_all(directory).unwrap();
 }
@@ -85,7 +86,7 @@ fn queue_retry_action_retains_history_and_exposes_rejection() {
         .unwrap()
         .unwrap();
     app.enter_queue();
-    assert!(app.handle_queue_action(QueueAction::CancelQueue));
+    assert!(app.core.queue.cancel());
     let history = app.core.queue.scheduler().jobs()[0].clone();
     assert!(app.handle_queue_action(QueueAction::Retry(original)));
     let jobs = app.core.queue.scheduler().jobs().to_vec();
@@ -212,7 +213,7 @@ fn queue_remove_and_clear_actions_respect_job_state() {
         .enqueue_current_operation(Operation::AudioMix)
         .unwrap()
         .unwrap();
-    assert!(app.handle_queue_action(QueueAction::CancelQueue));
+    assert!(app.core.queue.cancel());
     assert!(!app.handle_queue_action(QueueAction::Remove(terminal)));
     assert!(app.handle_queue_action(QueueAction::ClearFinished));
     assert!(app.core.queue.scheduler().jobs().is_empty());
@@ -503,7 +504,7 @@ fn dispatch_submission(app: &mut ApolloApp, operation: Operation, process_now: b
 }
 
 #[test]
-fn migrated_form_actions_admit_equivalent_requests_and_keep_terminal_history() {
+fn migrated_form_actions_admit_equivalent_requests_and_restart_after_queue_clear() {
     for operation in [
         Operation::AudioMix,
         Operation::Remux,
@@ -642,9 +643,9 @@ fn migrated_form_actions_admit_equivalent_requests_and_keep_terminal_history() {
         assert!(app.core.process_now_allowed());
         dispatch_submission(&mut app, operation, true);
         let queue = app.core.queue.scheduler();
-        assert_eq!(queue.jobs().len(), 3);
-        assert_eq!(queue.jobs()[2].operation(), &first_request);
-        assert!(queue.jobs()[2].state().is_terminal());
+        assert_eq!(queue.jobs().len(), 1);
+        assert_eq!(queue.jobs()[0].operation(), &first_request);
+        assert!(queue.jobs()[0].state().is_terminal());
         fs::remove_dir_all(directory).unwrap();
     }
 }
@@ -803,7 +804,7 @@ fn waiting_and_cancelled_frame_jobs_cannot_open_completed_preview() {
     app.enter_queue();
     assert!(!app.handle_queue_action(QueueAction::PreviewFrame(id)));
     assert!(app.queue_frame_preview.is_none());
-    assert!(app.handle_queue_action(QueueAction::CancelQueue));
+    assert!(app.core.queue.cancel());
     assert!(!app.handle_queue_action(QueueAction::PreviewFrame(id)));
     assert!(app.queue_frame_preview.is_none());
     fs::remove_dir_all(directory).unwrap();

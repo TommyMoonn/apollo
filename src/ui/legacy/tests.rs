@@ -425,7 +425,7 @@ fn populate_cancelled_and_failed_queue_history(app: &mut ApolloApp, path: &Path,
     app.enqueue_current_operation(Operation::Remux)
         .unwrap()
         .unwrap();
-    assert!(app.handle_queue_action(QueueAction::CancelQueue));
+    assert!(app.core.queue.cancel());
     app.state
         .remux
         .as_mut()

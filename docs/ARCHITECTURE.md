@@ -121,7 +121,7 @@ Queue controls:
 
 - `Cancel job` requests cancellation of the active job and continues advancement only while the queue is Running. The active job remains owned and displays Cancelling until process and output settlement finishes.
 - `Stop after current` lets the active job finish, stops advancement, and preserves Waiting jobs.
-- `Cancel queue` requires confirmation, stops advancement, marks all Waiting jobs Cancelled and requests active cancellation. An already claimed terminal result is not replaced by cancellation.
+- `Cancel queue` requires confirmation, stops advancement, removes waiting and finished records, and requests active cancellation. The active record remains until execution and output settlement finish; successful or cancelled results are then removed, while a failure remains visible for diagnosis. Published files are never deleted. New admissions after cancellation are not removed by settlement. Individual job cancellation and shutdown retain their existing terminal-result semantics.
 - `Clear finished` removes every terminal job, including failures.
 - Queue history is application-scoped for the current session and is not restored after exit. Back, Add files, source replacement and tool changes retain all jobs. Clear finished removes terminal records only, never output files. Opening Queue from batch setup suspends the view without retiring the batch; Back restores it. New file intake is disabled while that batch is suspended to avoid replacing the retained draft.
 

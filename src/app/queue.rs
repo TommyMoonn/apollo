@@ -333,7 +333,13 @@ impl Application {
             }
             QueueAction::CancelCurrent => Handled(self.queue.scheduler.cancel_current()),
             QueueAction::StopAfterCurrent => Handled(self.queue.scheduler.stop_after_current()),
-            QueueAction::CancelQueue => Handled(self.queue.cancel()),
+            QueueAction::CancelQueue => {
+                let changed = self.queue.scheduler.cancel_and_clear();
+                if changed && self.batch_setup.is_some() {
+                    self.refresh_batch_admission();
+                }
+                Handled(changed)
+            }
             QueueAction::Edit(id) => {
                 let Some(origin) = self.queue_origin() else {
                     return Handled(false);

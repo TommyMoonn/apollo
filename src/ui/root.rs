@@ -789,12 +789,14 @@ impl ApolloRoot {
         }
         if confirmed {
             self.dispatch_queue_action(QueueAction::CancelQueue, None, cx);
+            self.expanded_failure = None;
+            self.finished_error = None;
         }
         let previous = self.previous_focus.take();
         let focus = if self.queue_controls().cancel_queue && self.can_navigate() {
             previous.unwrap_or_else(|| self.queue_cancel_focus.clone())
         } else {
-            self.focus.clone()
+            self.queue_back_focus.clone()
         };
         window.focus(&focus, cx);
         cx.notify();
@@ -818,7 +820,7 @@ impl ApolloRoot {
         }
         self.confirmation_modal.render(
             "Cancel queue?",
-            "Cancel unfinished jobs and stop the queue? Completed files are kept.",
+            "Stop unfinished jobs and clear the queue, including finished entries? Completed files are kept.",
             keep,
             cancel,
             palette,
