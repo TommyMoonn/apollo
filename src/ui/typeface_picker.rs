@@ -76,7 +76,7 @@ mod view {
     use super::FamilyList;
     use crate::ui::{
         components::{self, ActionIcon, ActionState, Button, Tone},
-        design::{METRICS as M, Palette, ui_px},
+        design::{METRICS as M, Palette, radius_px, ui_px},
         dropdown::menu_option,
         text_input::{Changed, TextInput},
     };
@@ -485,7 +485,7 @@ mod view {
                 .flex()
                 .flex_col()
                 .w(target.size.width)
-                .rounded(ui_px(M.radius))
+                .rounded(radius_px())
                 .border(ui_px(M.rule))
                 .border_color(rgba(palette.border()))
                 .bg(rgba(palette.popover))

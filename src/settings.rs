@@ -130,6 +130,40 @@ where
         .unwrap_or_default())
 }
 
+pub(crate) const MIN_CORNER_RADIUS: u8 = 0;
+pub(crate) const MAX_CORNER_RADIUS: u8 = 12;
+pub(crate) const DEFAULT_CORNER_RADIUS: u8 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct CornerRadius(u8);
+
+impl Default for CornerRadius {
+    fn default() -> Self {
+        Self(DEFAULT_CORNER_RADIUS)
+    }
+}
+
+impl CornerRadius {
+    fn parse(value: u8) -> Option<Self> {
+        (MIN_CORNER_RADIUS..=MAX_CORNER_RADIUS)
+            .contains(&value)
+            .then_some(Self(value))
+    }
+}
+
+fn deserialize_corner_radius<'de, D>(deserializer: D) -> Result<CornerRadius, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(CornerRadius::parse)
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
@@ -140,6 +174,8 @@ pub(crate) struct AppSettings {
     font_size: FontSize,
     #[serde(default, deserialize_with = "deserialize_ui_zoom")]
     ui_zoom: UiZoom,
+    #[serde(default, deserialize_with = "deserialize_corner_radius")]
+    corner_radius: CornerRadius,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -192,11 +228,24 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn corner_radius(&self) -> u8 {
+        self.corner_radius.0
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_corner_radius(&mut self, radius: u8) {
+        if let Some(radius) = CornerRadius::parse(radius) {
+            self.corner_radius = radius;
+        }
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.typeface == TypefacePreference::default()
             && self.font_size == FontSize::default()
             && self.ui_zoom == UiZoom::default()
+            && self.corner_radius == CornerRadius::default()
     }
 
     #[cfg(any(windows, test))]
@@ -205,6 +254,7 @@ impl AppSettings {
         self.typeface = TypefacePreference::default();
         self.font_size = FontSize::default();
         self.ui_zoom = UiZoom::default();
+        self.corner_radius = CornerRadius::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -283,6 +333,62 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 mod tests {
     use super::{AppSettings, ThemePreference};
     use std::{fs, path::Path};
+
+    #[test]
+    fn corner_radius_round_trips_and_resets_independently() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.corner_radius(), 4);
+        settings.set_corner_radius(0);
+        assert!(!settings.appearance_is_default());
+        settings.set_ui_zoom(125);
+        settings.set_font_size(18);
+        settings.remember_source(&root.path().join("clip.mp4"));
+        for radius in 0..=12 {
+            settings.set_corner_radius(radius);
+            assert_eq!(settings.corner_radius(), radius);
+        }
+        settings.set_corner_radius(13);
+        assert_eq!(settings.corner_radius(), 12);
+        assert_eq!(settings.ui_zoom(), 125);
+        assert_eq!(settings.font_size(), 18);
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        restored.reset_appearance();
+        assert_eq!(restored.corner_radius(), 4);
+        assert!(restored.appearance_is_default());
+        assert_eq!(restored.source_directory(), Some(root.path().to_owned()));
+    }
+
+    #[test]
+    fn missing_or_invalid_corner_radius_preserves_other_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for invalid in [
+            None,
+            Some(serde_json::json!(-1)),
+            Some(serde_json::json!(13)),
+            Some(serde_json::json!(256)),
+            Some(serde_json::json!(3.5)),
+            Some(serde_json::json!("4")),
+            Some(serde_json::json!(null)),
+        ] {
+            let mut json = serde_json::json!({"theme":"light", "ui_zoom":125, "font_size":18});
+            if let Some(value) = invalid {
+                json["corner_radius"] = value;
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.corner_radius(), 4);
+            assert_eq!(settings.ui_zoom(), 125);
+            assert_eq!(settings.font_size(), 18);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+        }
+    }
 
     #[test]
     fn zoom_validation_persistence_and_reset_are_independent_of_font_size() {
@@ -365,6 +471,7 @@ mod tests {
                 "typeface": "Geist",
                 "font_size": 14,
                 "ui_zoom": 100,
+                "corner_radius": 4,
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -488,6 +595,7 @@ mod tests {
             typeface: Default::default(),
             font_size: Default::default(),
             ui_zoom: Default::default(),
+            corner_radius: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };

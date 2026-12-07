@@ -35,7 +35,7 @@ use crate::{
 use super::{
     DEFAULT_WINDOW_DIMENSIONS, MINIMUM_CONTENT_DIMENSIONS, batch,
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
-    design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, ui_px},
+    design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, radius_px, ui_px},
     file_intake,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
     shell, title_bar,
@@ -218,6 +218,8 @@ struct ApolloRoot {
     _font_size_subscription: Subscription,
     ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
     _ui_zoom_subscription: Subscription,
+    corner_radius_input: gpui::Entity<super::text_input::TextInput>,
+    _corner_radius_subscription: Subscription,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -251,6 +253,7 @@ impl ApolloRoot {
         super::design::apply_typeface(preferences.typeface(), cx.text_system());
         super::design::apply_font_size(preferences.font_size());
         super::design::apply_ui_zoom(preferences.ui_zoom());
+        super::design::apply_corner_radius(preferences.corner_radius());
         let font_size_input = cx.new(|cx| {
             super::text_input::TextInput::new_stepper(
                 i16::from(preferences.font_size()),
@@ -284,6 +287,24 @@ impl ApolloRoot {
             |root, _, changed: &super::text_input::Changed, window, cx| {
                 if let Ok(zoom) = changed.0.parse::<u8>() {
                     root.set_ui_zoom_preference(zoom, window, cx);
+                }
+            },
+        );
+        let corner_radius_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                i16::from(preferences.corner_radius()),
+                "Corner radius".to_owned(),
+                super::number::CORNER_RADIUS_SPEC,
+                window,
+                cx,
+            )
+        });
+        let corner_radius_subscription = cx.subscribe_in(
+            &corner_radius_input,
+            window,
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(radius) = changed.0.parse::<u8>() {
+                    root.set_corner_radius_preference(radius, window, cx);
                 }
             },
         );
@@ -339,6 +360,8 @@ impl ApolloRoot {
             _font_size_subscription: font_size_subscription,
             ui_zoom_input,
             _ui_zoom_subscription: ui_zoom_subscription,
+            corner_radius_input,
+            _corner_radius_subscription: corner_radius_subscription,
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -1143,7 +1166,7 @@ impl ApolloRoot {
                     .flex()
                     .gap(ui_px(M.compact))
                     .pr(ui_px(M.tight))
-                    .rounded(ui_px(M.radius))
+                    .rounded(radius_px())
                     .when(selected, |row| row.bg(rgba(palette.hover())))
                     .when(enabled, |row| {
                         row.hover(move |style| style.bg(rgba(palette.hover())))
@@ -3434,12 +3457,30 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn set_corner_radius_preference(
+        &mut self,
+        radius: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_corner_radius(radius);
+        if self.core.settings == before {
+            return;
+        }
+        super::design::apply_corner_radius(self.core.settings.corner_radius());
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
     fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.settings.appearance_is_default() {
             return;
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
+        super::design::apply_corner_radius(self.core.settings.corner_radius());
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
         super::design::apply_font_size(self.core.settings.font_size());
         super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
@@ -3525,6 +3566,13 @@ impl ApolloRoot {
             &self.ui_zoom_input,
             cx,
         );
+        let corner_radius_row = numeric_row(
+            "Corner radius",
+            self.core.settings.corner_radius(),
+            "px",
+            &self.corner_radius_input,
+            cx,
+        );
         let requested = self.core.settings.typeface();
         let effective = super::design::effective_typeface();
         self.typeface_picker
@@ -3566,6 +3614,7 @@ impl ApolloRoot {
             }))
             .child(font_size_row)
             .child(ui_zoom_row)
+            .child(corner_radius_row)
             .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }

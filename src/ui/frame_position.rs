@@ -6,7 +6,7 @@ use gpui::{
     div, prelude::*, relative, rgba,
 };
 
-use super::design::{METRICS as M, Palette, ui_px};
+use super::design::{METRICS as M, Palette, radius_px, ui_px};
 use crate::{app::frame_capture::PositionSettle, frame_capture::model::FrameTimestamp};
 
 pub(super) struct Scrubbed(pub i64, pub PositionSettle);
@@ -101,7 +101,7 @@ impl Render for Scrubber {
             .flex()
             .items_center()
             .px(ui_px(M.compact))
-            .rounded(ui_px(M.radius))
+            .rounded(radius_px())
             .border(ui_px(M.rule))
             .border_color(rgba(0))
             .child(

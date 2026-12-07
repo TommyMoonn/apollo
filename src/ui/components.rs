@@ -7,7 +7,9 @@ use gpui::{
     WindowTextSystem, anchored, canvas, div, percentage, point, prelude::*, px, rgba, svg,
 };
 
-use super::design::{METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole, ui_px};
+use super::design::{
+    METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole, checkbox_radius_px, radius_px, ui_px,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -234,7 +236,7 @@ impl<'a> Button<'a> {
                 .min_h(height)
                 .px(ui_px(padding))
                 .py(ui_px(vertical_padding))
-                .rounded(ui_px(M.radius))
+                .rounded(radius_px())
                 // The focused border replaces the idle border; compensate padding to preserve size.
                 .border(ui_px(M.rule))
                 .border_color(rgba(if quiet { 0 } else { border }))
@@ -472,14 +474,18 @@ pub(super) fn track_choice(
     click: Option<Click>,
 ) -> Stateful<Div> {
     let (role, outer_radius, inner_radius) = match kind {
-        TrackChoice::Multiple => (Role::CheckBox, M.radius, M.radius / 2.),
-        TrackChoice::Single => (Role::RadioButton, 8., 4.),
+        TrackChoice::Multiple => (
+            Role::CheckBox,
+            checkbox_radius_px(16.),
+            checkbox_radius_px(8.),
+        ),
+        TrackChoice::Single => (Role::RadioButton, ui_px(8.), ui_px(4.)),
     };
     let accessible = format!("{title}, {metadata}");
     let marker = div()
         .size(ui_px(16.))
         .flex_shrink_0()
-        .rounded(ui_px(outer_radius))
+        .rounded(outer_radius)
         .border(ui_px(M.rule))
         .border_color(rgba(if selected {
             palette.foreground
@@ -493,7 +499,7 @@ pub(super) fn track_choice(
             marker.child(
                 div()
                     .size(ui_px(8.))
-                    .rounded(ui_px(inner_radius))
+                    .rounded(inner_radius)
                     .bg(rgba(palette.foreground)),
             )
         });
@@ -510,7 +516,7 @@ pub(super) fn track_choice(
         .items_center()
         .gap(ui_px(M.compact))
         .min_w_0()
-        .rounded(ui_px(M.radius))
+        .rounded(radius_px())
         .border(ui_px(M.rule))
         .border_color(rgba(0))
         .p(ui_px(M.compact))
@@ -990,7 +996,7 @@ pub fn toggle_switch(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(ui_px(M.radius))
+        .rounded(radius_px())
         // Reserve focus geometry so neither the track nor the thumb moves on focus.
         .border(ui_px(M.focus_width))
         .border_color(rgba(0))
@@ -1079,7 +1085,7 @@ impl gpui::Render for Tooltip {
         let surface = div()
             .max_w(ui_px(340.).min(window.viewport_size().width))
             .p(ui_px(M.compact))
-            .rounded(ui_px(M.radius))
+            .rounded(radius_px())
             .bg(rgba(content.palette.popover))
             .border(ui_px(M.rule))
             .border_color(rgba(content.palette.border()))
@@ -1167,7 +1173,7 @@ impl ConfirmationModal {
                         .max_w(ui_px(M.state_content_max_width))
                         .max_h_full()
                         .overflow_y_scroll()
-                        .rounded(ui_px(M.radius))
+                        .rounded(radius_px())
                         .border(ui_px(M.rule))
                         .border_color(rgba(palette.border()))
                         .bg(rgba(palette.popover))

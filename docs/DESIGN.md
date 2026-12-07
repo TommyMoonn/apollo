@@ -52,6 +52,8 @@ Font size is an independent whole logical-pixel preference (6–72, default 14).
 
 UI zoom is a separate whole percentage (80–150%, step 5%, default 100%). The same joined stepper commits and rounds edits to a supported increment; Reset appearance restores both values. GPUI’s display scale is not an application zoom API; its rem size only affects rem-based lengths, whereas Apollo uses explicit logical pixels. Baseline geometry (shared metrics and fixed content dimensions) passes through `design::ui_px` once using `ui_zoom / 100`. TextRole resolves size and line height using `font_size / 14 × ui_zoom / 100` for non-brand roles, and `ui_zoom / 100` alone for the wordmark. Text shaping, measured widths, pointer coordinates and anchored bounds are already effective logical pixels and must not pass through `ui_px` again. The native caption, window constraints, caret and IME stroke widths remain unscaled. GPUI applies OS DPI to the resulting logical pixels. Frame preview layout scales presentation only, not decoded or exported media. Existing wrap and measured single-scroll fallback apply at higher zoom.
 
+Corner radius is a separate whole logical-pixel preference (0–12, default 4). The shared stepper commits edits and clamps numeric values, and Reset appearance restores 4 px. `design::radius_px` resolves the shared control and container rounding role using `corner_radius × ui_zoom / 100`, independent of typography. GPUI clamps the painted corners to half the smaller actual dimension, using the same radii for backgrounds and borders. Checkbox marks use proportionally smaller, bounded radii; radio buttons, switch tracks/thumbs, circular status indicators, scrubber/progress tracks, straight separators and native chrome retain their intentional geometry. Preview images use the inset radius within the preview frame. Radius never participates in padding, measurement or hit testing.
+
 Both font assets are embedded and registered once at startup. Geist's variable weight axis supports the requested 400, 500 and 600 weights; Fira Code contains its Regular face. Missing glyphs use Segoe UI, Segoe UI Symbol and DirectWrite system fallback. The pinned GPUI text style API has no supported letter-spacing property, so the wordmark uses the font's native tracking. See [font assets](../assets/fonts/README.md) for asset metadata and provenance.
 
 The opaque window uses GPUI's platform-default text rendering, allowing ClearType when enabled in Windows. Grayscale is the fallback. Native face selection, rendering and DPI acceptance must be checked on Windows; requesting a weight does not prove DirectWrite selected that face.
@@ -65,7 +67,7 @@ The opaque window uses GPUI's platform-default text rendering, allowing ClearTyp
 | Action bar inset / gap | 10 / 8 |
 | Reserved action row / control minimum height | 31 / 30 |
 | Selectable row minimum height | 34 |
-| Control / container radius | 4 / 4 |
+| Control / container radius | 4 / 4 (configurable, 0–12) |
 | Rule / progress radius | 1 / 0 |
 | Page identity minimum width | 160 |
 | Centered state content maximum width / icon size | 420 / 24 |

@@ -131,6 +131,7 @@ static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into(
 
 #[cfg(any(windows, test))]
 thread_local! {
+    static EFFECTIVE_CORNER_RADIUS: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_CORNER_RADIUS) };
     static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_UI_ZOOM) };
     static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
     static EFFECTIVE_TYPEFACE: std::cell::RefCell<Arc<str>> =
@@ -161,6 +162,34 @@ pub(super) fn apply_font_size(size: u8) {
 #[cfg(any(windows, test))]
 pub(super) fn apply_ui_zoom(zoom: u8) {
     EFFECTIVE_UI_ZOOM.with(|current| current.set(zoom));
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_corner_radius(radius: u8) {
+    EFFECTIVE_CORNER_RADIUS.with(|current| current.set(radius));
+}
+
+/// GPUI clamps the final painted corners to half the smaller element dimension.
+#[cfg(any(windows, test))]
+fn effective_corner_radius() -> f32 {
+    EFFECTIVE_CORNER_RADIUS.with(|radius| f32::from(radius.get())) * zoom_scale()
+}
+
+#[cfg(windows)]
+pub(super) fn radius_px() -> gpui::Pixels {
+    gpui::px(effective_corner_radius())
+}
+
+/// Checkboxes use a proportional inner mark. Both fixed-size shapes are bounded;
+/// radio buttons remain circles.
+#[cfg(any(windows, test))]
+fn checkbox_radius(size: f32) -> f32 {
+    (effective_corner_radius() * (size / 16.)).min(size * zoom_scale() / 2.)
+}
+
+#[cfg(windows)]
+pub(super) fn checkbox_radius_px(size: f32) -> gpui::Pixels {
+    gpui::px(checkbox_radius(size))
 }
 
 /// App content scale only. Window coordinates and native DPI remain platform-owned.
@@ -375,7 +404,6 @@ pub struct Metrics {
     pub primary_height: f32,
     pub compact_height: f32,
     pub row_height: f32,
-    pub radius: f32,
     pub rule: f32,
     pub focus_width: f32,
     pub focus_offset: f32,
@@ -400,7 +428,6 @@ pub const METRICS: Metrics = Metrics {
     primary_height: 31.,
     compact_height: 30.,
     row_height: 34.,
-    radius: 4.,
     rule: 1.,
     focus_width: 2.,
     focus_offset: 2.,
@@ -539,6 +566,26 @@ mod tests {
         }
         apply_font_size(14);
         set_effective_typeface(FONT_FAMILY);
+    }
+
+    #[test]
+    fn rounding_scales_once_and_clamps_small_markers_without_affecting_typography() {
+        for zoom in [80, 100, 150] {
+            apply_ui_zoom(zoom);
+            let factor = f32::from(zoom) / 100.;
+            let text = TextRole::Control.resolve();
+            for radius in [0, 4, 12] {
+                apply_corner_radius(radius);
+                assert!((effective_corner_radius() - f32::from(radius) * factor).abs() < 0.001);
+                assert!((checkbox_radius(16.) - f32::from(radius).min(8.) * factor).abs() < 0.001);
+                assert!(
+                    (checkbox_radius(8.) - (f32::from(radius) / 2.).min(4.) * factor).abs() < 0.001
+                );
+                assert_eq!(TextRole::Control.resolve(), text);
+            }
+        }
+        apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
+        apply_ui_zoom(100);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 use super::{
     audio_mix::GAIN_SPEC,
     components::{self, ActionIcon, ActionState, Button, Tone},
-    design::{METRICS as M, Palette, TextRole, ui_px},
+    design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     number::NumberSpec,
 };
 use crate::audio_mix::model::TrackGain;
@@ -733,7 +733,7 @@ impl Render for TextInput {
             .when(bordered, |element| {
                 element
                     .border(ui_px(M.rule))
-                    .rounded(ui_px(M.radius))
+                    .rounded(radius_px())
                     .border_color(rgba(palette.border()))
                     .bg(rgba(palette.control))
             })
@@ -809,7 +809,7 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .rounded(ui_px(M.radius))
+            .rounded(radius_px())
             .border(ui_px(M.rule))
             .border_color(rgba(palette.border()))
             .bg(rgba(palette.control))

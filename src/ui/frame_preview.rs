@@ -30,7 +30,7 @@ pub(super) mod view {
     use crate::frame_capture::model::FramePosition;
     use crate::ui::{
         components,
-        design::{METRICS as M, Palette, TextRole, ui_px},
+        design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     };
     use gpui::{RenderImage, Window, div, img, prelude::*, rgba};
     use std::{collections::VecDeque, sync::Arc};
@@ -111,7 +111,7 @@ pub(super) mod view {
                 .flex_shrink_0()
                 .border(ui_px(M.rule))
                 .border_color(rgba(palette.separator()))
-                .rounded(ui_px(M.radius))
+                .rounded(radius_px())
                 .overflow_hidden()
                 .bg(rgba(palette.background))
                 .flex()
@@ -122,6 +122,7 @@ pub(super) mod view {
                     img(image.clone())
                         .w_full()
                         .h_full()
+                        .rounded((radius_px() - ui_px(M.rule)).max(ui_px(0.)))
                         .object_fit(gpui::ObjectFit::Contain),
                 );
                 if let Some((position, _)) = preview.retained_image() {
@@ -132,7 +133,7 @@ pub(super) mod view {
                             .bottom(ui_px(M.compact))
                             .left(ui_px(M.compact))
                             .bg(rgba(palette.background))
-                            .rounded(ui_px(M.radius))
+                            .rounded(radius_px())
                             .p(ui_px(M.tight))
                             .text_color(rgba(palette.foreground))
                             .child(position.to_string()),
@@ -146,7 +147,7 @@ pub(super) mod view {
                             .bottom(ui_px(M.compact))
                             .right(ui_px(M.compact))
                             .bg(rgba(palette.background))
-                            .rounded(ui_px(M.radius))
+                            .rounded(radius_px())
                             .p(ui_px(M.tight))
                             .text_color(rgba(palette.foreground))
                             .child(format!("{width}×{height}")),
@@ -181,7 +182,7 @@ pub(super) mod view {
                         .child(
                             div()
                                 .bg(rgba(palette.background))
-                                .rounded(ui_px(M.radius))
+                                .rounded(radius_px())
                                 .p(ui_px(M.tight))
                                 .child(feedback),
                         ),

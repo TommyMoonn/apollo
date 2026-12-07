@@ -70,13 +70,32 @@ pub(super) const UI_ZOOM_SPEC: NumberSpec = NumberSpec {
     unit: "%",
     whole_units: true,
 };
+#[cfg(any(windows, test))]
+pub(super) const CORNER_RADIUS_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::MIN_CORNER_RADIUS as i16,
+    maximum: crate::settings::MAX_CORNER_RADIUS as i16,
+    step: 1,
+    unit: "px",
+    whole_units: true,
+};
 pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) -> i16 {
     ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+    use super::{CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+
+    #[test]
+    fn radius_edits_accept_square_corners_and_clamp_to_supported_bounds() {
+        for (text, value) in [("0", 0), ("4 px", 4), ("12", 12), ("-1", 0), ("99", 12)] {
+            assert_eq!(CORNER_RADIUS_SPEC.parse_committed(text), Some(value));
+        }
+        assert_eq!(CORNER_RADIUS_SPEC.parse_committed("3.5"), None);
+        assert_eq!(CORNER_RADIUS_SPEC.parse("13"), None);
+        assert_eq!(CORNER_RADIUS_SPEC.step_value(-1), 0);
+        assert_eq!(CORNER_RADIUS_SPEC.step_value(13), 12);
+    }
 
     #[test]
     fn zoom_edits_snap_to_supported_steps_and_clamp() {
