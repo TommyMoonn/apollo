@@ -613,6 +613,8 @@ pub(super) fn track_choice(
     with_tooltip(row, accessible, palette)
 }
 
+pub(super) const THEME_PREVIEW_WIDTH: f32 = 224.;
+
 /// A stable-sized, keyboard-selectable visual choice. The caller owns the
 /// thumbnail and the persisted value; selection never changes card geometry.
 pub(super) fn preview_choice(
@@ -637,9 +639,10 @@ pub(super) fn preview_choice(
         .flex()
         .flex_col()
         .gap(ui_px(M.tight))
-        .w(ui_px(180.))
+        .w(ui_px(THEME_PREVIEW_WIDTH))
         .max_w_full()
         .min_w_0()
+        .flex_shrink_0()
         .rounded(radius_px())
         .border(ui_px(M.rule))
         .border_color(rgba(if selected {

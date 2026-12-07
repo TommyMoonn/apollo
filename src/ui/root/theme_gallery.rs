@@ -1,5 +1,5 @@
 //! Local theme actions and palette-driven miniature previews.
-use gpui::{Context, Div, SharedString, Window, div, prelude::*, rgba};
+use gpui::{Context, Div, SharedString, Window, div, point, prelude::*, px, rgba};
 
 use crate::{
     app::{
@@ -12,7 +12,7 @@ use crate::{
     native,
     settings::{self, BUILTIN_THEME_ID, ThemePolarity, ThemePreference},
     ui::{
-        components::{self, ActionState, Button, Tone},
+        components::{self, ActionIcon, ActionState, Button, Tone},
         design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
     },
 };
@@ -148,15 +148,7 @@ impl ApolloRoot {
         if !self.themes.select(&mut self.core.settings, id, polarity) {
             return;
         }
-        // System mode keeps following the OS; either slot can be assigned independently.
-        if self.core.settings.theme() != ThemePreference::System {
-            let mode = match polarity {
-                ThemePolarity::Dark => ThemePreference::Dark,
-                ThemePolarity::Light => ThemePreference::Light,
-            };
-            self.core.settings.set_theme(mode);
-            cx.set_window_appearance(native_window_appearance(mode));
-        }
+        cx.set_window_appearance(native_window_appearance(self.core.settings.theme()));
         self.persist_changed_settings(&before);
         self.theme_message = None;
         cx.notify();
@@ -344,7 +336,46 @@ impl ApolloRoot {
                     .iter()
                     .map(|warning| components::inline_message(warning.clone(), palette)),
             );
-        for polarity in [ThemePolarity::Dark, ThemePolarity::Light] {
+        let active_mode = self.core.settings.theme();
+        let system_preview = div()
+            .flex()
+            .w_full()
+            .gap(ui_px(M.tight))
+            .children([false, true].map(|light| {
+                div().flex_1().min_w_0().child(miniature(
+                    self.themes
+                        .effective(ThemePreference::System, light)
+                        .palette,
+                ))
+            }));
+        let mut choices = div()
+            .id("theme-choices")
+            .role(gpui::Role::RadioGroup)
+            .aria_label("Theme")
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.related))
+            .child(components::preview_choice(
+                "theme-system",
+                "System",
+                "Follow Windows appearance",
+                system_preview,
+                active_mode == ThemePreference::System,
+                enabled.then(|| {
+                    Box::new(cx.listener(|root, _, _, cx| {
+                        if root.can_manage_themes() {
+                            root.set_theme_preference(ThemePreference::System, cx);
+                        }
+                    })) as _
+                }),
+                palette,
+            ));
+        for (index, polarity) in [ThemePolarity::Dark, ThemePolarity::Light]
+            .into_iter()
+            .enumerate()
+        {
             let label = polarity_label(polarity);
             let selected_id = self.core.settings.theme_id(polarity);
             let mode = match polarity {
@@ -352,54 +383,123 @@ impl ApolloRoot {
                 ThemePolarity::Light => ThemePreference::Light,
             };
             let resolved = self.themes.effective(mode, false);
-            let cards = self.themes.entries().iter().filter_map(|entry| {
-                let candidate = entry.palette(polarity)?;
-                let id = entry.id.clone();
-                let title = if id == BUILTIN_THEME_ID {
-                    format!("Apollo {label}")
-                } else {
-                    entry.name.clone()
-                };
-                let key = SharedString::from(format!("theme-{label}-{id}"));
-                let description = if id == BUILTIN_THEME_ID {
-                    "Built-in"
-                } else {
-                    id.as_str()
-                };
-                let description = if selected_id == id {
-                    format!("{description} · Selected")
-                } else {
-                    description.to_owned()
-                };
-                let click_id = id.clone();
-                Some(components::preview_choice(
-                    key,
-                    &title,
-                    &description,
-                    miniature(candidate),
-                    selected_id == id,
-                    enabled.then(|| {
-                        Box::new(cx.listener(move |root, _, _, cx| {
-                            root.choose_theme(&click_id, polarity, cx)
-                        })) as _
-                    }),
-                    palette,
-                ))
-            });
-            gallery = gallery
+            let cards: Vec<_> = self
+                .themes
+                .entries()
+                .iter()
+                .filter_map(|entry| {
+                    let candidate = entry.palette(polarity)?;
+                    let id = entry.id.clone();
+                    let title = if id == BUILTIN_THEME_ID {
+                        format!("Apollo {label}")
+                    } else {
+                        entry.name.clone()
+                    };
+                    let key = SharedString::from(format!("theme-{label}-{id}"));
+                    let description = if id == BUILTIN_THEME_ID {
+                        "Built-in"
+                    } else {
+                        id.as_str()
+                    };
+                    let preferred = selected_id == id;
+                    let selected = preferred && active_mode == mode;
+                    let description = if selected {
+                        format!("{description} · Selected")
+                    } else if preferred {
+                        format!("{description} · System preference")
+                    } else {
+                        description.to_owned()
+                    };
+                    let click_id = id.clone();
+                    Some(components::preview_choice(
+                        key,
+                        &title,
+                        &description,
+                        miniature(candidate),
+                        selected,
+                        enabled.then(|| {
+                            Box::new(cx.listener(move |root, _, _, cx| {
+                                root.choose_theme(&click_id, polarity, cx)
+                            })) as _
+                        }),
+                        palette,
+                    ))
+                })
+                .collect();
+            let handle = &self.theme_scroll[index];
+            let step = ui_px(components::THEME_PREVIEW_WIDTH + M.compact);
+            let scroll_state = |handle: &gpui::ScrollHandle| {
+                let offset = handle.offset().x;
+                let maximum = handle.max_offset().x;
+                (maximum > px(0.), offset < px(0.), -offset < maximum)
+            };
+            let (overflow, can_previous, can_next) = scroll_state(handle);
+            let mut heading = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_px(M.compact))
                 .child(
                     TextRole::Control
                         .apply(div())
-                        .child(format!("{label} theme")),
-                )
+                        .child(format!("{label} themes")),
+                );
+            if overflow {
+                let buttons = [
+                    (-1., "previous", ActionIcon::ChevronLeft),
+                    (1., "next", ActionIcon::ChevronRight),
+                ]
+                .map(|(direction, action, icon)| {
+                    let description = format!("Show {action} {label} themes");
+                    let mut button = Button::new(
+                        SharedString::from(format!("themes-{label}-{action}")),
+                        &description,
+                        Tone::Standard,
+                    );
+                    let can_scroll = if direction < 0. {
+                        can_previous
+                    } else {
+                        can_next
+                    };
+                    if enabled && can_scroll {
+                        let handle = handle.clone();
+                        button.state = ActionState::Enabled(Box::new(cx.listener(
+                            move |root, _, window, cx| {
+                                if root.can_manage_themes() {
+                                    let x = (handle.offset().x - step * direction)
+                                        .clamp(-handle.max_offset().x, px(0.));
+                                    handle.set_offset(point(x, px(0.)));
+                                    window.refresh();
+                                    cx.notify();
+                                }
+                            },
+                        )));
+                    }
+                    button.render_icon(icon, palette, window)
+                });
+                heading = heading.child(div().flex().gap(ui_px(M.tight)).children(buttons));
+            }
+            choices = choices
+                .child(heading)
                 .child(
                     div()
+                        .on_children_prepainted({
+                            let handle = handle.clone();
+                            move |_, window, cx| {
+                                // The measured extent can change on resize, zoom, or reload.
+                                if scroll_state(&handle) != (overflow, can_previous, can_next) {
+                                    window.defer(cx, |window, _| window.refresh());
+                                }
+                            }
+                        })
                         .id(SharedString::from(format!("theme-group-{label}")))
-                        .role(gpui::Role::RadioGroup)
-                        .aria_label(format!("{label} theme"))
+                        .w_full()
+                        .min_w_0()
                         .flex()
-                        .flex_wrap()
                         .gap(ui_px(M.compact))
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(handle)
                         .children(cards),
                 )
                 .children(
@@ -409,6 +509,7 @@ impl ApolloRoot {
                         .map(|warning| components::inline_message(warning.clone(), palette)),
                 );
         }
+        gallery = gallery.child(choices);
         let custom = self
             .themes
             .entries()

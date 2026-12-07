@@ -480,6 +480,10 @@ impl ResolvedThemes {
             return false;
         }
         settings.set_theme_id(polarity, id);
+        settings.set_theme(match polarity {
+            ThemePolarity::Dark => ThemePreference::Dark,
+            ThemePolarity::Light => ThemePreference::Light,
+        });
         let resolved = Self::resolve(&self.entries, id, polarity);
         match polarity {
             ThemePolarity::Dark => self.dark = resolved,
@@ -584,9 +588,17 @@ mod tests {
         assert!(themes.import(&source).is_err());
         let mut themes = ResolvedThemes::load(&settings, Some(&path));
         assert_eq!(themes.entries()[1].name, "Graphite");
+        settings.set_theme(ThemePreference::System);
         assert!(themes.select(&mut settings, "graphite", ThemePolarity::Dark));
+        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.theme_id(ThemePolarity::Light), BUILTIN_THEME_ID);
         assert!(themes.select(&mut settings, "graphite", ThemePolarity::Light));
+        assert_eq!(settings.theme(), ThemePreference::Light);
+        assert_eq!(settings.theme_id(ThemePolarity::Dark), "graphite");
+        let before = settings.clone();
         assert!(!themes.select(&mut settings, "missing", ThemePolarity::Dark));
+        assert_eq!(settings, before);
+        settings.set_theme(ThemePreference::System);
         assert_eq!(
             themes
                 .effective(ThemePreference::System, false)

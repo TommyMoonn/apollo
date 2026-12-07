@@ -234,6 +234,7 @@ struct ApolloRoot {
     batch_start_focus: FocusHandle,
     batch_item_focus: HashMap<crate::app::BatchItemId, FocusHandle>,
     settings_scroll: gpui::ScrollHandle,
+    theme_scroll: [gpui::ScrollHandle; 2],
     settings_whole_page_scroll: Rc<Cell<bool>>,
     batch_scroll: gpui::ScrollHandle,
     batch_whole_page_scroll: Rc<Cell<bool>>,
@@ -412,6 +413,7 @@ impl ApolloRoot {
             batch_start_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_item_focus: HashMap::new(),
             settings_scroll: gpui::ScrollHandle::new(),
+            theme_scroll: std::array::from_fn(|_| gpui::ScrollHandle::new()),
             settings_whole_page_scroll: Rc::new(Cell::new(false)),
             batch_scroll: gpui::ScrollHandle::new(),
             batch_whole_page_scroll: Rc::new(Cell::new(true)),
@@ -907,6 +909,7 @@ impl ApolloRoot {
                 self.reload_themes();
                 self.theme_message = None;
                 self.settings_scroll = gpui::ScrollHandle::new();
+                self.theme_scroll = std::array::from_fn(|_| gpui::ScrollHandle::new());
                 self.settings_whole_page_scroll.set(false);
             }
             self.invalidate_drag();

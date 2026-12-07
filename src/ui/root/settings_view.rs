@@ -1,7 +1,7 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
 use gpui::{Context, Div, Stateful, Window, div, prelude::*, px, rgba};
 
-use crate::settings::{self, ReduceMotion, ThemePreference};
+use crate::settings::{self, ReduceMotion};
 use crate::ui::{
     self,
     components::{self, ActionIcon, ActionState, Button, Tone},
@@ -77,30 +77,6 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected = self.core.settings.theme();
-        let mut choices = Vec::with_capacity(3);
-        for (theme, label) in [
-            (ThemePreference::Dark, "Dark"),
-            (ThemePreference::Light, "Light"),
-            (ThemePreference::System, "System"),
-        ] {
-            let id = match theme {
-                ThemePreference::Dark => "theme-dark",
-                ThemePreference::Light => "theme-light",
-                ThemePreference::System => "theme-system",
-            };
-            let mut button = Button::new(id, label, Tone::Standard);
-            let callback = cx.listener(move |root, _, _, cx| {
-                root.set_theme_preference(theme, cx);
-            });
-            button.state = if selected == theme {
-                ActionState::Selected(Box::new(callback))
-            } else {
-                ActionState::Enabled(Box::new(callback))
-            };
-            choices.push(button.render(palette, window));
-        }
-
         let mut reset = Button::new("reset-appearance", "Reset appearance", Tone::Standard);
         if !self.core.settings.appearance_is_default() {
             reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
@@ -320,16 +296,6 @@ impl ApolloRoot {
         });
         self.typeface_picker
             .update(cx, |picker, cx| picker.sync(requested, palette, cx));
-        let theme_row = div()
-            .flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .justify_between()
-            .gap(ui_px(M.related))
-            .flex_wrap()
-            .child(TextRole::Body.apply(div()).child("Theme mode"))
-            .child(components::selector(choices));
         let typeface_row = div()
             .flex()
             .w_full()
@@ -362,7 +328,7 @@ impl ApolloRoot {
                 "Appearance",
                 [reset.render(palette, window)],
             ))
-            .child(section("Theme").child(theme_row).child(self.theme_gallery(palette, window, cx)))
+            .child(section("Theme").child(self.theme_gallery(palette, window, cx)))
             .child(section("Typography").child(typeface_row).child(font_size_row))
             .child(section("Geometry").child(ui_zoom_row).child(corner_radius_row))
             .child(section("Motion")
