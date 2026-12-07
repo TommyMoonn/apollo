@@ -3680,6 +3680,9 @@ impl ApolloRoot {
             })));
         }
 
+        let unit_width = components::text_width(window.text_system(), TextRole::Control, "px").max(
+            components::text_width(window.text_system(), TextRole::Control, "%"),
+        );
         let numeric_row = |label: &'static str,
                            value: u8,
                            spec: super::number::NumberSpec,
@@ -3689,6 +3692,7 @@ impl ApolloRoot {
             input.update(cx, |input, _| {
                 input.sync_number(i16::from(value), enabled, palette, window);
             });
+            let unit_separator = if spec.unit == "%" { "" } else { " " };
             div()
                 .flex()
                 .flex_wrap()
@@ -3705,20 +3709,31 @@ impl ApolloRoot {
                         .gap(ui_px(M.compact))
                         .child(TextRole::Body.apply(div()).child(label))
                         .child(
-                            TextRole::Secondary
+                            TextRole::Body
                                 .apply(div())
                                 .text_color(rgba(palette.secondary()))
-                                .child(format!("{}–{} {}", spec.minimum, spec.maximum, spec.unit)),
+                                .child(format!(
+                                    "({}–{}{unit_separator}{})",
+                                    spec.minimum, spec.maximum, spec.unit
+                                )),
                         ),
                 )
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(ui_px(M.tight))
                         .child(input.clone())
-                        .child(TextRole::Control.apply(div()).child(spec.unit)),
+                        .child(
+                            TextRole::Control
+                                .apply(div())
+                                .w(unit_width)
+                                .flex_shrink_0()
+                                .relative()
+                                .top(components::control_text_offset(window))
+                                .child(spec.unit),
+                        ),
                 )
         };
         let font_size_row = numeric_row(
