@@ -15,7 +15,7 @@ use crate::{
     native,
     settings::{self, ThemePolarity, ThemePreference},
     ui::{
-        components::{self, ActionIcon, ActionState, Button, Tone},
+        components::{self, ActionState, Button, IconRole, Tone},
         design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
     },
 };
@@ -581,14 +581,14 @@ impl ApolloRoot {
                     (
                         true,
                         "previous",
-                        ActionIcon::ChevronLeft,
+                        IconRole::Previous,
                         can_previous,
                         destination < -px(0.5),
                     ),
                     (
                         false,
                         "next",
-                        ActionIcon::ChevronRight,
+                        IconRole::Next,
                         can_next,
                         -destination < handle.max_offset().x - px(0.5),
                     ),

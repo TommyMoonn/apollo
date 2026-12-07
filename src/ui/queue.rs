@@ -462,7 +462,7 @@ pub(crate) fn failure_details(job: &QueuedJob) -> Option<String> {
 mod view {
     use super::*;
     use crate::ui::{
-        components::{self, ActionIcon, ActionState, Button, StatusIcon, Tone},
+        components::{self, ActionState, Button, IconRole, StatusIcon, Tone},
         design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
         shell,
     };
@@ -814,12 +814,12 @@ mod view {
                 None
             };
             let element = match action {
-                WaitingAction::Earlier => button.render_icon(ActionIcon::ArrowUp, palette, window),
-                WaitingAction::Later => button.render_icon(ActionIcon::ArrowDown, palette, window),
-                WaitingAction::Edit => {
-                    button.render_leading_icon(ActionIcon::Pencil, palette, window)
+                WaitingAction::Earlier => {
+                    button.render_icon(IconRole::MoveEarlier, palette, window)
                 }
-                WaitingAction::Remove => button.render_icon(ActionIcon::Trash, palette, window),
+                WaitingAction::Later => button.render_icon(IconRole::MoveLater, palette, window),
+                WaitingAction::Edit => button.render_leading_icon(IconRole::Edit, palette, window),
+                WaitingAction::Remove => button.render_icon(IconRole::Delete, palette, window),
             };
             let mut element = element.aria_label(format!(
                 "{} for {} ({})",
@@ -871,7 +871,7 @@ mod view {
             state => state,
         };
         let element = if action == FinishedAction::Reveal {
-            button.render_icon(ActionIcon::Folder, palette, window)
+            button.render_icon(IconRole::OpenFolder, palette, window)
         } else {
             button.render(palette, window)
         };

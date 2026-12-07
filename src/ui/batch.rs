@@ -26,7 +26,7 @@ mod view {
         app::batch::{BatchItemId, BatchReadiness, BatchSetupState},
         queue::QueuedOperation,
         ui::{
-            components::{self, ActionIcon, ActionState, Button, Tone},
+            components::{self, ActionState, Button, IconRole, Tone},
             design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
         },
     };
@@ -68,7 +68,7 @@ mod view {
                 })
                 .fold(ui_px(0.), |a, b| a.max(b));
             let edit = Button::new("measure-edit", EDIT, Tone::Standard)
-                .measured_width_with(window.text_system(), Some(ActionIcon::Pencil));
+                .measured_width_with(window.text_system(), Some(IconRole::Edit));
             let mut toggle = Button::new("measure-toggle", TOGGLES[0], Tone::Standard);
             toggle.alternate_labels = TOGGLES;
             let toggle = toggle.measured_width(window);
@@ -264,7 +264,7 @@ mod view {
                 None
             };
             let edit = edit
-                .render_leading_icon(ActionIcon::Pencil, palette, window)
+                .render_leading_icon(IconRole::Edit, palette, window)
                 .w(plan.edit)
                 .aria_label(format!("Edit settings for {}", name(&item.path)));
             let edit = if let Some(focus) = focus {

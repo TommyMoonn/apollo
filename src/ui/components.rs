@@ -1,10 +1,10 @@
 //! Shared stateless GPUI controls. Callbacks belong to the consuming view.
-use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, Animation, AnimationExt, App, AssetSource, Bounds, ClickEvent, Div, ElementId,
-    FocusHandle, Pixels, Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window,
-    WindowTextSystem, anchored, canvas, div, percentage, prelude::*, px, rgba, svg,
+    Anchor, Animation, AnimationExt, App, Bounds, ClickEvent, Div, ElementId, FocusHandle, Pixels,
+    Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem,
+    anchored, canvas, div, percentage, prelude::*, px, rgba, svg,
 };
 
 use super::design::{
@@ -19,53 +19,8 @@ pub enum Tone {
     Destructive,
 }
 
-/// Bundled glyphs for button icons.
-#[derive(Clone, Copy)]
-pub enum ActionIcon {
-    Back,
-    Settings,
-    Palette,
-    ChevronDown,
-    ArrowUp,
-    ArrowDown,
-    Pencil,
-    Trash,
-    Folder,
-    ChevronLeft,
-    ChevronRight,
-    ChevronsLeft,
-    ChevronsRight,
-    Play,
-    Pause,
-    Copy,
-    Minus,
-    Plus,
-}
-
-impl ActionIcon {
-    pub(super) fn path(self) -> &'static str {
-        match self {
-            Self::Back => "icons/arrow-left.svg",
-            Self::Settings => "icons/settings.svg",
-            Self::Palette => "icons/palette.svg",
-            Self::ChevronDown => "icons/chevron-down.svg",
-            Self::ArrowUp => "icons/arrow-up.svg",
-            Self::ArrowDown => "icons/arrow-down.svg",
-            Self::Pencil => "icons/pencil.svg",
-            Self::Trash => "icons/trash.svg",
-            Self::Folder => "icons/folder.svg",
-            Self::ChevronLeft => "icons/chevron-left.svg",
-            Self::ChevronRight => "icons/chevron-right.svg",
-            Self::ChevronsLeft => "icons/chevrons-left.svg",
-            Self::ChevronsRight => "icons/chevrons-right.svg",
-            Self::Play => "icons/play.svg",
-            Self::Pause => "icons/pause.svg",
-            Self::Copy => "icons/copy.svg",
-            Self::Minus => "icons/minus.svg",
-            Self::Plus => "icons/plus.svg",
-        }
-    }
-}
+pub use super::icons::IconRole;
+use super::icons::SPINNER_PATH;
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -124,7 +79,7 @@ impl<'a> Button<'a> {
     pub(super) fn measured_width_with(
         &self,
         text: &WindowTextSystem,
-        icon: Option<ActionIcon>,
+        icon: Option<IconRole>,
     ) -> Pixels {
         let icon_width = if icon.is_some() {
             M.icon_size + M.tight
@@ -145,7 +100,7 @@ impl<'a> Button<'a> {
     /// Text action with a leading glyph; uses the same sizing and focus contract.
     pub fn render_leading_icon(
         self,
-        icon: ActionIcon,
+        icon: IconRole,
         palette: Palette,
         window: &Window,
     ) -> Stateful<Div> {
@@ -157,7 +112,7 @@ impl<'a> Button<'a> {
     }
 
     /// Icon-only actions retain the same semantics and focus treatment as text buttons.
-    pub fn render_icon(self, icon: ActionIcon, palette: Palette, window: &Window) -> Stateful<Div> {
+    pub fn render_icon(self, icon: IconRole, palette: Palette, window: &Window) -> Stateful<Div> {
         let label = self.label.to_owned();
         with_tooltip(
             self.render_with_icon(palette, window, None, Some(icon), false, false),
@@ -169,7 +124,7 @@ impl<'a> Button<'a> {
     /// Square action inside a joined control whose outer border owns one pixel per edge.
     pub(super) fn render_joined_icon(
         self,
-        icon: ActionIcon,
+        icon: IconRole,
         palette: Palette,
         window: &Window,
     ) -> Stateful<Div> {
@@ -185,8 +140,8 @@ impl<'a> Button<'a> {
         self,
         palette: Palette,
         window: &Window,
-        icon: Option<ActionIcon>,
-        icon_only: Option<ActionIcon>,
+        icon: Option<IconRole>,
+        icon_only: Option<IconRole>,
         leading: bool,
         joined: bool,
     ) -> Stateful<Div> {
@@ -279,7 +234,7 @@ impl<'a> Button<'a> {
                     .text_color(rgba(foreground)),
             )
         } else {
-            let glyph = |icon: ActionIcon| {
+            let glyph = |icon: IconRole| {
                 svg()
                     .path(icon.path())
                     .size(ui_px(M.icon_size))
@@ -434,7 +389,7 @@ fn reserve_label_width(
 /// Icon and visible label share the regular action contract. Keep the label for keyboard and assistive access.
 pub fn icon_action(
     button: Button<'_>,
-    icon: ActionIcon,
+    icon: IconRole,
     palette: Palette,
     window: &Window,
 ) -> Stateful<Div> {
@@ -723,9 +678,9 @@ pub fn status(
                 .children(icon.map(|icon| {
                     svg()
                         .path(match icon {
-                            StatusIcon::Completed => "icons/check.svg",
-                            StatusIcon::Failed => "icons/x.svg",
-                            StatusIcon::Cancelled => "icons/minus.svg",
+                            StatusIcon::Completed => IconRole::Completed.path(),
+                            StatusIcon::Failed => IconRole::Failed.path(),
+                            StatusIcon::Cancelled => IconRole::Cancelled.path(),
                         })
                         .size(window.pixel_snap(ui_px(16.)))
                         .flex_shrink_0()
@@ -799,9 +754,9 @@ pub fn centered_state(
     palette: Palette,
 ) -> Div {
     let path = match icon {
-        StateIcon::Queue => "icons/list.svg",
-        StateIcon::Unavailable => "icons/info.svg",
-        StateIcon::Error => "icons/alert-circle.svg",
+        StateIcon::Queue => IconRole::Queue.path(),
+        StateIcon::Unavailable => IconRole::Unavailable.path(),
+        StateIcon::Error => IconRole::Error.path(),
     };
     centered_content(
         div()
@@ -826,126 +781,6 @@ pub fn centered_state(
             .child(inline_message(message, palette).text_center())
             .children(action.map(|action| div().mt(ui_px(M.tight)).child(action))),
     )
-}
-
-const SPINNER_PATH: &str = "icons/spinner.svg";
-
-/// Embed the application logo and bundled Lucide SVGs (see THIRD_PARTY_NOTICES.md).
-pub struct Assets;
-const EMBEDDED_ASSETS: &[(&str, &[u8])] = &[
-    (
-        "apollo-logo.png",
-        include_bytes!("../../assets/apollo-logo.png"),
-    ),
-    (
-        "icons/chevron-left.svg",
-        include_bytes!("../../assets/icons/chevron-left.svg"),
-    ),
-    (
-        "icons/chevron-right.svg",
-        include_bytes!("../../assets/icons/chevron-right.svg"),
-    ),
-    (
-        "icons/chevrons-left.svg",
-        include_bytes!("../../assets/icons/chevrons-left.svg"),
-    ),
-    (
-        "icons/chevrons-right.svg",
-        include_bytes!("../../assets/icons/chevrons-right.svg"),
-    ),
-    (
-        "icons/play.svg",
-        include_bytes!("../../assets/icons/play.svg"),
-    ),
-    (
-        "icons/pause.svg",
-        include_bytes!("../../assets/icons/pause.svg"),
-    ),
-    (
-        "icons/copy.svg",
-        include_bytes!("../../assets/icons/copy.svg"),
-    ),
-    (
-        "icons/check.svg",
-        include_bytes!("../../assets/icons/check.svg"),
-    ),
-    ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
-    (
-        "icons/plus.svg",
-        include_bytes!("../../assets/icons/plus.svg"),
-    ),
-    (
-        "icons/minus.svg",
-        include_bytes!("../../assets/icons/minus.svg"),
-    ),
-    (
-        "icons/list.svg",
-        include_bytes!("../../assets/icons/list.svg"),
-    ),
-    (
-        "icons/info.svg",
-        include_bytes!("../../assets/icons/info.svg"),
-    ),
-    (
-        "icons/alert-circle.svg",
-        include_bytes!("../../assets/icons/alert-circle.svg"),
-    ),
-    (
-        SPINNER_PATH,
-        include_bytes!("../../assets/icons/spinner.svg"),
-    ),
-    (
-        "icons/arrow-left.svg",
-        include_bytes!("../../assets/icons/arrow-left.svg"),
-    ),
-    (
-        "icons/palette.svg",
-        include_bytes!("../../assets/icons/palette.svg"),
-    ),
-    (
-        "icons/settings.svg",
-        include_bytes!("../../assets/icons/settings.svg"),
-    ),
-    (
-        "icons/chevron-down.svg",
-        include_bytes!("../../assets/icons/chevron-down.svg"),
-    ),
-    (
-        "icons/folder.svg",
-        include_bytes!("../../assets/icons/folder.svg"),
-    ),
-    (
-        "icons/trash.svg",
-        include_bytes!("../../assets/icons/trash.svg"),
-    ),
-    (
-        "icons/pencil.svg",
-        include_bytes!("../../assets/icons/pencil.svg"),
-    ),
-    (
-        "icons/arrow-down.svg",
-        include_bytes!("../../assets/icons/arrow-down.svg"),
-    ),
-    (
-        "icons/arrow-up.svg",
-        include_bytes!("../../assets/icons/arrow-up.svg"),
-    ),
-];
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(EMBEDDED_ASSETS
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
-    }
-
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(EMBEDDED_ASSETS
-            .iter()
-            .filter(|(name, _)| name.starts_with(path))
-            .map(|(name, _)| (*name).into())
-            .collect())
-    }
 }
 
 /// Only the rotation changes; the static icon has the same size and meaning.
@@ -1179,7 +1014,7 @@ pub(super) fn warning_indicator(role: TextRole, palette: Palette, window: &Windo
         .justify_center()
         .child(
             svg()
-                .path("icons/alert-circle.svg")
+                .path(IconRole::Warning.path())
                 .size(window.pixel_snap(ui_px(16.)))
                 .flex_shrink_0()
                 .relative()

@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::{
-    components::{self, ActionIcon, ActionState, Button, Tone},
+    components::{self, ActionState, Button, IconRole, Tone},
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
 };
 
@@ -223,7 +223,7 @@ impl Render for Dropdown {
                 cx.listener(|view, _, window, cx| view.toggle(window, cx)),
             ));
         }
-        let trigger = components::icon_action(trigger, ActionIcon::ChevronDown, palette, window)
+        let trigger = components::icon_action(trigger, IconRole::Expand, palette, window)
             .role(Role::ComboBox)
             .aria_label(format!("{}: {}", self.name, self.labels[self.selected]))
             .aria_expanded(open)

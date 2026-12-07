@@ -1,7 +1,7 @@
 //! Single-line native text input for operation filenames and numeric fields. GPUI owns IME delivery.
 use super::{
     audio_mix::GAIN_SPEC,
-    components::{self, ActionIcon, ActionState, Button, Tone},
+    components::{self, ActionState, Button, IconRole, Tone},
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     number::NumberSpec,
 };
@@ -824,11 +824,11 @@ impl Render for TextInput {
             .border_color(rgba(palette.border()))
             .bg(rgba(palette.control))
             .overflow_hidden()
-            .child(decrement.render_joined_icon(ActionIcon::Minus, palette, window))
+            .child(decrement.render_joined_icon(IconRole::Decrease, palette, window))
             .child(divider())
             .child(div().w(width).flex_shrink_0().child(field.min_h(height)))
             .child(divider())
-            .child(increment.render_joined_icon(ActionIcon::Plus, palette, window))
+            .child(increment.render_joined_icon(IconRole::Increase, palette, window))
             .into_any_element()
     }
 }

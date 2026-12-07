@@ -310,6 +310,7 @@ impl ApolloRoot {
         super::design::apply_ui_zoom(preferences.ui_zoom());
         super::design::apply_corner_radius(preferences.corner_radius());
         super::design::apply_density(preferences.interface_density());
+        super::icons::apply_pack(preferences.icon_pack());
         let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
         cx.set_reduce_motion(reduced);
         super::design::apply_motion(preferences.animation_speed(), reduced);
@@ -2069,7 +2070,7 @@ impl ApolloRoot {
             FrameStep::Ten,
         ];
         const STEP_LABELS: [&str; 5] = ["1 frame", "2 frames", "5 frames", "10 frames", "Custom"];
-        use components::ActionIcon;
+        use components::IconRole;
         let step = editor.selection.step();
         let step_index = STEPS.iter().position(|&choice| choice == step).unwrap_or(4);
         let custom_selected = step_index == 4;
@@ -2084,25 +2085,25 @@ impl ApolloRoot {
         let step_buttons = [
             (
                 "frame-previous-quick",
-                ActionIcon::ChevronsLeft,
+                IconRole::JumpBackward,
                 FrameDirection::Previous,
                 step.tenfold(),
             ),
             (
                 "frame-previous",
-                ActionIcon::ChevronLeft,
+                IconRole::Previous,
                 FrameDirection::Previous,
                 Some(step),
             ),
             (
                 "frame-next",
-                ActionIcon::ChevronRight,
+                IconRole::Next,
                 FrameDirection::Next,
                 Some(step),
             ),
             (
                 "frame-next-quick",
-                ActionIcon::ChevronsRight,
+                IconRole::JumpForward,
                 FrameDirection::Next,
                 step.tenfold(),
             ),
@@ -2359,9 +2360,9 @@ impl ApolloRoot {
         }
         let play = play.render_icon(
             if playing {
-                ActionIcon::Pause
+                IconRole::Pause
             } else {
-                ActionIcon::Play
+                IconRole::Play
             },
             palette,
             window,
@@ -3326,7 +3327,7 @@ impl ApolloRoot {
                         })));
                 }
                 actions.push(
-                    copy.render_leading_icon(components::ActionIcon::Copy, palette, window)
+                    copy.render_leading_icon(components::IconRole::Copy, palette, window)
                         .aria_label("Copy frame")
                         .when(status == FrameCopyStatus::Copied, |button| {
                             button.aria_description("Copied")
@@ -3717,6 +3718,7 @@ impl ApolloRoot {
         self.refresh_os_motion(window, cx);
         super::design::apply_corner_radius(self.core.settings.corner_radius());
         super::design::apply_density(self.core.settings.interface_density());
+        super::icons::apply_pack(self.core.settings.icon_pack());
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
         super::design::apply_font_size(self.core.settings.font_size());
         super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
@@ -4181,7 +4183,7 @@ impl Render for ApolloRoot {
                             root.close_source(window, cx);
                         })));
                 }
-                let close = close.render_icon(components::ActionIcon::Back, palette, window);
+                let close = close.render_icon(components::IconRole::Back, palette, window);
                 let selector = components::selector(Operation::ALL.map(|operation| {
                     let mut button =
                         Button::new(operation.label(), operation.label(), Tone::Standard);
@@ -4250,7 +4252,7 @@ impl Render for ApolloRoot {
                     add
                 };
                 let identity = shell::header_row(
-                    Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                    Some(back.render_icon(components::IconRole::Back, palette, window)),
                     "Batch setup",
                     TextRole::PageTitle,
                     None,
@@ -4314,7 +4316,7 @@ impl Render for ApolloRoot {
                             })));
                     }
                     let defaults = defaults
-                        .render_leading_icon(components::ActionIcon::Pencil, palette, window)
+                        .render_leading_icon(components::IconRole::Edit, palette, window)
                         .when(can_configure, |button| {
                             button.track_focus(&self.batch_defaults_focus)
                         });
@@ -4553,7 +4555,7 @@ impl Render for ApolloRoot {
                 } else {
                     None
                 };
-                let back = back.render_icon(components::ActionIcon::Back, palette, window);
+                let back = back.render_icon(components::IconRole::Back, palette, window);
                 let back = if self.can_navigate() {
                     back.track_focus(&self.queue_back_focus)
                 } else {
@@ -4621,7 +4623,7 @@ impl Render for ApolloRoot {
             }
             NavigationState::Settings { .. } => (
                 self.settings_header(
-                    back.render_icon(components::ActionIcon::Back, palette, window),
+                    back.render_icon(components::IconRole::Back, palette, window),
                     palette,
                 ),
                 self.settings_surface(palette, window, cx),
@@ -4638,7 +4640,7 @@ impl Render for ApolloRoot {
                 });
                 let header = shell::header(
                     shell::header_row(
-                        Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                        Some(back.render_icon(components::IconRole::Back, palette, window)),
                         "Edit settings",
                         TextRole::PageTitle,
                         subtitle,
@@ -4695,7 +4697,7 @@ impl Render for ApolloRoot {
                 });
                 let header = shell::header(
                     shell::header_row(
-                        Some(back.render_icon(components::ActionIcon::Back, palette, window)),
+                        Some(back.render_icon(components::IconRole::Back, palette, window)),
                         if shared {
                             "Edit shared settings"
                         } else {
@@ -5044,7 +5046,7 @@ pub fn run() -> ExitCode {
     let failed = Rc::new(Cell::new(false));
     let startup_failed = Rc::clone(&failed);
     gpui_platform::application()
-        .with_assets(components::Assets)
+        .with_assets(super::icons::Assets)
         .run(move |cx: &mut App| {
             // Respect the OS text-smoothing preference instead of forcing ClearType.
             cx.set_text_rendering_mode(TextRenderingMode::PlatformDefault);

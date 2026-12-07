@@ -4,7 +4,7 @@ use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba};
 use crate::settings::{self, InterfaceDensity, ReduceMotion};
 use crate::ui::{
     self,
-    components::{self, ActionIcon, ActionState, Button, Tone},
+    components::{self, ActionState, Button, IconRole, Tone},
     design::{
         DensityMetrics, METRICS as M, Palette, RadiusChoice, TextRole, preview_radius_px,
         radius_px, ui_px,
@@ -231,12 +231,12 @@ impl ApolloRoot {
         let border = ui_px(M.rule);
         let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
         let named_width =
-            appearance.measured_width_with(window.text_system(), Some(ActionIcon::Palette));
+            appearance.measured_width_with(window.text_system(), Some(IconRole::Appearance));
         let clearance = appearance.minimum_height() + 2. * (padding + border) + ui_px(M.tight);
         let tab = if named_width + 2. * (padding + border) <= available {
-            appearance.render_leading_icon(ActionIcon::Palette, palette, window)
+            appearance.render_leading_icon(IconRole::Appearance, palette, window)
         } else {
-            appearance.render_icon(ActionIcon::Palette, palette, window)
+            appearance.render_icon(IconRole::Appearance, palette, window)
         }
         .role(gpui::Role::Tab)
         .aria_selected(true);

@@ -75,7 +75,7 @@ mod view {
 
     use super::FamilyList;
     use crate::ui::{
-        components::{self, ActionIcon, ActionState, Button, Tone},
+        components::{self, ActionState, Button, IconRole, Tone},
         design::{METRICS as M, Palette, radius_px, ui_px},
         dropdown::menu_option,
         text_input::{Changed, TextInput},
@@ -382,7 +382,7 @@ mod view {
             button.state = ActionState::Enabled(Box::new(cx.listener(|picker, _, window, cx| {
                 picker.toggle(window, cx);
             })));
-            let trigger = components::icon_action(button, ActionIcon::ChevronDown, palette, window)
+            let trigger = components::icon_action(button, IconRole::Expand, palette, window)
                 .role(Role::ComboBox)
                 .aria_label(format!("Typeface: {}", self.selected))
                 .aria_expanded(open)

@@ -363,6 +363,32 @@ where
     })
 }
 
+/// Stable preference IDs are independent of which packs are currently shipped.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum IconPackPreference {
+    #[default]
+    Lucide,
+    Tabler,
+    Phosphor,
+    Iconoir,
+    Reicon,
+}
+
+fn deserialize_icon_pack<'de, D>(deserializer: D) -> Result<IconPackPreference, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("tabler") => IconPackPreference::Tabler,
+        Some("phosphor") => IconPackPreference::Phosphor,
+        Some("iconoir") => IconPackPreference::Iconoir,
+        Some("reicon") => IconPackPreference::Reicon,
+        _ => IconPackPreference::Lucide,
+    })
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
@@ -381,6 +407,8 @@ pub(crate) struct AppSettings {
     corner_radius: CornerRadius,
     #[serde(default, deserialize_with = "deserialize_interface_density")]
     interface_density: InterfaceDensity,
+    #[serde(default, deserialize_with = "deserialize_icon_pack")]
+    icon_pack: IconPackPreference,
     #[serde(default, deserialize_with = "deserialize_animation_speed")]
     animation_speed: AnimationSpeed,
     #[serde(default, deserialize_with = "deserialize_reduce_motion")]
@@ -481,6 +509,11 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn icon_pack(&self) -> IconPackPreference {
+        self.icon_pack
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn animation_speed(&self) -> u8 {
         self.animation_speed.0
     }
@@ -539,6 +572,7 @@ impl AppSettings {
             && self.ui_zoom == UiZoom::default()
             && self.corner_radius == CornerRadius::default()
             && self.interface_density == InterfaceDensity::default()
+            && self.icon_pack == IconPackPreference::default()
             && self.animation_speed == AnimationSpeed::default()
             && self.reduce_motion == ReduceMotion::default()
             && self.window_opacity == WindowOpacity::default()
@@ -554,6 +588,7 @@ impl AppSettings {
         self.ui_zoom = UiZoom::default();
         self.corner_radius = CornerRadius::default();
         self.interface_density = InterfaceDensity::default();
+        self.icon_pack = IconPackPreference::default();
         self.animation_speed = AnimationSpeed::default();
         self.reduce_motion = ReduceMotion::default();
         self.window_opacity = WindowOpacity::default();
@@ -647,7 +682,10 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppSettings, BackgroundMode, ReduceMotion, ThemePreference, WindowBackground};
+    use super::{
+        AppSettings, BackgroundMode, IconPackPreference, ReduceMotion, ThemePreference,
+        WindowBackground,
+    };
     use std::{fs, path::Path};
 
     #[test]
@@ -1012,6 +1050,7 @@ mod tests {
                 "ui_zoom": 100,
                 "corner_radius": 4,
                 "interface_density": "standard",
+                "icon_pack": "lucide",
                 "animation_speed": 100,
                 "reduce_motion": "system",
                 "window_opacity": 100,
@@ -1019,6 +1058,61 @@ mod tests {
                 "last_output_directory": output,
             })
         );
+    }
+
+    #[test]
+    fn icon_pack_preferences_round_trip_and_reset_without_losing_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (id, preference) in [
+            ("lucide", IconPackPreference::Lucide),
+            ("tabler", IconPackPreference::Tabler),
+            ("phosphor", IconPackPreference::Phosphor),
+            ("iconoir", IconPackPreference::Iconoir),
+            ("reicon", IconPackPreference::Reicon),
+        ] {
+            let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "icon_pack": id,
+            }))
+            .unwrap();
+            assert_eq!(settings.icon_pack(), preference);
+            assert_eq!(
+                settings.appearance_is_default(),
+                preference == IconPackPreference::Lucide
+            );
+            settings.remember_source(&dir.path().join("clip.mp4"));
+            settings.save(&path).unwrap();
+            let (mut restored, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(restored, settings);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(json["icon_pack"], id);
+            restored.reset_appearance();
+            assert_eq!(restored.icon_pack(), IconPackPreference::Lucide);
+            assert!(restored.appearance_is_default());
+            assert_eq!(restored.source_directory(), Some(dir.path().to_owned()));
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_icon_pack_preserves_other_preferences() {
+        for value in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!(42)),
+            Some(serde_json::json!("unknown")),
+            Some(serde_json::json!("../lucide")),
+        ] {
+            let mut json = serde_json::json!({"theme": "light", "font_size": 18});
+            if let Some(value) = value {
+                json["icon_pack"] = value;
+            }
+            let settings: AppSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(settings.icon_pack(), IconPackPreference::Lucide);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+            assert_eq!(settings.font_size(), 18);
+        }
     }
 
     #[test]

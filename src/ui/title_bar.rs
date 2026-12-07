@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use super::{
-    components::{self, ActionIcon, ActionState},
+    components::{self, ActionState, IconRole},
     design::{METRICS as M, Palette},
 };
 
@@ -114,7 +114,7 @@ fn settings_button(state: ActionState, palette: Palette, foreground: u32) -> Sta
         .border_color(rgba(0x00000000))
         .child(
             svg()
-                .path(ActionIcon::Settings.path())
+                .path(IconRole::Settings.path())
                 .size(px(16.))
                 .text_color(rgba(if enabled {
                     foreground
