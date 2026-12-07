@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "gruvbox-light",
+  "name": "Gruvbox Light",
+  "author": "morhetz",
+  "variants": {
+    "light": {
+      "base": "light",
+      "colors": {
+        "background": "#FBF1C7",
+        "foreground": "#3C3836",
+        "secondary_foreground": "#504945",
+        "faint_foreground": "#7C6F64",
+        "disabled_foreground": "#9C907D",
+        "control_surface": "#F2E5BC",
+        "control_hover": "#E7DBB4",
+        "control_pressed": "#DCD0AC",
+        "popover": "#F9F5D7",
+        "accent": "#076678",
+        "accent_foreground": "#FBF1C7",
+        "accent_hover": "#0C6171",
+        "accent_pressed": "#125D6B",
+        "progress": "#076678",
+        "track": "#3C3836",
+        "border": "#3C3836",
+        "separator": "#3C3836",
+        "caption_separator": "#3C3836",
+        "selection": "#076678",
+        "hover": "#3C3836",
+        "pressed": "#3C3836",
+        "destructive_border": "#9D0006",
+        "status_positive": "#79740E",
+        "status_negative": "#9D0006",
+        "status_pending": "#AF3A03",
+        "modal_scrim": "#2E3440"
+      }
+    }
+  }
+}

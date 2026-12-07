@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "nord-dark",
+  "name": "Nord Dark",
+  "author": "Sven Greb",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#2E3440",
+        "foreground": "#ECEFF4",
+        "secondary_foreground": "#D8DEE9",
+        "faint_foreground": "#7B88A1",
+        "disabled_foreground": "#687389",
+        "control_surface": "#3B4252",
+        "control_hover": "#464C5C",
+        "control_pressed": "#505765",
+        "popover": "#2E3440",
+        "accent": "#88C0D0",
+        "accent_foreground": "#2E3440",
+        "accent_hover": "#92C5D4",
+        "accent_pressed": "#9CC9D7",
+        "progress": "#88C0D0",
+        "track": "#ECEFF4",
+        "border": "#ECEFF4",
+        "separator": "#ECEFF4",
+        "caption_separator": "#ECEFF4",
+        "selection": "#88C0D0",
+        "hover": "#ECEFF4",
+        "pressed": "#ECEFF4",
+        "destructive_border": "#C0656E",
+        "status_positive": "#A3BE8C",
+        "status_negative": "#C0656E",
+        "status_pending": "#EBCB8B",
+        "modal_scrim": "#000000"
+      }
+    }
+  }
+}

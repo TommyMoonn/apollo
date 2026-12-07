@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "rose-pine-dawn",
+  "name": "Rosé Pine Dawn",
+  "author": "mvllow",
+  "variants": {
+    "light": {
+      "base": "light",
+      "colors": {
+        "background": "#FAF4ED",
+        "foreground": "#464261",
+        "secondary_foreground": "#5E5A78",
+        "faint_foreground": "#9893A5",
+        "disabled_foreground": "#B0ABB7",
+        "control_surface": "#F2E9E1",
+        "control_hover": "#E8DFD9",
+        "control_pressed": "#DDD5D2",
+        "popover": "#FFFAF3",
+        "accent": "#286983",
+        "accent_foreground": "#FAF4ED",
+        "accent_hover": "#2B6580",
+        "accent_pressed": "#2E617C",
+        "progress": "#286983",
+        "track": "#464261",
+        "border": "#464261",
+        "separator": "#464261",
+        "caption_separator": "#464261",
+        "selection": "#286983",
+        "hover": "#464261",
+        "pressed": "#464261",
+        "destructive_border": "#B4637A",
+        "status_positive": "#56939E",
+        "status_negative": "#B4637A",
+        "status_pending": "#B47F43",
+        "modal_scrim": "#2E3440"
+      }
+    }
+  }
+}

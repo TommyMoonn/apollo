@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "rose-pine-main",
+  "name": "Rosé Pine",
+  "author": "mvllow",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#191724",
+        "foreground": "#E0DEF4",
+        "secondary_foreground": "#A7A4BF",
+        "faint_foreground": "#6E6A86",
+        "disabled_foreground": "#59556E",
+        "control_surface": "#26233A",
+        "control_hover": "#312E45",
+        "control_pressed": "#3C3950",
+        "popover": "#1F1D2E",
+        "accent": "#EBBCBA",
+        "accent_foreground": "#191724",
+        "accent_hover": "#EABFC0",
+        "accent_pressed": "#E9C3C6",
+        "progress": "#EBBCBA",
+        "track": "#E0DEF4",
+        "border": "#E0DEF4",
+        "separator": "#E0DEF4",
+        "caption_separator": "#E0DEF4",
+        "selection": "#EBBCBA",
+        "hover": "#E0DEF4",
+        "pressed": "#E0DEF4",
+        "destructive_border": "#EB6F92",
+        "status_positive": "#9CCFD8",
+        "status_negative": "#EB6F92",
+        "status_pending": "#F6C177",
+        "modal_scrim": "#000000"
+      }
+    }
+  }
+}

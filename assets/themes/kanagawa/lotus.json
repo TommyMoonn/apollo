@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "kanagawa-lotus",
+  "name": "Kanagawa Lotus",
+  "author": "Tommaso Laurenzi",
+  "variants": {
+    "light": {
+      "base": "light",
+      "colors": {
+        "background": "#F2ECBC",
+        "foreground": "#43436C",
+        "secondary_foreground": "#535364",
+        "faint_foreground": "#8A8980",
+        "disabled_foreground": "#A4A28F",
+        "control_surface": "#E5DDB0",
+        "control_hover": "#DBD4AC",
+        "control_pressed": "#D2CBA8",
+        "popover": "#F2ECBC",
+        "accent": "#4C6698",
+        "accent_foreground": "#F2ECBC",
+        "accent_hover": "#4B6294",
+        "accent_pressed": "#4A5F8F",
+        "progress": "#4C6698",
+        "track": "#43436C",
+        "border": "#43436C",
+        "separator": "#43436C",
+        "caption_separator": "#43436C",
+        "selection": "#4C6698",
+        "hover": "#43436C",
+        "pressed": "#43436C",
+        "destructive_border": "#C84053",
+        "status_positive": "#6F894E",
+        "status_negative": "#C84053",
+        "status_pending": "#836F4A",
+        "modal_scrim": "#2E3440"
+      }
+    }
+  }
+}

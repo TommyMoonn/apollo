@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "catppuccin-latte",
+  "name": "Catppuccin Latte",
+  "author": "Catppuccin",
+  "variants": {
+    "light": {
+      "base": "light",
+      "colors": {
+        "background": "#EFF1F5",
+        "foreground": "#4C4F69",
+        "secondary_foreground": "#585B74",
+        "faint_foreground": "#8C8FA1",
+        "disabled_foreground": "#A5A8B6",
+        "control_surface": "#E6E9EF",
+        "control_hover": "#DDE0E7",
+        "control_pressed": "#D4D7DF",
+        "popover": "#EFF1F5",
+        "accent": "#8839EF",
+        "accent_foreground": "#EFF1F5",
+        "accent_hover": "#823BE2",
+        "accent_pressed": "#7C3DD4",
+        "progress": "#8839EF",
+        "track": "#4C4F69",
+        "border": "#4C4F69",
+        "separator": "#4C4F69",
+        "caption_separator": "#4C4F69",
+        "selection": "#8839EF",
+        "hover": "#4C4F69",
+        "pressed": "#4C4F69",
+        "destructive_border": "#D20F39",
+        "status_positive": "#419A2F",
+        "status_negative": "#D20F39",
+        "status_pending": "#B47C33",
+        "modal_scrim": "#2E3440"
+      }
+    }
+  }
+}

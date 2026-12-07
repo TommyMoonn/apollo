@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "nord-light",
+  "name": "Nord Light",
+  "author": "Sven Greb",
+  "variants": {
+    "light": {
+      "base": "light",
+      "colors": {
+        "background": "#ECEFF4",
+        "foreground": "#2E3440",
+        "secondary_foreground": "#434C5E",
+        "faint_foreground": "#7B88A1",
+        "disabled_foreground": "#97A2B6",
+        "control_surface": "#E5E9F0",
+        "control_hover": "#DADEE5",
+        "control_pressed": "#CFD3DB",
+        "popover": "#ECEFF4",
+        "accent": "#506B8D",
+        "accent_foreground": "#ECEFF4",
+        "accent_hover": "#4D6685",
+        "accent_pressed": "#49607E",
+        "progress": "#506B8D",
+        "track": "#2E3440",
+        "border": "#2E3440",
+        "separator": "#2E3440",
+        "caption_separator": "#2E3440",
+        "selection": "#506B8D",
+        "hover": "#2E3440",
+        "pressed": "#2E3440",
+        "destructive_border": "#BF616A",
+        "status_positive": "#788B70",
+        "status_negative": "#BF616A",
+        "status_pending": "#B17767",
+        "modal_scrim": "#2E3440"
+      }
+    }
+  }
+}

@@ -1,5 +1,13 @@
 //! Local theme actions and palette-driven miniature previews.
-use gpui::{Context, Div, SharedString, Window, div, point, prelude::*, px, rgba};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    Context, Div, Pixels, ScrollHandle, SharedString, Window, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, rgba,
+};
 
 use crate::{
     app::{
@@ -10,14 +18,56 @@ use crate::{
         },
     },
     native,
-    settings::{self, BUILTIN_THEME_ID, ThemePolarity, ThemePreference},
+    settings::{self, ThemePolarity, ThemePreference},
     ui::{
         components::{self, ActionIcon, ActionState, Button, Tone},
-        design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
+        design::{
+            METRICS as M, Palette, TextRole, effective_motion, radius_px, themes::ResolvedThemes,
+            ui_px,
+        },
     },
 };
 
 use super::{ApolloRoot, native_window_appearance};
+
+#[derive(Default)]
+pub(super) struct ThemeCarousel {
+    handle: ScrollHandle,
+    animation: Option<Rc<ScrollMotion>>,
+}
+
+struct ScrollMotion {
+    from: Pixels,
+    target: Pixels,
+    started: Instant,
+    duration: Duration,
+}
+
+impl ThemeCarousel {
+    fn edges(handle: &ScrollHandle) -> (bool, bool) {
+        let offset = handle.offset().x;
+        let maximum = handle.max_offset().x;
+        (offset < -px(0.5), -offset < maximum - px(0.5))
+    }
+
+    fn destination(&self) -> Pixels {
+        self.animation
+            .as_ref()
+            .map_or_else(|| self.handle.offset().x, |motion| motion.target)
+    }
+}
+
+// Paint-only hint: do not occlude mouse or scroll events on the cards beneath it.
+fn edge_fade(left: bool, palette: Palette) -> Div {
+    let color = rgba(palette.background);
+    let fade = linear_gradient(
+        if left { 90. } else { 270. },
+        linear_color_stop(color, 0.),
+        linear_color_stop(color.alpha(0.), 1.),
+    );
+    let edge = div().absolute().top_0().bottom_0().w(ui_px(32.)).bg(fade);
+    if left { edge.left_0() } else { edge.right_0() }
+}
 
 fn polarity_label(polarity: ThemePolarity) -> &'static str {
     match polarity {
@@ -129,6 +179,85 @@ fn miniature(palette: Palette) -> Div {
 }
 
 impl ApolloRoot {
+    fn scroll_theme_gallery(
+        &mut self,
+        index: usize,
+        direction: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_manage_themes() {
+            return;
+        }
+        let carousel = &mut self.theme_scroll[index];
+        let from = carousel.handle.offset().x;
+        let step = carousel.handle.bounds().size.width * 0.75;
+        let target = (carousel.destination() - step * direction)
+            .clamp(-carousel.handle.max_offset().x, px(0.));
+        if carousel.animation.is_some() && target == carousel.destination() {
+            return;
+        }
+        let duration = Duration::from_millis(effective_motion().detail_ms);
+        if duration.is_zero() || from == target {
+            carousel.animation = None;
+            carousel.handle.set_offset(point(target, px(0.)));
+            window.refresh();
+            cx.notify();
+            return;
+        }
+        let motion = Rc::new(ScrollMotion {
+            from,
+            target,
+            started: Instant::now(),
+            duration,
+        });
+        carousel.animation = Some(motion.clone());
+        cx.on_next_frame(window, move |root, window, cx| {
+            root.advance_theme_scroll(index, motion, window, cx)
+        });
+    }
+
+    fn advance_theme_scroll(
+        &mut self,
+        index: usize,
+        motion: Rc<ScrollMotion>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let enabled = self.can_manage_themes();
+        let carousel = &mut self.theme_scroll[index];
+        // A new arrow press, a native scroll, or leaving Settings supersedes the old motion.
+        if !carousel
+            .animation
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, &motion))
+        {
+            return;
+        }
+        if !enabled {
+            carousel.animation = None;
+            return;
+        }
+        let progress = if effective_motion().detail_ms == 0 {
+            1.
+        } else {
+            (motion.started.elapsed().as_secs_f32() / motion.duration.as_secs_f32()).min(1.)
+        };
+        let eased = 1. - (1. - progress).powi(3);
+        let target = motion.target.clamp(-carousel.handle.max_offset().x, px(0.));
+        let offset = (motion.from + (target - motion.from) * eased)
+            .clamp(-carousel.handle.max_offset().x, px(0.));
+        carousel.handle.set_offset(point(offset, px(0.)));
+        if progress >= 1. {
+            carousel.animation = None;
+        } else {
+            cx.on_next_frame(window, move |root, window, cx| {
+                root.advance_theme_scroll(index, motion, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn reload_themes(&mut self) {
         if self.settings_path.is_none() {
             self.settings_path = settings::settings_path().ok();
@@ -226,7 +355,13 @@ impl ApolloRoot {
     }
 
     fn confirm_theme_removal(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_manage_themes() || id == BUILTIN_THEME_ID {
+        if !self.can_manage_themes()
+            || !self
+                .themes
+                .entries()
+                .iter()
+                .any(|entry| entry.id == id && !entry.is_bundled())
+        {
             return;
         }
         self.previous_focus = window.focused(cx);
@@ -316,15 +451,14 @@ impl ApolloRoot {
             })));
         }
         gallery = gallery
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(ui_px(M.compact))
-                    .child(import.render(palette, window))
-                    .child(reveal.render(palette, window))
-                    .child(reload.render(palette, window)),
-            )
+            .child(components::section_header(
+                "Theme",
+                [
+                    import.render(palette, window),
+                    reveal.render(palette, window),
+                    reload.render(palette, window),
+                ],
+            ))
             .children(
                 self.theme_message
                     .as_ref()
@@ -337,41 +471,51 @@ impl ApolloRoot {
                     .map(|warning| components::inline_message(warning.clone(), palette)),
             );
         let active_mode = self.core.settings.theme();
-        let system_preview = div()
-            .flex()
-            .w_full()
-            .gap(ui_px(M.tight))
-            .children([false, true].map(|light| {
-                div().flex_1().min_w_0().child(miniature(
-                    self.themes
-                        .effective(ThemePreference::System, light)
-                        .palette,
-                ))
-            }));
+        let follows_system = active_mode == ThemePreference::System;
+        let system_switch = components::toggle_switch(
+            "theme-system",
+            "Follow system appearance",
+            follows_system,
+            if enabled {
+                Some(Box::new(cx.listener(|root, _, window, cx| {
+                    if root.can_manage_themes() {
+                        let mode = if root.core.settings.theme() == ThemePreference::System {
+                            match ThemePreference::System
+                                .polarity(window.appearance() == gpui::WindowAppearance::Light)
+                            {
+                                ThemePolarity::Dark => ThemePreference::Dark,
+                                ThemePolarity::Light => ThemePreference::Light,
+                            }
+                        } else {
+                            ThemePreference::System
+                        };
+                        root.set_theme_preference(mode, cx);
+                    }
+                })))
+            } else {
+                None
+            },
+            palette,
+        );
+        gallery = gallery.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_px(M.compact))
+                .child(
+                    TextRole::Body
+                        .apply(div())
+                        .child("Follow system appearance"),
+                )
+                .child(system_switch),
+        );
         let mut choices = div()
-            .id("theme-choices")
-            .role(gpui::Role::RadioGroup)
-            .aria_label("Theme")
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.related))
-            .child(components::preview_choice(
-                "theme-system",
-                "System",
-                "Follow Windows appearance",
-                system_preview,
-                active_mode == ThemePreference::System,
-                enabled.then(|| {
-                    Box::new(cx.listener(|root, _, _, cx| {
-                        if root.can_manage_themes() {
-                            root.set_theme_preference(ThemePreference::System, cx);
-                        }
-                    })) as _
-                }),
-                palette,
-            ));
+            .gap(ui_px(M.related));
         for (index, polarity) in [ThemePolarity::Dark, ThemePolarity::Light]
             .into_iter()
             .enumerate()
@@ -390,19 +534,19 @@ impl ApolloRoot {
                 .filter_map(|entry| {
                     let candidate = entry.palette(polarity)?;
                     let id = entry.id.clone();
-                    let title = if id == BUILTIN_THEME_ID {
+                    let title = if id == settings::BUILTIN_THEME_ID {
                         format!("Apollo {label}")
                     } else {
                         entry.name.clone()
                     };
                     let key = SharedString::from(format!("theme-{label}-{id}"));
-                    let description = if id == BUILTIN_THEME_ID {
+                    let description = if entry.is_bundled() {
                         "Built-in"
                     } else {
                         id.as_str()
                     };
                     let preferred = selected_id == id;
-                    let selected = preferred && active_mode == mode;
+                    let selected = preferred && (follows_system || active_mode == mode);
                     let description = if selected {
                         format!("{description} · Selected")
                     } else if preferred {
@@ -426,82 +570,105 @@ impl ApolloRoot {
                     ))
                 })
                 .collect();
-            let handle = &self.theme_scroll[index];
-            let step = ui_px(components::THEME_PREVIEW_WIDTH + M.compact);
-            let scroll_state = |handle: &gpui::ScrollHandle| {
-                let offset = handle.offset().x;
-                let maximum = handle.max_offset().x;
-                (maximum > px(0.), offset < px(0.), -offset < maximum)
-            };
-            let (overflow, can_previous, can_next) = scroll_state(handle);
-            let mut heading = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(M.compact))
-                .child(
-                    TextRole::Control
-                        .apply(div())
-                        .child(format!("{label} themes")),
-                );
+            let carousel = &self.theme_scroll[index];
+            let handle = &carousel.handle;
+            let (can_previous, can_next) = ThemeCarousel::edges(handle);
+            let overflow = handle.max_offset().x > px(0.5);
+            let destination = carousel.destination();
+            let mut row = div().relative().w_full().min_w_0().child(
+                div()
+                    .on_children_prepainted({
+                        let handle = handle.clone();
+                        move |_, window, cx| {
+                            // Refresh edge hints when the actual viewport changes.
+                            if ThemeCarousel::edges(&handle) != (can_previous, can_next)
+                                || (handle.max_offset().x > px(0.5)) != overflow
+                            {
+                                window.defer(cx, |window, _| window.refresh());
+                            }
+                        }
+                    })
+                    .id(SharedString::from(format!("theme-group-{label}")))
+                    .role(gpui::Role::RadioGroup)
+                    .aria_label(format!("{label} themes"))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .gap(ui_px(M.compact))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(handle)
+                    .on_scroll(cx.listener(move |root, event: &gpui::ScrollEvent, _, _| {
+                        if event.delta.pixel_delta(px(1.)).x != px(0.) {
+                            root.theme_scroll[index].animation = None;
+                        }
+                    }))
+                    .children(cards),
+            );
             if overflow {
-                let buttons = [
-                    (-1., "previous", ActionIcon::ChevronLeft),
-                    (1., "next", ActionIcon::ChevronRight),
-                ]
-                .map(|(direction, action, icon)| {
+                // Overlay rather than reserve layout space: the first card stays aligned
+                // with the heading, and arrow visibility never changes the scroll extent.
+                for (left, action, icon, visible, actionable) in [
+                    (
+                        true,
+                        "previous",
+                        ActionIcon::ChevronLeft,
+                        can_previous,
+                        destination < -px(0.5),
+                    ),
+                    (
+                        false,
+                        "next",
+                        ActionIcon::ChevronRight,
+                        can_next,
+                        -destination < handle.max_offset().x - px(0.5),
+                    ),
+                ] {
+                    if !visible {
+                        continue;
+                    }
+                    row = row.child(edge_fade(left, palette));
                     let description = format!("Show {action} {label} themes");
                     let mut button = Button::new(
                         SharedString::from(format!("themes-{label}-{action}")),
                         &description,
                         Tone::Standard,
                     );
-                    let can_scroll = if direction < 0. {
-                        can_previous
-                    } else {
-                        can_next
-                    };
-                    if enabled && can_scroll {
-                        let handle = handle.clone();
+                    if enabled && actionable {
                         button.state = ActionState::Enabled(Box::new(cx.listener(
                             move |root, _, window, cx| {
-                                if root.can_manage_themes() {
-                                    let x = (handle.offset().x - step * direction)
-                                        .clamp(-handle.max_offset().x, px(0.));
-                                    handle.set_offset(point(x, px(0.)));
-                                    window.refresh();
-                                    cx.notify();
-                                }
+                                root.scroll_theme_gallery(
+                                    index,
+                                    if left { -1. } else { 1. },
+                                    window,
+                                    cx,
+                                )
                             },
                         )));
                     }
-                    button.render_icon(icon, palette, window)
-                });
-                heading = heading.child(div().flex().gap(ui_px(M.tight)).children(buttons));
+                    // Centre the arrow over the miniature, not the title and metadata.
+                    // At either end, omit its arrow so it never obscures a complete card.
+                    let control = div()
+                        .absolute()
+                        .top_0()
+                        .h(ui_px(132. + 2. * (M.compact + M.rule)))
+                        .flex()
+                        .items_center()
+                        .child(button.render_icon(icon, palette, window).occlude());
+                    row = row.child(if left {
+                        control.left_0()
+                    } else {
+                        control.right_0()
+                    });
+                }
             }
             choices = choices
-                .child(heading)
                 .child(
-                    div()
-                        .on_children_prepainted({
-                            let handle = handle.clone();
-                            move |_, window, cx| {
-                                // The measured extent can change on resize, zoom, or reload.
-                                if scroll_state(&handle) != (overflow, can_previous, can_next) {
-                                    window.defer(cx, |window, _| window.refresh());
-                                }
-                            }
-                        })
-                        .id(SharedString::from(format!("theme-group-{label}")))
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .gap(ui_px(M.compact))
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
-                        .track_scroll(handle)
-                        .children(cards),
+                    TextRole::Control
+                        .apply(div())
+                        .child(format!("{label} themes")),
                 )
+                .child(row)
                 .children(
                     resolved
                         .warning
@@ -514,7 +681,7 @@ impl ApolloRoot {
             .themes
             .entries()
             .iter()
-            .filter(|entry| entry.id != BUILTIN_THEME_ID);
+            .filter(|entry| !entry.is_bundled());
         if custom.clone().next().is_some() {
             gallery = gallery.child(components::heading("Manage custom themes"));
             for entry in custom {

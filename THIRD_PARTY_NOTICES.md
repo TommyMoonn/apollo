@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Apollo redistributes third-party software and font material. This file preserves the notices and license terms required for the materials included in the Windows x64 application distribution.
+Apollo redistributes third-party software, fonts and adapted color palettes. This file preserves the notices and license terms required for the materials included in the Windows x64 application distribution.
 
 For Rust packages that offer multiple alternative licenses, Apollo uses the Apache License 2.0 option when that option is present. Packages whose metadata requires additional or different terms are covered separately below. Build-only and proc-macro crates are not part of this binary-distribution inventory.
 
@@ -34,6 +34,40 @@ distribution, the release operator must verify the applicable corresponding-sour
 delivery and build-material obligations for this exact build and its dependencies,
 and record the source locations in the release notes. Shipping this notice and a
 license file alone is not evidence that this review has been completed.
+
+## Repository-embedded theme palettes
+
+Apollo includes original semantic-role mappings adapted from the following MIT-licensed palettes. Some colors are adjusted to satisfy Apollo’s contrast requirements. These are Apollo adaptations, not upstream editor theme files. They are embedded in the executable from `assets/themes/`.
+
+| Palette | Upstream source | Copyright / attribution | License |
+| --- | --- | --- | --- |
+| Gruvbox Dark and Light | https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim | morhetz (Pavel Pertsev) | MIT/X11, as declared in the upstream README |
+| Catppuccin Mocha and Latte | https://github.com/catppuccin/palette/blob/main/palette.json | Copyright (c) 2021 Catppuccin | MIT |
+| Kanagawa Dragon and Lotus | https://github.com/rebelot/kanagawa.nvim/blob/master/lua/kanagawa/colors.lua | Copyright (c) 2021 Tommaso Laurenzi | MIT |
+| Rosé Pine and Dawn | https://github.com/rose-pine/rose-pine-palette/blob/main/palette.json | Copyright (c) mvllow | MIT |
+| Nord Dark and Light | https://www.nordtheme.com/docs/colors-and-palettes/ | Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de) | MIT |
+
+The following MIT permission and disclaimer apply to the listed palette material, with the respective notices above. Nord Light follows Nord’s bright-ambiance palette guidance.
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Repository-embedded fonts
 

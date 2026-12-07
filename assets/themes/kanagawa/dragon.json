@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "kanagawa-dragon",
+  "name": "Kanagawa Dragon",
+  "author": "Tommaso Laurenzi",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#181616",
+        "foreground": "#C5C9C5",
+        "secondary_foreground": "#A6A69C",
+        "faint_foreground": "#737C73",
+        "disabled_foreground": "#5C625C",
+        "control_surface": "#282727",
+        "control_hover": "#313130",
+        "control_pressed": "#3B3A3A",
+        "popover": "#1D1C19",
+        "accent": "#C4B28A",
+        "accent_foreground": "#181616",
+        "accent_hover": "#C4B490",
+        "accent_pressed": "#C4B796",
+        "progress": "#C4B28A",
+        "track": "#C5C9C5",
+        "border": "#C5C9C5",
+        "separator": "#C5C9C5",
+        "caption_separator": "#C5C9C5",
+        "selection": "#C4B28A",
+        "hover": "#C5C9C5",
+        "pressed": "#C5C9C5",
+        "destructive_border": "#C4746E",
+        "status_positive": "#87A987",
+        "status_negative": "#C4746E",
+        "status_pending": "#B6927B",
+        "modal_scrim": "#000000"
+      }
+    }
+  }
+}

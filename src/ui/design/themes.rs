@@ -18,6 +18,33 @@ use super::{Palette, composite, contrast, luminance, mix_rgb};
 
 const MAX_THEME_BYTES: usize = 64 * 1024;
 
+// Explicit manifest: the assets are compiled into both portable and installed builds.
+macro_rules! bundled_themes {
+    ($(($family:literal, $variant:literal)),+ $(,)?) => {
+        &[$((
+            concat!($family, "-", $variant),
+            include_bytes!(concat!("../../../assets/themes/", $family, "/", $variant, ".json")),
+        )),+]
+    };
+}
+
+const BUNDLED_THEMES: &[(&str, &[u8])] = bundled_themes![
+    ("gruvbox", "dark"),
+    ("gruvbox", "light"),
+    ("catppuccin", "mocha"),
+    ("catppuccin", "latte"),
+    ("kanagawa", "dragon"),
+    ("kanagawa", "lotus"),
+    ("rose-pine", "main"),
+    ("rose-pine", "dawn"),
+    ("nord", "dark"),
+    ("nord", "light"),
+];
+
+fn reserved_theme_id(id: &str) -> bool {
+    id == BUILTIN_THEME_ID || BUNDLED_THEMES.iter().any(|(bundled, _)| *bundled == id)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ColorRole {
@@ -288,6 +315,10 @@ pub(in crate::ui) struct ThemeEntry {
 }
 
 impl ThemeEntry {
+    pub(in crate::ui) fn is_bundled(&self) -> bool {
+        self.bytes.is_none()
+    }
+
     pub(in crate::ui) fn palette(&self, polarity: ThemePolarity) -> Option<Palette> {
         match polarity {
             ThemePolarity::Dark => self.dark,
@@ -384,6 +415,15 @@ impl ResolvedThemes {
         };
         let mut entries = vec![builtin];
         let mut warnings = Vec::new();
+        for &(id, bytes) in BUNDLED_THEMES {
+            match ThemeEntry::from_bytes(bytes.to_vec(), Some(id)) {
+                Ok(mut entry) => {
+                    entry.bytes = None;
+                    entries.push(entry);
+                }
+                Err(error) => warnings.push(format!("Bundled theme '{id}': {error}")),
+            }
+        }
         if let Some(directory) = &directory {
             match fs::read_dir(directory) {
                 Ok(files) => {
@@ -402,7 +442,7 @@ impl ResolvedThemes {
                         let result = path
                             .file_stem()
                             .and_then(|id| id.to_str())
-                            .filter(|id| valid_theme_id(id) && *id != BUILTIN_THEME_ID)
+                            .filter(|id| valid_theme_id(id) && !reserved_theme_id(id))
                             .ok_or_else(|| "Invalid or reserved filename.".to_owned())
                             .and_then(|id| ThemeEntry::from_bytes(read_theme(&path)?, Some(id)));
                         match result {
@@ -480,10 +520,12 @@ impl ResolvedThemes {
             return false;
         }
         settings.set_theme_id(polarity, id);
-        settings.set_theme(match polarity {
-            ThemePolarity::Dark => ThemePreference::Dark,
-            ThemePolarity::Light => ThemePreference::Light,
-        });
+        if settings.theme() != ThemePreference::System {
+            settings.set_theme(match polarity {
+                ThemePolarity::Dark => ThemePreference::Dark,
+                ThemePolarity::Light => ThemePreference::Light,
+            });
+        }
         let resolved = Self::resolve(&self.entries, id, polarity);
         match polarity {
             ThemePolarity::Dark => self.dark = resolved,
@@ -510,6 +552,9 @@ impl ResolvedThemes {
 
     pub(in crate::ui) fn import(&self, source: &Path) -> Result<String, String> {
         let entry = ThemeEntry::from_bytes(read_theme(source)?, None)?;
+        if reserved_theme_id(&entry.id) {
+            return Err("Theme ID belongs to a bundled theme.".into());
+        }
         let directory = self.ensure_directory()?;
         write_new(
             &directory.join(format!("{}.json", entry.id)),
@@ -526,7 +571,7 @@ impl ResolvedThemes {
     fn custom_bytes(&self, id: &str) -> Result<&[u8], String> {
         self.entries
             .iter()
-            .find(|entry| entry.id == id)
+            .find(|entry| entry.id == id && !entry.is_bundled())
             .and_then(|entry| entry.bytes.as_deref())
             .ok_or_else(|| "Select an installed custom theme.".into())
     }
@@ -574,6 +619,86 @@ mod tests {
     }
 
     #[test]
+    fn bundled_themes_are_selectable_without_files_and_cannot_be_overridden() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        let mut themes = ResolvedThemes::load(&settings, Some(&path));
+        assert!(themes.warnings.is_empty(), "{:?}", themes.warnings);
+        assert_eq!(themes.entries().len(), BUNDLED_THEMES.len() + 1);
+        assert_eq!(
+            themes
+                .entries()
+                .iter()
+                .filter(|entry| entry.dark.is_some())
+                .count(),
+            6
+        );
+        assert_eq!(
+            themes
+                .entries()
+                .iter()
+                .filter(|entry| entry.light.is_some())
+                .count(),
+            6
+        );
+        assert!(themes.entries().iter().all(ThemeEntry::is_bundled));
+        for &(id, bytes) in BUNDLED_THEMES {
+            let entry = themes
+                .entries()
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap();
+            let polarity = if entry.dark.is_some() {
+                ThemePolarity::Dark
+            } else {
+                ThemePolarity::Light
+            };
+            let palette = entry.palette(polarity).unwrap();
+            let mode = if polarity == ThemePolarity::Dark {
+                ThemePreference::Dark
+            } else {
+                ThemePreference::Light
+            };
+            assert!(themes.select(&mut settings, id, polarity));
+            assert_eq!(settings.theme(), mode);
+            assert_eq!(themes.effective(mode, false).palette, palette);
+            assert_ne!(palette, Palette::builtin(polarity));
+            let source = temp.path().join("download.json");
+            fs::write(&source, bytes).unwrap();
+            assert!(themes.import(&source).is_err());
+            assert!(themes.export(id, &temp.path().join("export.json")).is_err());
+            assert!(themes.remove(id).is_err());
+        }
+        assert!(!temp.path().join("themes").exists());
+        // A manually copied file with a reserved ID is ignored, never deleted.
+        let (id, bytes) = BUNDLED_THEMES[0];
+        let directory = themes.ensure_directory().unwrap();
+        let shadow = directory.join(format!("{id}.json"));
+        let mut changed: Value = serde_json::from_slice(bytes).unwrap();
+        changed["name"] = json!("Shadow");
+        fs::write(&shadow, serde_json::to_vec(&changed).unwrap()).unwrap();
+        settings.save(&path).unwrap();
+        let (loaded, error) = AppSettings::load(&path);
+        assert!(error.is_none());
+        let reloaded = ResolvedThemes::load(&loaded, Some(&path));
+        assert_eq!(reloaded.entries().len(), themes.entries().len());
+        assert_eq!(reloaded.warnings.len(), 1);
+        assert_eq!(
+            reloaded.effective(loaded.theme(), false).palette,
+            themes.effective(settings.theme(), false).palette
+        );
+        assert!(reloaded.remove(id).is_err());
+        assert!(shadow.exists());
+        assert!(
+            !reloaded
+                .entries()
+                .iter()
+                .any(|entry| entry.name == "Shadow")
+        );
+    }
+
+    #[test]
     fn theme_catalog_import_select_export_reload_and_remove() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("settings.json");
@@ -583,17 +708,22 @@ mod tests {
         let mut settings = AppSettings::default();
         let themes = ResolvedThemes::load(&settings, Some(&path));
         assert!(themes.warnings.is_empty());
-        assert_eq!(themes.entries().len(), 1);
+        assert!(themes.entries().iter().all(ThemeEntry::is_bundled));
         assert_eq!(themes.import(&source).unwrap(), "graphite");
         assert!(themes.import(&source).is_err());
         let mut themes = ResolvedThemes::load(&settings, Some(&path));
-        assert_eq!(themes.entries()[1].name, "Graphite");
+        assert!(
+            themes
+                .entries()
+                .iter()
+                .any(|entry| entry.id == "graphite" && !entry.is_bundled())
+        );
         settings.set_theme(ThemePreference::System);
         assert!(themes.select(&mut settings, "graphite", ThemePolarity::Dark));
-        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.theme(), ThemePreference::System);
         assert_eq!(settings.theme_id(ThemePolarity::Light), BUILTIN_THEME_ID);
         assert!(themes.select(&mut settings, "graphite", ThemePolarity::Light));
-        assert_eq!(settings.theme(), ThemePreference::Light);
+        assert_eq!(settings.theme(), ThemePreference::System);
         assert_eq!(settings.theme_id(ThemePolarity::Dark), "graphite");
         let before = settings.clone();
         assert!(!themes.select(&mut settings, "missing", ThemePolarity::Dark));
@@ -626,7 +756,7 @@ mod tests {
         themes.remove("graphite").unwrap();
         assert!(source.exists());
         let themes = ResolvedThemes::load(&loaded, Some(&path));
-        assert_eq!(themes.entries().len(), 1);
+        assert!(themes.entries().iter().all(ThemeEntry::is_bundled));
         assert!(
             themes
                 .effective(ThemePreference::System, false)
@@ -655,7 +785,7 @@ mod tests {
         assert!(themes.remove("graphite").is_err());
         assert_eq!(fs::read(&installed).unwrap(), b"changed");
         let themes = ResolvedThemes::load(&settings, Some(&path));
-        assert_eq!(themes.entries().len(), 1);
+        assert!(themes.entries().iter().all(ThemeEntry::is_bundled));
         assert_eq!(themes.warnings.len(), 1);
     }
 

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "gruvbox-dark",
+  "name": "Gruvbox Dark",
+  "author": "morhetz",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#282828",
+        "foreground": "#EBDBB2",
+        "secondary_foreground": "#D5C4A1",
+        "faint_foreground": "#928374",
+        "disabled_foreground": "#786C61",
+        "control_surface": "#32302F",
+        "control_hover": "#3D3A37",
+        "control_pressed": "#48453F",
+        "popover": "#3C3836",
+        "accent": "#FABD2F",
+        "accent_foreground": "#282828",
+        "accent_hover": "#F8C03C",
+        "accent_pressed": "#F7C349",
+        "progress": "#FABD2F",
+        "track": "#EBDBB2",
+        "border": "#EBDBB2",
+        "separator": "#EBDBB2",
+        "caption_separator": "#EBDBB2",
+        "selection": "#E7B02E",
+        "hover": "#EBDBB2",
+        "pressed": "#EBDBB2",
+        "destructive_border": "#FB4934",
+        "status_positive": "#B8BB26",
+        "status_negative": "#FB4934",
+        "status_pending": "#FE8019",
+        "modal_scrim": "#000000"
+      }
+    }
+  }
+}
