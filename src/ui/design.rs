@@ -443,7 +443,7 @@ mod tests {
         ];
         set_effective_typeface("Installed");
         let baseline = roles.map(TextRole::resolve);
-        for size in [12, 14, 20] {
+        for size in [6, 14, 24, 72] {
             apply_font_size(size);
             for (role, base) in roles.into_iter().zip(&baseline) {
                 let actual = role.resolve();

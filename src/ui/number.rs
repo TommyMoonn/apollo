@@ -22,6 +22,16 @@ impl NumberSpec {
             format!("{:.1}", f64::from(value) / 10.)
         }
     }
+    /// Clamp a complete whole-unit edit at commit, not while the user types.
+    pub fn parse_committed(self, text: &str) -> Option<i16> {
+        if !self.whole_units {
+            return self.parse(text);
+        }
+        let text = text.trim();
+        let text = text.strip_suffix(self.unit).unwrap_or(text).trim();
+        let value = text.parse::<i64>().ok()?;
+        Some(self.step_value(value.clamp(i64::from(self.minimum), i64::from(self.maximum)) as i16))
+    }
     pub fn parse(self, text: &str) -> Option<i16> {
         let text = text.trim();
         let text = text.strip_suffix(self.unit).unwrap_or(text).trim();
@@ -61,13 +71,30 @@ mod tests {
     use super::FONT_SIZE_SPEC;
     #[test]
     fn font_size_numeric_input_rejects_partial_and_out_of_range_values() {
-        for text in ["", "1", "11", "21", "14.5", "20.0", "NaN"] {
+        for text in ["", "1", "5", "73", "14.5", "20.0", "NaN"] {
             assert_eq!(FONT_SIZE_SPEC.parse(text), None);
         }
-        for size in 12..=20 {
+        for size in 6..=72 {
             assert_eq!(FONT_SIZE_SPEC.parse(&format!("{size} px")), Some(size));
         }
-        assert_eq!(FONT_SIZE_SPEC.step_value(11), 12);
-        assert_eq!(FONT_SIZE_SPEC.step_value(21), 20);
+        assert_eq!(FONT_SIZE_SPEC.step_value(5), 6);
+        assert_eq!(FONT_SIZE_SPEC.step_value(73), 72);
+    }
+
+    #[test]
+    fn completed_font_size_edits_clamp_but_invalid_text_is_rejected() {
+        for (text, expected) in [
+            ("6", 6),
+            ("24 px", 24),
+            ("72", 72),
+            ("0", 6),
+            ("-10", 6),
+            ("10000", 72),
+        ] {
+            assert_eq!(FONT_SIZE_SPEC.parse_committed(text), Some(expected));
+        }
+        for text in ["", "-", "NaN", "14.5", "1e3"] {
+            assert_eq!(FONT_SIZE_SPEC.parse_committed(text), None);
+        }
     }
 }

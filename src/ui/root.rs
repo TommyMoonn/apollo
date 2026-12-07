@@ -249,7 +249,7 @@ impl ApolloRoot {
         super::design::apply_typeface(preferences.typeface(), cx.text_system());
         super::design::apply_font_size(preferences.font_size());
         let font_size_input = cx.new(|cx| {
-            super::text_input::TextInput::new_number(
+            super::text_input::TextInput::new_stepper(
                 i16::from(preferences.font_size()),
                 "Font size".to_owned(),
                 super::number::FONT_SIZE_SPEC,
@@ -3451,10 +3451,6 @@ impl ApolloRoot {
                 window,
             )
         });
-        let font_size_width = px(70.).max(
-            components::text_width(window.text_system(), TextRole::Control, "20")
-                + px(2. * (M.compact + M.rule)),
-        );
         let font_size_row = div()
             .flex()
             .flex_wrap()
@@ -3467,7 +3463,7 @@ impl ApolloRoot {
                     .flex()
                     .items_center()
                     .gap(px(M.tight))
-                    .child(div().w(font_size_width).child(self.font_size_input.clone()))
+                    .child(self.font_size_input.clone())
                     .child(TextRole::Control.apply(div()).child("px")),
             );
         let requested = self.core.settings.typeface();

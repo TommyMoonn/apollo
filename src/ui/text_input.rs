@@ -1,6 +1,7 @@
 //! Single-line native text input for operation filenames and numeric fields. GPUI owns IME delivery.
 use super::{
     audio_mix::GAIN_SPEC,
+    components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, TextRole},
     number::NumberSpec,
 };
@@ -22,6 +23,7 @@ pub(super) struct TextInput {
     label: String,
     placeholder: Option<SharedString>,
     bordered: bool,
+    stepper: bool,
     number: Option<(i16, NumberSpec)>,
     _blur_subscription: Option<gpui::Subscription>,
     settle_on_commit: bool,
@@ -48,6 +50,7 @@ impl TextInput {
             label: "Filename stem".to_owned(),
             placeholder: None,
             bordered: true,
+            stepper: false,
             number: None,
             _blur_subscription: None,
             settle_on_commit: false,
@@ -96,6 +99,18 @@ impl TextInput {
     ) -> Self {
         Self::new_number(gain.tenths_db(), label, GAIN_SPEC, window, cx)
     }
+    pub(super) fn new_stepper(
+        value: i16,
+        label: String,
+        spec: NumberSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new_number(value, label, spec, window, cx);
+        input.stepper = true;
+        input.set_borderless();
+        input
+    }
     pub(super) fn new_number(
         value: i16,
         label: String,
@@ -108,6 +123,9 @@ impl TextInput {
         input.number = Some((value, spec));
         input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, window, cx| {
             input.selecting = false;
+            if input.stepper && !input.composing() {
+                input.commit_number(cx);
+            }
             input.restore_number();
             window.notify_text_input_changed(&input.focus);
             cx.notify();
@@ -137,6 +155,38 @@ impl TextInput {
         {
             self.number = Some((value, spec));
             self.restore_number();
+        }
+    }
+    fn change_number(&mut self, value: i16, cx: &mut Context<Self>) {
+        if let Some((previous, spec)) = self.number
+            && value != previous
+        {
+            self.number = Some((value, spec));
+            cx.emit(Changed(spec.format(value)));
+        }
+    }
+    fn commit_number(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, spec)) = self.number
+            && let Some(value) = spec.parse_committed(&self.content)
+        {
+            self.change_number(value, cx);
+        }
+    }
+    fn step_number(&mut self, increment: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.enabled || self.composing() {
+            return;
+        }
+        if let Some((value, spec)) = self.number {
+            let value = if self.stepper {
+                spec.parse_committed(&self.content).unwrap_or(value)
+            } else {
+                value
+            };
+            let delta = if increment { spec.step } else { -spec.step };
+            self.change_number(spec.step_value(value.saturating_add(delta)), cx);
+            self.restore_number();
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
         }
     }
     fn restore_number(&mut self) {
@@ -222,7 +272,8 @@ impl TextInput {
     }
     fn publish(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some((previous, spec)) = self.number {
-            if let Some(value) = spec.parse(&self.content)
+            if !self.stepper
+                && let Some(value) = spec.parse(&self.content)
                 && value != previous
             {
                 self.number = Some((value, spec));
@@ -282,23 +333,13 @@ impl TextInput {
         } else if !modifiers.control && !modifiers.alt && !modifiers.platform {
             match key.key.as_str() {
                 "up" | "down" if self.number.is_some() => {
-                    let (value, spec) = self.number.expect("numeric input");
-                    let step = if key.key == "up" {
-                        spec.step
-                    } else {
-                        -spec.step
-                    };
-                    let next = spec.step_value(value + step);
-                    if next != value {
-                        self.number = Some((next, spec));
-                        cx.emit(Changed(spec.format(next)));
-                    }
-                    self.restore_number();
-                    window.notify_text_input_changed(&self.focus);
-                    cx.notify();
+                    self.step_number(key.key == "up", window, cx);
                 }
                 "enter" if self.settle_on_commit => cx.emit(Settled),
                 "enter" | "escape" if self.number.is_some() => {
+                    if self.stepper && key.key == "enter" {
+                        self.commit_number(cx);
+                    }
                     self.restore_number();
                     window.notify_text_input_changed(&self.focus);
                     cx.notify();
@@ -568,7 +609,12 @@ impl Element for InputLine {
             .max(cursor - (bounds.size.width - px(2.)).max(px(0.)))
             .max(px(0.))
             .min((line.width() - bounds.size.width + px(2.)).max(px(0.)));
-        let origin = point(bounds.left() - scroll, bounds.top());
+        let center_offset = if input.stepper {
+            ((bounds.size.width - line.width() - px(1.)) / 2.).max(px(0.))
+        } else {
+            px(0.)
+        };
+        let origin = point(bounds.left() - scroll + center_offset, bounds.top());
         let selection = input.selection();
         let palette = input.palette;
         let marked = input.marked.clone();
@@ -658,7 +704,7 @@ impl Render for TextInput {
         }
         let palette = self.palette;
         let bordered = self.bordered;
-        TextRole::Control
+        let field = TextRole::Control
             .apply(div())
             .id(if self.number.is_some() {
                 "numeric-input"
@@ -715,6 +761,64 @@ impl Render for TextInput {
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             })
-            .child(InputLine(cx.entity()))
+            .child(InputLine(cx.entity()));
+        if !self.stepper {
+            return field.into_any_element();
+        }
+        let (value, spec) = self.number.expect("stepper requires a number");
+        let draft = spec.parse_committed(&self.content).unwrap_or(value);
+        let mut decrement = Button::new("number-decrement", "−", Tone::Quiet);
+        let mut increment = Button::new("number-increment", "+", Tone::Quiet);
+        if self.enabled && draft > spec.minimum {
+            decrement.state =
+                ActionState::Enabled(Box::new(cx.listener(|input, _, window, cx| {
+                    input.step_number(false, window, cx);
+                })));
+        }
+        if self.enabled && draft < spec.maximum {
+            increment.state =
+                ActionState::Enabled(Box::new(cx.listener(|input, _, window, cx| {
+                    input.step_number(true, window, cx);
+                })));
+        }
+        let height = decrement.minimum_height();
+        let width = px(48.).max(
+            components::text_width(
+                window.text_system(),
+                TextRole::Control,
+                &spec.format(spec.maximum),
+            ) + px(2. * M.compact + 2.),
+        );
+        let divider = || {
+            div()
+                .w(px(M.rule))
+                .h(height)
+                .flex_shrink_0()
+                .bg(rgba(palette.separator()))
+        };
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .rounded(px(M.radius))
+            .border(px(M.rule))
+            .border_color(rgba(palette.border()))
+            .overflow_hidden()
+            .child(
+                decrement
+                    .render(palette, window)
+                    .w(height)
+                    .aria_label(format!("Decrease {}", self.label)),
+            )
+            .child(divider())
+            .child(div().w(width).flex_shrink_0().child(field))
+            .child(divider())
+            .child(
+                increment
+                    .render(palette, window)
+                    .w(height)
+                    .aria_label(format!("Increase {}", self.label)),
+            )
+            .into_any_element()
     }
 }

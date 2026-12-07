@@ -62,8 +62,8 @@ where
         .unwrap_or_default())
 }
 
-pub(crate) const MIN_FONT_SIZE: u8 = 12;
-pub(crate) const MAX_FONT_SIZE: u8 = 20;
+pub(crate) const MIN_FONT_SIZE: u8 = 6;
+pub(crate) const MAX_FONT_SIZE: u8 = 72;
 pub(crate) const DEFAULT_FONT_SIZE: u8 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -301,13 +301,13 @@ mod tests {
         let path = root.path().join("settings.json");
         let mut settings = AppSettings::default();
         assert_eq!(settings.font_size(), 14);
-        for size in 12..=20 {
+        for size in 6..=72 {
             settings.set_font_size(size);
             assert_eq!(settings.font_size(), size);
         }
-        for invalid in [0, 11, 21, 255] {
+        for invalid in [0, 5, 73, 255] {
             settings.set_font_size(invalid);
-            assert_eq!(settings.font_size(), 20);
+            assert_eq!(settings.font_size(), 72);
         }
         assert!(!settings.appearance_is_default());
         settings.set_typeface("Switzer");
@@ -335,8 +335,8 @@ mod tests {
         for invalid in [
             None,
             Some(serde_json::json!(null)),
-            Some(serde_json::json!(11)),
-            Some(serde_json::json!(21)),
+            Some(serde_json::json!(5)),
+            Some(serde_json::json!(73)),
             Some(serde_json::json!(14.5)),
             Some(serde_json::json!("18")),
             Some(serde_json::json!(-1)),
