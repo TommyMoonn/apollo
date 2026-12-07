@@ -3682,19 +3682,35 @@ impl ApolloRoot {
 
         let numeric_row = |label: &'static str,
                            value: u8,
-                           unit: &'static str,
+                           spec: super::number::NumberSpec,
+                           enabled: bool,
                            input: &gpui::Entity<super::text_input::TextInput>,
                            cx: &mut Context<Self>| {
             input.update(cx, |input, _| {
-                input.sync_number(i16::from(value), true, palette, window);
+                input.sync_number(i16::from(value), enabled, palette, window);
             });
             div()
                 .flex()
                 .flex_wrap()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_between()
                 .gap(ui_px(M.related))
-                .child(TextRole::Body.apply(div()).child(label))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(ui_px(M.compact))
+                        .child(TextRole::Body.apply(div()).child(label))
+                        .child(
+                            TextRole::Secondary
+                                .apply(div())
+                                .text_color(rgba(palette.secondary()))
+                                .child(format!("{}–{} {}", spec.minimum, spec.maximum, spec.unit)),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -3702,34 +3718,38 @@ impl ApolloRoot {
                         .items_center()
                         .gap(ui_px(M.tight))
                         .child(input.clone())
-                        .child(TextRole::Control.apply(div()).child(unit)),
+                        .child(TextRole::Control.apply(div()).child(spec.unit)),
                 )
         };
         let font_size_row = numeric_row(
             "Font size",
             self.core.settings.font_size(),
-            "px",
+            super::number::FONT_SIZE_SPEC,
+            true,
             &self.font_size_input,
             cx,
         );
         let ui_zoom_row = numeric_row(
             "UI zoom",
             self.core.settings.ui_zoom(),
-            "%",
+            super::number::UI_ZOOM_SPEC,
+            true,
             &self.ui_zoom_input,
             cx,
         );
         let corner_radius_row = numeric_row(
             "Corner radius",
             self.core.settings.corner_radius(),
-            "px",
+            super::number::CORNER_RADIUS_SPEC,
+            true,
             &self.corner_radius_input,
             cx,
         );
         let window_opacity_row = numeric_row(
             "Window opacity",
-            self.core.settings.window_opacity(),
-            "%",
+            self.requested_background_opacity(),
+            super::number::WINDOW_OPACITY_SPEC,
+            self.opacity_available,
             &self.window_opacity_input,
             cx,
         );
@@ -3801,7 +3821,7 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.section))
+            .gap(ui_px(M.related))
             .child(components::heading("Appearance"))
             .child(
                 div()
@@ -3838,8 +3858,6 @@ impl ApolloRoot {
             .child(window_opacity_row)
             .children((!self.opacity_available).then(|| components::inline_message(
                 "Window opacity is unavailable with DirectComposition disabled. The window remains opaque.", palette)))
-            .children((self.opacity_available && self.core.settings.window_opacity() < 100).then(|| components::inline_message(
-                "Experimental: native transparency depends on Windows and graphics support.", palette)))
             .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
@@ -4784,27 +4802,32 @@ impl Render for ApolloRoot {
             }
         };
         let scheduler = self.core.queue.scheduler();
-        let work = components::progress(
-            "queue-progress",
-            queue_progress_state(
-                scheduler.run_state(),
-                scheduler.is_running(),
-                scheduler.cancellation_pending(),
-                scheduler
-                    .active_progress()
-                    .and_then(|progress| progress.fraction),
-            ),
-            palette,
+        let progress = queue_progress_state(
+            scheduler.run_state(),
+            scheduler.is_running(),
+            scheduler.cancellation_pending(),
+            scheduler
+                .active_progress()
+                .and_then(|progress| progress.fraction),
         );
-        // Keep the queue indicator's footprint outside the route body, including when idle.
-        let footer = div()
-            .flex()
-            .flex_col()
-            .gap(ui_px(M.tight))
-            .when(!matches!(route, NavigationState::Queue { .. }), |footer| {
-                footer.child(work)
-            })
-            .child(footer);
+        // Keep operation action bars stable, but don't reserve an empty progress
+        // footer on Settings, where every control belongs to the scrollable body.
+        let footer = if matches!(route, NavigationState::Settings { .. })
+            && progress == ProgressState::Idle
+        {
+            None
+        } else {
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_px(M.tight))
+                    .when(!matches!(route, NavigationState::Queue { .. }), |footer| {
+                        footer.child(components::progress("queue-progress", progress, palette))
+                    })
+                    .child(footer),
+            )
+        };
         let body = if self.exit == ExitState::Open && !self.queue_cancel_confirming {
             let surface = div()
                 .flex()

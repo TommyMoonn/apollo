@@ -1151,7 +1151,8 @@ mod tests {
         theme::install(&context);
         let key = egui::Id::new("audio-mix");
 
-        for time in [0.0, 0.2] {
+        let duration = f64::from(theme::motion_durations(&context).surface_enter);
+        let frame = |time| {
             let mut output = context.run_ui(
                 egui::RawInput {
                     time: Some(time),
@@ -1162,26 +1163,19 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-        }
-        let mut settled = context.run_ui(
-            egui::RawInput {
-                time: Some(0.4),
-                ..Default::default()
-            },
-            |ui| {
-                surface_fade(ui, key, |ui| ui.label("Operation content"));
-            },
-        );
-        settled.textures_delta.clear();
-        assert_eq!(
-            settled.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
-            std::time::Duration::MAX
-        );
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        assert_eq!(frame(0.0), std::time::Duration::ZERO);
+        assert_eq!(frame(duration / 2.0), std::time::Duration::ZERO);
+        // egui schedules one extra repaint for every immediate request. Let
+        // that pass settle after the configured duration before testing idle.
+        frame(duration + 0.1);
+        assert_eq!(frame(duration + 0.2), std::time::Duration::MAX);
 
         theme::set_motion_durations(&context, theme::MotionDurations::DISABLED);
         let mut disabled = context.run_ui(
             egui::RawInput {
-                time: Some(0.6),
+                time: Some(duration + 0.3),
                 ..Default::default()
             },
             |ui| {

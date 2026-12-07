@@ -112,7 +112,7 @@ pub fn header(identity: Div, toolbar: Option<Div>, palette: Palette) -> Div {
 pub fn page(
     header: Div,
     body: Div,
-    footer: Div,
+    footer: Option<Div>,
     whole_page_scroll: Rc<Cell<bool>>,
     retained_scroll: Option<&gpui::ScrollHandle>,
     entrance: EntranceFrame,
@@ -133,6 +133,7 @@ pub fn page(
             .overflow_y_scroll()
             .when_some(retained_scroll, |body, handle| body.track_scroll(handle))
     };
+    let has_footer = footer.is_some();
     let content = div()
         .flex()
         .flex_col()
@@ -150,14 +151,16 @@ pub fn page(
                 }),
         )
         .child(body)
-        .child(footer.flex_shrink_0().w_full().opacity(entrance.opacity))
+        .children(footer.map(|footer| footer.flex_shrink_0().w_full().opacity(entrance.opacity)))
         .on_children_prepainted(move |bounds, window, cx| {
-            let [header, _, footer] = bounds.as_slice() else {
+            let [header, _, ..] = bounds.as_slice() else {
                 return;
             };
+            let footer_height = bounds.get(2).map_or(px(0.), |footer| footer.size.height);
+            let gaps = if has_footer { 2. } else { 1. };
             let chrome = header.size.height
-                + footer.size.height
-                + ui_px(2. * (M.inset + M.related + M.rule));
+                + footer_height
+                + ui_px(2. * (M.inset + M.rule) + gaps * M.related);
             // Reserve enough space for two control rows and their spacing.
             let fallback = window.viewport_size().height - title_bar::height(window)
                 < chrome + 2. * components::control_height() + ui_px(M.related);
