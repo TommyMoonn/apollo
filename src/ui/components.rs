@@ -35,6 +35,8 @@ pub enum ActionIcon {
     Play,
     Pause,
     Copy,
+    Minus,
+    Plus,
 }
 
 impl ActionIcon {
@@ -55,6 +57,8 @@ impl ActionIcon {
             Self::Play => "icons/play.svg",
             Self::Pause => "icons/pause.svg",
             Self::Copy => "icons/copy.svg",
+            Self::Minus => "icons/minus.svg",
+            Self::Plus => "icons/plus.svg",
         }
     }
 }
@@ -131,18 +135,33 @@ impl<'a> Button<'a> {
         palette: Palette,
         window: &Window,
     ) -> Stateful<Div> {
-        self.render_with_icon(palette, window, Some(icon), None, true)
+        self.render_with_icon(palette, window, Some(icon), None, true, false)
     }
 
     pub fn render(self, palette: Palette, window: &Window) -> Stateful<Div> {
-        self.render_with_icon(palette, window, None, None, false)
+        self.render_with_icon(palette, window, None, None, false, false)
     }
 
     /// Icon-only actions retain the same semantics and focus treatment as text buttons.
     pub fn render_icon(self, icon: ActionIcon, palette: Palette, window: &Window) -> Stateful<Div> {
         let label = self.label.to_owned();
         with_tooltip(
-            self.render_with_icon(palette, window, None, Some(icon), false),
+            self.render_with_icon(palette, window, None, Some(icon), false, false),
+            label,
+            palette,
+        )
+    }
+
+    /// Square action inside a joined control whose outer border owns one pixel per edge.
+    pub(super) fn render_joined_icon(
+        self,
+        icon: ActionIcon,
+        palette: Palette,
+        window: &Window,
+    ) -> Stateful<Div> {
+        let label = self.label.to_owned();
+        with_tooltip(
+            self.render_with_icon(palette, window, None, Some(icon), false, true),
             label,
             palette,
         )
@@ -155,11 +174,13 @@ impl<'a> Button<'a> {
         icon: Option<ActionIcon>,
         icon_only: Option<ActionIcon>,
         leading: bool,
+        joined: bool,
     ) -> Stateful<Div> {
         let busy = matches!(&self.state, ActionState::Busy);
         let width = (busy || !self.alternate_labels.is_empty())
             .then(|| self.measured_width_with(window.text_system(), icon));
-        let height = self.minimum_height();
+        let vertical_padding = M.tight - if joined { M.rule } else { 0. };
+        let height = self.minimum_height() - px(if joined { 2. * M.rule } else { 0. });
         let width = if icon_only.is_some() {
             Some(height)
         } else {
@@ -210,7 +231,7 @@ impl<'a> Button<'a> {
                 .flex_shrink_0()
                 .min_h(height)
                 .px(px(padding))
-                .py(px(M.tight))
+                .py(px(vertical_padding))
                 .rounded(px(M.radius))
                 // The focused border replaces the idle border; compensate padding to preserve size.
                 .border(px(M.rule))
@@ -249,7 +270,13 @@ impl<'a> Button<'a> {
                 })
                 .when(leading, |element| element.gap(px(M.tight)))
                 .children(icon.filter(|_| leading).map(glyph))
-                .child(self.label.to_owned())
+                .child(
+                    div()
+                        .relative()
+                        .top(control_text_offset(window))
+                        .min_w_0()
+                        .child(self.label.to_owned()),
+                )
                 .children(
                     icon.filter(|_| !leading)
                         .map(|icon| glyph(icon).ml(px(M.tight))),
@@ -274,19 +301,7 @@ impl<'a> Button<'a> {
         let element = element
             .tab_index(0)
             .cursor_pointer()
-            .hover(move |style| {
-                let style = style.bg(rgba(hover));
-                let style = if destructive {
-                    style.border_color(rgba(DESTRUCTIVE_BORDER))
-                } else {
-                    style
-                };
-                if quiet && icon_only.is_none() {
-                    style.underline()
-                } else {
-                    style
-                }
-            })
+            .hover(move |style| style.bg(rgba(hover)))
             .active(move |style| {
                 let style = style.bg(rgba(pressed));
                 if destructive {
@@ -296,16 +311,10 @@ impl<'a> Button<'a> {
                 }
             });
         let focus_style = move |style: gpui::StyleRefinement| {
-            // The underline remains visible even if a destructive hover overrides the border color.
-            let style = if destructive {
-                style.underline()
-            } else {
-                style
-            };
             style
                 .border(px(M.focus_width))
                 .px(px(padding - (M.focus_width - M.rule)))
-                .py(px(M.tight - (M.focus_width - M.rule)))
+                .py(px(vertical_padding - (M.focus_width - M.rule)))
                 .border_color(rgba(if primary {
                     palette.background
                 } else {
@@ -342,6 +351,35 @@ pub(super) fn text_width(text: &WindowTextSystem, role: TextRole, label: &str) -
         .ceil()
 }
 
+/// Center a stable capital-height reference instead of the font's full line box.
+/// GPUI caches the reference layout; all control labels share the same baseline.
+pub(super) fn control_text_offset(window: &Window) -> Pixels {
+    let typography = TextRole::Control.resolve();
+    let text = window.text_system();
+    let size = px(typography.size);
+    let font = typography.font();
+    let cap_height = text.cap_height(text.resolve_font(&font), size);
+    if cap_height <= px(0.) {
+        return px(0.);
+    }
+    let line = text.layout_line(
+        "H",
+        size,
+        &[TextRun {
+            len: 1,
+            font,
+            color: rgba(Palette::DARK.foreground).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }],
+        None,
+    );
+    // Leave enough padding for descenders and accents, even at large font sizes.
+    let limit = px(M.tight - M.rule);
+    window.pixel_snap(((cap_height - line.ascent + line.descent) / 2.).clamp(-limit, limit))
+}
+
 fn reserve_label_width(
     label: &str,
     alternatives: &[&str],
@@ -363,7 +401,7 @@ pub fn icon_action(
     palette: Palette,
     window: &Window,
 ) -> Stateful<Div> {
-    button.render_with_icon(palette, window, Some(icon), None, false)
+    button.render_with_icon(palette, window, Some(icon), None, false, false)
 }
 
 pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
@@ -661,6 +699,10 @@ const ICON_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/check.svg"),
     ),
     ("icons/x.svg", include_bytes!("../../assets/icons/x.svg")),
+    (
+        "icons/plus.svg",
+        include_bytes!("../../assets/icons/plus.svg"),
+    ),
     (
         "icons/minus.svg",
         include_bytes!("../../assets/icons/minus.svg"),

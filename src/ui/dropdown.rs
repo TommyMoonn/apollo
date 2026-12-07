@@ -30,6 +30,7 @@ pub(super) fn menu_option(
     selected: bool,
     highlighted: bool,
     palette: Palette,
+    text_offset: Pixels,
 ) -> Stateful<Div> {
     let label = label.into();
     let hover = if selected {
@@ -46,8 +47,10 @@ pub(super) fn menu_option(
             .w_full()
             .flex()
             .items_center()
-            .px(px(M.compact))
-            .py(px(M.tight))
+            .px(px(M.compact - M.rule))
+            .py(px(M.tight - M.rule))
+            .border(px(M.rule))
+            .border_color(rgba(0))
             .rounded(px(M.radius))
             .bg(rgba(if selected || highlighted {
                 palette.pressed()
@@ -59,8 +62,15 @@ pub(super) fn menu_option(
             .cursor_pointer()
             .hover(move |style| style.bg(rgba(hover)))
             .active(move |style| style.bg(rgba(palette.pressed())))
-            .focus_visible(|style| style.underline())
-            .child(div().min_w_0().truncate().child(label)),
+            .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
+            .child(
+                div()
+                    .relative()
+                    .top(text_offset)
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            ),
     )
 }
 
@@ -238,6 +248,7 @@ impl Render for Dropdown {
         let Some(target) = bounds.get().filter(|_| open) else {
             return selector;
         };
+        let text_offset = components::control_text_offset(window);
         let menu = menu_panel("dropdown-menu", palette)
             .role(Role::ListBox)
             .aria_label(self.name)
@@ -264,6 +275,7 @@ impl Render for Dropdown {
                         self.selected == index,
                         false,
                         palette,
+                        text_offset,
                     )
                     .track_focus(focus)
                     .tab_stop(false)

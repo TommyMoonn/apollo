@@ -1,7 +1,7 @@
 //! Single-line native text input for operation filenames and numeric fields. GPUI owns IME delivery.
 use super::{
     audio_mix::GAIN_SPEC,
-    components::{self, ActionState, Button, Tone},
+    components::{self, ActionIcon, ActionState, Button, Tone},
     design::{METRICS as M, Palette, TextRole},
     number::NumberSpec,
 };
@@ -562,7 +562,7 @@ impl Element for InputLine {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
+        style.size.height = window.pixel_snap(window.line_height()).into();
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -651,7 +651,7 @@ impl Element for InputLine {
                     );
                     let _ = placeholder_line.paint(
                         origin,
-                        window.line_height(),
+                        bounds.size.height,
                         gpui::TextAlign::Left,
                         None,
                         window,
@@ -661,7 +661,7 @@ impl Element for InputLine {
             } else {
                 let _ = line.paint(
                     origin,
-                    window.line_height(),
+                    bounds.size.height,
                     gpui::TextAlign::Left,
                     None,
                     window,
@@ -761,14 +761,22 @@ impl Render for TextInput {
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             })
-            .child(InputLine(cx.entity()));
+            .child(
+                div()
+                    .relative()
+                    .top(components::control_text_offset(window))
+                    .w_full()
+                    .child(InputLine(cx.entity())),
+            );
         if !self.stepper {
             return field.into_any_element();
         }
         let (value, spec) = self.number.expect("stepper requires a number");
         let draft = spec.parse_committed(&self.content).unwrap_or(value);
-        let mut decrement = Button::new("number-decrement", "−", Tone::Quiet);
-        let mut increment = Button::new("number-increment", "+", Tone::Quiet);
+        let decrease_label = format!("Decrease {}", self.label);
+        let increase_label = format!("Increase {}", self.label);
+        let mut decrement = Button::new("number-decrement", &decrease_label, Tone::Quiet);
+        let mut increment = Button::new("number-increment", &increase_label, Tone::Quiet);
         if self.enabled && draft > spec.minimum {
             decrement.state =
                 ActionState::Enabled(Box::new(cx.listener(|input, _, window, cx| {
@@ -781,7 +789,7 @@ impl Render for TextInput {
                     input.step_number(true, window, cx);
                 })));
         }
-        let height = decrement.minimum_height();
+        let height = decrement.minimum_height() - px(2. * M.rule);
         let width = px(48.).max(
             components::text_width(
                 window.text_system(),
@@ -804,21 +812,11 @@ impl Render for TextInput {
             .border(px(M.rule))
             .border_color(rgba(palette.border()))
             .overflow_hidden()
-            .child(
-                decrement
-                    .render(palette, window)
-                    .w(height)
-                    .aria_label(format!("Decrease {}", self.label)),
-            )
+            .child(decrement.render_joined_icon(ActionIcon::Minus, palette, window))
             .child(divider())
-            .child(div().w(width).flex_shrink_0().child(field))
+            .child(div().w(width).flex_shrink_0().child(field.min_h(height)))
             .child(divider())
-            .child(
-                increment
-                    .render(palette, window)
-                    .w(height)
-                    .aria_label(format!("Increase {}", self.label)),
-            )
+            .child(increment.render_joined_icon(ActionIcon::Plus, palette, window))
             .into_any_element()
     }
 }

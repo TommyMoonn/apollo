@@ -425,7 +425,8 @@ mod view {
                 let list = uniform_list(
                     "typeface-options",
                     self.matches.len(),
-                    cx.processor(|picker, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(|picker, range: std::ops::Range<usize>, window, cx| {
+                        let text_offset = components::control_text_offset(window);
                         range
                             .map(|index| {
                                 let name = picker.matches[index].clone();
@@ -435,6 +436,7 @@ mod view {
                                     picker.selected == name,
                                     picker.highlighted == index,
                                     picker.palette,
+                                    text_offset,
                                 )
                                 .flex_shrink_0()
                                 .on_click(cx.listener(
