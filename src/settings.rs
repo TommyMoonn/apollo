@@ -32,6 +32,64 @@ where
         .unwrap_or_default())
 }
 
+/// A family ID identifies an installed theme, independent of its display name.
+/// The reserved `apollo` family supplies the two built-in variants.
+pub(crate) const BUILTIN_THEME_ID: &str = "apollo";
+
+pub(crate) fn valid_theme_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && !matches!(id, "con" | "prn" | "aux" | "nul")
+        && !(id.len() == 4
+            && (id.starts_with("com") || id.starts_with("lpt"))
+            && bytes[3].is_ascii_digit())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct ThemeId(String);
+
+impl Default for ThemeId {
+    fn default() -> Self {
+        Self(BUILTIN_THEME_ID.to_owned())
+    }
+}
+
+fn deserialize_theme_id<'de, D>(deserializer: D) -> Result<ThemeId, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .filter(|id| valid_theme_id(id))
+        .map(|id| ThemeId(id.to_owned()))
+        .unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemePolarity {
+    Dark,
+    Light,
+}
+
+impl ThemePreference {
+    #[cfg(any(windows, test))]
+    pub(crate) const fn polarity(self, system_is_light: bool) -> ThemePolarity {
+        match self {
+            Self::Light => ThemePolarity::Light,
+            Self::System if system_is_light => ThemePolarity::Light,
+            Self::Dark | Self::System => ThemePolarity::Dark,
+        }
+    }
+}
+
 pub(crate) const DEFAULT_TYPEFACE: &str = "Geist";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -288,6 +346,10 @@ where
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
     theme: ThemePreference,
+    #[serde(default, deserialize_with = "deserialize_theme_id")]
+    dark_theme: ThemeId,
+    #[serde(default, deserialize_with = "deserialize_theme_id")]
+    light_theme: ThemeId,
     #[serde(default, deserialize_with = "deserialize_typeface")]
     typeface: TypefacePreference,
     #[serde(default, deserialize_with = "deserialize_font_size")]
@@ -315,6 +377,14 @@ impl AppSettings {
     #[cfg(any(windows, test))]
     pub(crate) fn set_theme(&mut self, theme: ThemePreference) {
         self.theme = theme;
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn theme_id(&self, polarity: ThemePolarity) -> &str {
+        match polarity {
+            ThemePolarity::Dark => &self.dark_theme.0,
+            ThemePolarity::Light => &self.light_theme.0,
+        }
     }
 
     #[cfg(any(windows, test))]
@@ -417,6 +487,8 @@ impl AppSettings {
     #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
+            && self.dark_theme == ThemeId::default()
+            && self.light_theme == ThemeId::default()
             && self.typeface == TypefacePreference::default()
             && self.font_size == FontSize::default()
             && self.ui_zoom == UiZoom::default()
@@ -429,6 +501,8 @@ impl AppSettings {
     #[cfg(any(windows, test))]
     pub(crate) fn reset_appearance(&mut self) {
         self.theme = ThemePreference::default();
+        self.dark_theme = ThemeId::default();
+        self.light_theme = ThemeId::default();
         self.typeface = TypefacePreference::default();
         self.font_size = FontSize::default();
         self.ui_zoom = UiZoom::default();
@@ -853,6 +927,8 @@ mod tests {
             stored,
             serde_json::json!({
                 "theme": "dark",
+                "dark_theme": "apollo",
+                "light_theme": "apollo",
                 "typeface": "Geist",
                 "font_size": 14,
                 "ui_zoom": 100,
@@ -979,16 +1055,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let source = root.path();
         let settings = AppSettings {
-            theme: ThemePreference::default(),
-            typeface: Default::default(),
-            font_size: Default::default(),
-            ui_zoom: Default::default(),
-            corner_radius: Default::default(),
-            animation_speed: Default::default(),
-            reduce_motion: Default::default(),
-            window_opacity: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
+            ..AppSettings::default()
         };
         assert_eq!(settings.source_directory(), None);
         assert_eq!(

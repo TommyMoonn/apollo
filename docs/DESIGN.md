@@ -138,6 +138,41 @@ Batch setup (U06.1–U06.3) uses the shared Back/header, Add files and Queue act
 
 Review actual reference and minimum windows, representative long labels, disabled/busy/selected/focused controls, stable dimensions and keyboard operation. Inspect Windows rendering at 100%, 125%, 150% and 200% DPI, including borders, fallback glyphs, weight selection and scroll reachability. Verify the packaged executable opens without installed Geist or network access. Check that animation runs only while needed and reduced motion uses static feedback. The Linux verification environment does not establish Windows DirectWrite, accessibility or DPI behavior. The embedded font metadata and local SHA-256 checksums are recorded in the font notes and notices. Native Windows face selection, focus, DPI, packaged offline rendering and remaining feature controls are outstanding.
 
+### Theme foundation (U08.2)
+
+Dark and Light select independent saved theme families; System chooses between those slots using native appearance. The reserved `apollo` family supplies the immutable Apollo Dark and Light variants. The shared `Palette` resolves semantic text, action fill/ink, progress, control states, caption and overlay colors separately. Explicit variant polarity drives the existing translucency policy rather than comparing background hex values. The built-in palettes and opacity behavior are preserved. Media previews and popovers retain opaque backgrounds; native caption close feedback remains platform-standard.
+
+Until the U08.3 theme manager ships, themes can be exercised manually with Apollo closed. Create `%APPDATA%\Apollo\data\themes\graphite.json`, for example:
+
+```json
+{
+  "version": 1,
+  "id": "graphite",
+  "name": "Graphite",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#181818",
+        "foreground": "#F0F0F0",
+        "secondary_foreground": "#B0B0B0",
+        "control_surface": "#242424",
+        "accent": "#E8E8E8",
+        "accent_foreground": "#181818"
+      }
+    }
+  }
+}
+```
+
+Set `"dark_theme": "graphite"` in the existing `settings.json` without replacing other preferences; keep `"theme": "dark"` (or `"system"`). Use `"light_theme"` for the light slot. Family IDs are lowercase ASCII letters, digits and hyphens, beginning with a letter, up to 64 bytes; Windows device names and the built-in ID are reserved. A file must match its ID and be at most 64 KiB. One or both variants are allowed; each `base` must match its slot. Optional `author` and required `name` are nonempty, bounded text. Colors accept only `#RRGGBB` values. Unknown fields and color roles are rejected. Supported roles:
+
+- `background`, `foreground`, `secondary_foreground`, `faint_foreground`, `disabled_foreground`, `control_surface`, `control_hover`, `control_pressed`, `popover`;
+- `accent`, `accent_foreground`, `accent_hover`, `accent_pressed`, `progress`, `track`, `border`, `separator`, `caption_separator`, `selection`, `hover`, `pressed`, `destructive_border`;
+- `status_positive`, `status_negative`, `status_pending`, `modal_scrim`.
+
+Omitted roles inherit the matching built-in variant, except unspecified filled hover/pressed colors derive from an overridden accent or control fill. Explicit text and filled colors are opaque; semantic overlay roles retain their policy-controlled alpha. Reject variants whose polarity conflicts with text/background or whose normal essential text and action states fail 4.5:1 contrast, or progress/status indicators fail 3:1 against the opaque workspace. Native glass may alter contrast depending on the desktop; the existing compositor-aware treatment is retained rather than guaranteeing contrast against every backdrop. Invalid or missing requested files/variants use the matching built-in, retain the requested ID, and show a warning on the active Settings page. Restore the file and restart, or reset appearance. Reload/import/export and visual theme choices are U08.3, not exposed here.
+
 ### Upscale resolution (U04.2)
 
 Use the shared section header and selector for 1440p, 4K, 8K and Custom. Show source, orientation-aware target boundary and calculated actual output as distinct pixel values, stacking at narrow widths. Custom width and height use the shared text editor, retain invalid text across preset switches and show domain sizing errors without presenting stale output dimensions. Use the common output row below the encoding section with a fixed `.mp4` extension.

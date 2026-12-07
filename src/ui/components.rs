@@ -217,7 +217,7 @@ impl<'a> Button<'a> {
         let foreground = if !enabled && !busy {
             palette.disabled()
         } else if primary {
-            palette.background
+            palette.primary_foreground
         } else {
             palette.foreground
         };
@@ -229,7 +229,7 @@ impl<'a> Button<'a> {
         let background = if selected {
             selected_fill
         } else if primary && (enabled || busy) {
-            palette.foreground
+            palette.primary
         } else if quiet {
             // Quiet actions inherit the local surface rather than painting the page over it.
             0
@@ -238,7 +238,9 @@ impl<'a> Button<'a> {
         };
         let border = if !enabled && !busy {
             palette.disabled()
-        } else if selected || primary {
+        } else if primary {
+            palette.primary
+        } else if selected {
             palette.foreground
         } else {
             palette.border()
@@ -340,7 +342,7 @@ impl<'a> Button<'a> {
                 .px(ui_px(padding - (M.focus_width - M.rule)))
                 .py(ui_px(vertical_padding - (M.focus_width - M.rule)))
                 .border_color(rgba(if primary {
-                    palette.background
+                    palette.primary_foreground
                 } else {
                     palette.foreground
                 }))
@@ -954,7 +956,7 @@ pub(super) fn progress_track(
             div()
                 .h_full()
                 .w(gpui::relative(fraction))
-                .bg(rgba(palette.foreground)),
+                .bg(rgba(palette.progress)),
         )
 }
 
@@ -1023,7 +1025,7 @@ pub fn toggle_switch(
 ) -> Stateful<Div> {
     let enabled = click.is_some();
     let ink = if enabled {
-        palette.foreground
+        palette.primary
     } else {
         palette.disabled()
     };
@@ -1059,7 +1061,11 @@ pub fn toggle_switch(
             div()
                 .size(ui_px(14.))
                 .rounded_full()
-                .bg(rgba(if on { palette.background } else { off_ink }))
+                .bg(rgba(if on {
+                    palette.primary_foreground
+                } else {
+                    off_ink
+                }))
                 .with_spring("switch-thumb", spring, |thumb, progress| {
                     thumb.relative().left(ui_px(18.) * progress.clamp(0., 1.))
                 }),

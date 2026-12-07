@@ -248,6 +248,7 @@ struct ApolloRoot {
     file_dialog: FileDialogOwner,
     dialog_origin: Option<InputDialogOrigin>,
     settings_path: Option<PathBuf>,
+    themes: super::design::themes::ResolvedThemes,
     settings_error: Option<String>,
     settings_dirty: bool,
     typeface_picker: gpui::Entity<TypefacePicker>,
@@ -293,6 +294,8 @@ impl ApolloRoot {
             }
             Err(error) => (None, AppSettings::default(), Some(error)),
         };
+        let themes =
+            super::design::themes::ResolvedThemes::load(&preferences, settings_path.as_deref());
         super::design::apply_typeface(preferences.typeface(), cx.text_system());
         super::design::apply_font_size(preferences.font_size());
         super::design::apply_ui_zoom(preferences.ui_zoom());
@@ -420,6 +423,7 @@ impl ApolloRoot {
             file_dialog,
             dialog_origin: None,
             settings_path,
+            themes,
             settings_error,
             settings_dirty: false,
             typeface_picker,
@@ -3671,6 +3675,10 @@ impl ApolloRoot {
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
+        self.themes = super::design::themes::ResolvedThemes::load(
+            &self.core.settings,
+            self.settings_path.as_deref(),
+        );
         self.apply_window_background(window);
         self.refresh_os_motion(window, cx);
         super::design::apply_corner_radius(self.core.settings.corner_radius());
@@ -3950,11 +3958,14 @@ impl ApolloRoot {
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let opacity = self.window_background().opacity;
-        let palette = Palette::resolve(
-            self.core.settings.theme(),
-            window.appearance() == WindowAppearance::Light,
-        )
-        .for_window_opacity(opacity);
+        let palette = self
+            .themes
+            .effective(
+                self.core.settings.theme(),
+                window.appearance() == WindowAppearance::Light,
+            )
+            .palette
+            .for_window_opacity(opacity);
         let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
             None
         } else {

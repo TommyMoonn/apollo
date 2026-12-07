@@ -1,12 +1,21 @@
 //! Semantic roles for GPUI. The retained egui views still use `theme` and `fonts`.
 
+use crate::settings::ThemePolarity;
+
 #[cfg(any(windows, test))]
-use crate::settings::ThemePreference;
+pub(super) mod themes;
 
 /// Semantic colors are resolved once for each surface. Light is not an inversion
 /// of dark: controls, popovers and interaction states have their own neutral fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
+    polarity: ThemePolarity,
+    pub primary: u32,
+    pub primary_foreground: u32,
+    pub progress: u32,
+    control_hover: u32,
+    control_pressed: u32,
+    modal_scrim: u32,
     pub background: u32,
     pub foreground: u32,
     pub control: u32,
@@ -31,6 +40,13 @@ pub struct Palette {
 
 impl Palette {
     pub const DARK: Self = Self {
+        polarity: ThemePolarity::Dark,
+        primary: 0xffffffff,
+        primary_foreground: 0x000000ff,
+        progress: 0xffffffff,
+        control_hover: 0xffffff0e,
+        control_pressed: 0xffffff1c,
+        modal_scrim: 0x00000099,
         background: 0x000000ff,
         foreground: 0xffffffff,
         control: 0x000000ff,
@@ -53,6 +69,13 @@ impl Palette {
         status_pending: 0xb7791fff,
     };
     pub const LIGHT: Self = Self {
+        polarity: ThemePolarity::Light,
+        primary: 0x171717ff,
+        primary_foreground: 0xfafafaff,
+        progress: 0x171717ff,
+        control_hover: 0xe8e8e8ff,
+        control_pressed: 0xdcdcdcff,
+        modal_scrim: 0x17171759,
         background: 0xfafafaff,
         foreground: 0x171717ff,
         control: 0xf5f5f5ff,
@@ -76,12 +99,10 @@ impl Palette {
     };
 
     #[cfg(any(windows, test))]
-    pub(crate) const fn resolve(preference: ThemePreference, system_is_light: bool) -> Self {
-        match preference {
-            ThemePreference::Dark => Self::DARK,
-            ThemePreference::Light => Self::LIGHT,
-            ThemePreference::System if system_is_light => Self::LIGHT,
-            ThemePreference::System => Self::DARK,
+    pub(crate) const fn builtin(polarity: ThemePolarity) -> Self {
+        match polarity {
+            ThemePolarity::Dark => Self::DARK,
+            ThemePolarity::Light => Self::LIGHT,
         }
     }
 
@@ -101,8 +122,13 @@ impl Palette {
         if opacity >= 100 {
             return self;
         }
-        if self.background == Self::DARK.background {
-            self.secondary = 0xf5f5f5ff;
+        if self.polarity == ThemePolarity::Dark {
+            self.secondary = if self.secondary == Self::DARK.secondary {
+                mix_rgb(self.background, self.foreground, 0.96)
+            } else {
+                // Strengthen secondary ink over glass without replacing a custom tint.
+                mix_rgb(self.secondary | 255, self.foreground, 0.25)
+            };
             return self;
         }
 
@@ -112,25 +138,45 @@ impl Palette {
         // of transparency to avoid a sudden change at the opaque boundary.
         let ramp = (clearing / 0.1).min(1.);
         let fill = (1. - 0.8 * clearing) * (1. - 0.32 * ramp);
-        self.control = (self.control & 0xffffff00) | (255. * fill).round() as u32;
+        let alpha = (255. * fill).round() as u32;
+        self.control = (self.control & 0xffffff00) | alpha;
+        self.control_hover = (self.control_hover & 0xffffff00) | alpha;
+        self.control_pressed = (self.control_pressed & 0xffffff00) | alpha;
 
         // Darken semantic text progressively against a darker blurred desktop.
         // Do not fade foreground text or change the user's actual backing alpha.
         let strength =
             f32::from(100 - opacity) / f32::from(100 - crate::settings::MIN_WINDOW_OPACITY);
-        self.secondary = mix_rgb(self.secondary, 0x1c1c1cff, strength);
-        self.faint = mix_rgb(self.faint, 0x353535ff, strength);
-        self.disabled = mix_rgb(self.disabled, 0x646464ff, strength);
-        self.status_positive = mix_rgb(self.status_positive, 0x114627ff, strength);
-        self.status_negative = mix_rgb(self.status_negative, 0x781212ff, strength);
-        self.status_pending = mix_rgb(self.status_pending, 0x5c300cff, strength);
+        let darken = |color, builtin, target| {
+            // Preserve the exact built-in glass treatment. Custom colors darken
+            // toward black instead of turning into the built-in hue.
+            if color == builtin {
+                mix_rgb(color, target, strength)
+            } else {
+                mix_rgb(color, 0x000000ff, strength * 0.65)
+            }
+        };
+        self.secondary = darken(self.secondary, Self::LIGHT.secondary, 0x1c1c1cff);
+        self.faint = darken(self.faint, Self::LIGHT.faint, 0x353535ff);
+        self.disabled = darken(self.disabled, Self::LIGHT.disabled, 0x646464ff);
+        self.status_positive = darken(
+            self.status_positive,
+            Self::LIGHT.status_positive,
+            0x114627ff,
+        );
+        self.status_negative = darken(
+            self.status_negative,
+            Self::LIGHT.status_negative,
+            0x781212ff,
+        );
+        self.status_pending = darken(self.status_pending, Self::LIGHT.status_pending, 0x5c300cff);
         self
     }
 
     /// Light chrome inherits the already-painted workspace backing instead of
     /// covering the glass with a second opaque strip. Keep dark chrome opaque.
     pub const fn chrome_fill(self) -> u32 {
-        if self.background == Self::LIGHT.background {
+        if matches!(self.polarity, ThemePolarity::Light) {
             0
         } else {
             self.background
@@ -138,29 +184,16 @@ impl Palette {
     }
 
     pub const fn modal_scrim(self) -> u32 {
-        if self.background == Self::LIGHT.background {
-            0x17171759
-        } else {
-            0x00000099
-        }
+        self.modal_scrim
     }
 
-    /// Filled controls retain the same surface alpha while their color changes.
-    /// Quiet actions and selectable rows instead tint the backing directly.
+    /// Filled controls and quiet overlays have independent semantic colors.
     pub const fn control_hover(self) -> u32 {
-        if self.background == Self::LIGHT.background {
-            0xe8e8e800 | (self.control & 255)
-        } else {
-            self.hover
-        }
+        self.control_hover
     }
 
     pub const fn control_pressed(self) -> u32 {
-        if self.background == Self::LIGHT.background {
-            0xdcdcdc00 | (self.control & 255)
-        } else {
-            self.pressed
-        }
+        self.control_pressed
     }
 
     pub const fn track(self) -> u32 {
@@ -211,6 +244,36 @@ fn mix_rgb(from: u32, to: u32, strength: f32) -> u32 {
         let b = ((to >> shift) & 255) as f32;
         color | (((a + (b - a) * strength).round() as u32) << shift)
     })
+}
+
+#[cfg(any(windows, test))]
+fn composite(ink: u32, background: u32) -> u32 {
+    let alpha = f64::from(ink & 255) / 255.;
+    [24, 16, 8].into_iter().fold(255, |color, shift| {
+        let channel = |rgba: u32| f64::from((rgba >> shift) & 255);
+        let mixed = channel(ink) * alpha + channel(background) * (1. - alpha);
+        color | ((mixed.round() as u32) << shift)
+    })
+}
+
+#[cfg(any(windows, test))]
+fn luminance(color: u32) -> f64 {
+    let linear = |shift: u32| {
+        let value = f64::from((color >> shift) & 255) / 255.;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(24) + 0.7152 * linear(16) + 0.0722 * linear(8)
+}
+
+#[cfg(any(windows, test))]
+fn contrast(foreground: u32, background: u32) -> f64 {
+    let a = luminance(composite(foreground, background));
+    let b = luminance(background);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 pub const FONT_FAMILY: &str = crate::settings::DEFAULT_TYPEFACE;
@@ -758,23 +821,6 @@ mod tests {
     }
 
     #[test]
-    fn theme_resolution_respects_explicit_and_system_preferences() {
-        assert_eq!(Palette::resolve(ThemePreference::Dark, true), Palette::DARK);
-        assert_eq!(
-            Palette::resolve(ThemePreference::Light, false),
-            Palette::LIGHT
-        );
-        assert_eq!(
-            Palette::resolve(ThemePreference::System, true),
-            Palette::LIGHT
-        );
-        assert_eq!(
-            Palette::resolve(ThemePreference::System, false),
-            Palette::DARK
-        );
-    }
-
-    #[test]
     fn typography_resolves_the_default_role_contract() {
         for (role, family, weight, size, line_height, tabular_numbers) in [
             (TextRole::Wordmark, "Fira Code", 400, 26., 32., false),
@@ -920,33 +966,6 @@ mod tests {
         apply_font_size(14);
     }
 
-    fn composite(ink: u32, background: u32) -> u32 {
-        let alpha = f64::from(ink & 255) / 255.;
-        [24, 16, 8].into_iter().fold(255, |color, shift| {
-            let channel = |rgba: u32| f64::from((rgba >> shift) & 255);
-            let mixed = channel(ink) * alpha + channel(background) * (1. - alpha);
-            color | ((mixed.round() as u32) << shift)
-        })
-    }
-
-    fn luminance(color: u32) -> f64 {
-        let linear = |shift: u32| {
-            let value = f64::from((color >> shift) & 255) / 255.;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(24) + 0.7152 * linear(16) + 0.0722 * linear(8)
-    }
-
-    fn contrast(foreground: u32, background: u32) -> f64 {
-        let a = luminance(composite(foreground, background));
-        let b = luminance(background);
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
     #[test]
     fn translucent_workspace_preserves_opaque_surfaces_and_text_contrast() {
         for base in [Palette::DARK, Palette::LIGHT] {
@@ -1038,11 +1057,11 @@ mod tests {
                 }
                 assert!(contrast(palette.secondary(), surface) >= 4.5);
                 for fill in [
-                    palette.foreground,
+                    palette.primary,
                     palette.primary_hover(),
                     palette.primary_pressed(),
                 ] {
-                    assert!(contrast(palette.background, composite(fill, surface)) >= 4.5);
+                    assert!(contrast(palette.primary_foreground, composite(fill, surface)) >= 4.5);
                 }
             }
         }
