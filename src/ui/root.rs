@@ -224,9 +224,11 @@ struct ApolloRoot {
     format_control: Option<FormatControl>,
     shared_timestamp: Option<SharedTimestampControl>,
     pending_batch_operation: Option<Operation>,
-    batch_operation_modal: ConfirmationModal,
+    confirmation_modal: ConfirmationModal,
     batch_operation_focus: [FocusHandle; Operation::ALL.len()],
     batch_defaults_focus: FocusHandle,
+    batch_submit_focus: FocusHandle,
+    batch_start_focus: FocusHandle,
     batch_item_focus: HashMap<crate::app::BatchItemId, FocusHandle>,
     batch_scroll: gpui::ScrollHandle,
     batch_whole_page_scroll: Rc<Cell<bool>>,
@@ -390,11 +392,13 @@ impl ApolloRoot {
             format_control: None,
             shared_timestamp: None,
             pending_batch_operation: None,
-            batch_operation_modal: ConfirmationModal::new(cx),
+            confirmation_modal: ConfirmationModal::new(cx),
             batch_operation_focus: std::array::from_fn(|_| {
                 cx.focus_handle().tab_stop(true).tab_index(0)
             }),
             batch_defaults_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            batch_submit_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            batch_start_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_item_focus: HashMap::new(),
             batch_scroll: gpui::ScrollHandle::new(),
             batch_whole_page_scroll: Rc::new(Cell::new(true)),
@@ -770,7 +774,7 @@ impl ApolloRoot {
         self.invalidate_drag();
         self.previous_focus = window.focused(cx);
         self.queue_cancel_confirming = true;
-        window.focus(&self.dialog_focus, cx);
+        self.confirmation_modal.focus_cancel(window, cx);
         cx.notify();
     }
 
@@ -801,25 +805,24 @@ impl ApolloRoot {
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
-    ) -> gpui::Div {
+    ) -> gpui::Deferred {
         let mut keep = Button::new("keep-queue", "Keep queue", Tone::Standard);
         keep.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
             root.resolve_cancel_queue(false, window, cx);
         })));
-        let mut cancel = Button::new("confirm-cancel-queue", "Cancel queue", Tone::Destructive);
+        let mut cancel = Button::new("confirm-cancel-queue", "Cancel queue", Tone::Primary);
         if self.queue_controls().cancel_queue {
             cancel.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                 root.resolve_cancel_queue(true, window, cx);
             })));
         }
-        components::confirmation(
+        self.confirmation_modal.render(
             "Cancel queue?",
             "Cancel unfinished jobs and stop the queue? Completed files are kept.",
-            [
-                keep.render(palette, window).track_focus(&self.dialog_focus),
-                cancel.render(palette, window),
-            ],
+            keep,
+            cancel,
             palette,
+            window,
         )
     }
 
@@ -936,7 +939,7 @@ impl ApolloRoot {
         if batch.has_custom_settings() {
             self.invalidate_drag();
             self.pending_batch_operation = Some(operation);
-            self.batch_operation_modal.focus_cancel(window, cx);
+            self.confirmation_modal.focus_cancel(window, cx);
         } else {
             self.core.select_batch_operation(operation);
         }
@@ -963,12 +966,13 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn enqueue_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn enqueue_batch(&mut self, start_now: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_navigate() || self.core.navigation() != NavigationState::BatchSetup {
             return;
         }
 
-        if self.core.enqueue_batch() {
+        let progress = &mut self.progress_wake;
+        if self.core.submit_batch(start_now, || progress.begin()) {
             self.invalidate_drag();
             self.resume_frame_position(cx);
             window.focus(&self.queue_back_focus, cx);
@@ -1000,7 +1004,7 @@ impl ApolloRoot {
         change.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
             root.resolve_batch_operation(true, window, cx);
         })));
-        self.batch_operation_modal.render(
+        self.confirmation_modal.render(
             &format!("Switch to {}?", operation.label()),
             "Changing operation discards your custom shared or individual settings for this batch.",
             cancel,
@@ -4033,7 +4037,7 @@ impl ApolloRoot {
                 }
             } else if self.exit == ExitState::Confirming {
                 self.previous_focus = Some(focus);
-                window.focus(&self.dialog_focus, cx);
+                self.confirmation_modal.focus_cancel(window, cx);
             }
         }
         cx.notify();
@@ -4108,7 +4112,7 @@ impl ApolloRoot {
         } else {
             self.previous_focus = window.focused(cx);
             self.exit = ExitState::Confirming;
-            window.focus(&self.dialog_focus, cx);
+            self.confirmation_modal.focus_cancel(window, cx);
             cx.notify();
         }
     }
@@ -4178,35 +4182,39 @@ impl ApolloRoot {
         }
     }
 
-    fn exit_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        let content = div().flex().flex_col().gap(ui_px(M.related)).w_full();
-        match self.exit {
-            ExitState::Confirming => {
-                let mut keep = Button::new("keep-working", "Keep working", Tone::Standard);
-                keep.state = ActionState::Enabled(Box::new(
-                    cx.listener(|root, _, window, cx| root.dismiss_close(window, cx)),
-                ));
-                let mut exit = Button::new("confirm-exit", "Exit", Tone::Destructive);
-                exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                    if root.exit == ExitState::Confirming {
-                        root.begin_close(window, cx);
-                    }
-                })));
-                components::confirmation(
-                    "Exit Apollo?",
-                    "Cancel unfinished jobs and exit? Completed files are kept.",
-                    [
-                        keep.render(palette, window).track_focus(&self.dialog_focus),
-                        exit.render(palette, window),
-                    ],
-                    palette,
-                )
+    fn exit_confirmation_view(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Deferred {
+        let mut keep = Button::new("keep-working", "Keep working", Tone::Standard);
+        keep.state = ActionState::Enabled(Box::new(
+            cx.listener(|root, _, window, cx| root.dismiss_close(window, cx)),
+        ));
+        let mut exit = Button::new("confirm-exit", "Exit", Tone::Primary);
+        exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+            if root.exit == ExitState::Confirming {
+                root.begin_close(window, cx);
             }
+        })));
+        self.confirmation_modal.render(
+            "Exit Apollo?",
+            "Cancel unfinished jobs and exit? Completed files are kept.",
+            keep,
+            exit,
+            palette,
+            window,
+        )
+    }
+
+    fn exit_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
+        match self.exit {
             ExitState::Settling => {
                 components::centered_spinner("shutdown", "Closing Apollo", palette)
             }
             ExitState::Failed => {
-                let mut exit = Button::new("acknowledge-close", "Exit", Tone::Standard);
+                let mut exit = Button::new("acknowledge-close", "Exit", Tone::Primary);
                 exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, _| {
                     if root.exit == ExitState::Failed {
                         window.remove_window();
@@ -4227,7 +4235,7 @@ impl ApolloRoot {
                     palette,
                 )
             }
-            ExitState::Open => content,
+            ExitState::Open | ExitState::Confirming => div(),
         }
     }
 }
@@ -4543,20 +4551,61 @@ impl Render for ApolloRoot {
                         .when(can_configure, |button| {
                             button.track_focus(&self.batch_defaults_focus)
                         });
+                    let start_now = self.core.process_now_allowed();
+                    let can_enqueue = interactive && batch.can_enqueue();
+                    let action_state = |start| {
+                        if can_enqueue {
+                            ActionState::Enabled(Box::new(cx.listener(
+                                move |root, _, window, cx| {
+                                    root.enqueue_batch(start, window, cx);
+                                },
+                            )))
+                        } else {
+                            ActionState::Disabled
+                        }
+                    };
+                    let enqueue = batch::submission_button(
+                        batch,
+                        false,
+                        !start_now,
+                        action_state(false),
+                        palette,
+                        window,
+                    )
+                    .when(can_enqueue, |button| {
+                        button.track_focus(&self.batch_submit_focus)
+                    });
+                    let start = start_now.then(|| {
+                        batch::submission_button(
+                            batch,
+                            true,
+                            true,
+                            action_state(true),
+                            palette,
+                            window,
+                        )
+                        .when(can_enqueue, |button| {
+                            button.track_focus(&self.batch_start_focus)
+                        })
+                    });
                     let toolbar = div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(ui_px(M.related))
                         .child(selector)
-                        .child(defaults.ml_auto());
-                    let enqueue_state = if interactive && batch.can_enqueue() {
-                        ActionState::Enabled(Box::new(
-                            cx.listener(|root, _, window, cx| root.enqueue_batch(window, cx)),
-                        ))
-                    } else {
-                        ActionState::Disabled
-                    };
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_end()
+                                .items_center()
+                                .gap(ui_px(M.action_gap))
+                                .ml_auto()
+                                .child(defaults)
+                                .child(enqueue)
+                                .children(start),
+                        );
                     (
                         shell::header(identity, Some(toolbar), palette),
                         batch::body(
@@ -4597,7 +4646,7 @@ impl Render for ApolloRoot {
                                 )))
                             },
                         ),
-                        batch::footer(batch, enqueue_state, palette, window),
+                        div(),
                     )
                 } else {
                     (
@@ -4929,10 +4978,12 @@ impl Render for ApolloRoot {
                 .and_then(|progress| progress.fraction),
         );
         // Queue owns its actions and progress in the header and job sections.
-        // Settings also needs no footer when the queue is idle.
+        // Settings and Batch setup need no footer when the queue is idle.
         let footer = if matches!(route, NavigationState::Queue { .. })
-            || (matches!(route, NavigationState::Settings { .. })
-                && progress == ProgressState::Idle)
+            || (matches!(
+                route,
+                NavigationState::Settings { .. } | NavigationState::BatchSetup
+            ) && progress == ProgressState::Idle)
         {
             None
         } else {
@@ -4945,7 +4996,7 @@ impl Render for ApolloRoot {
                     .child(footer),
             )
         };
-        let body = if self.exit == ExitState::Open && !self.queue_cancel_confirming {
+        let body = if matches!(self.exit, ExitState::Open | ExitState::Confirming) {
             let surface = div()
                 .flex()
                 .flex_col()
@@ -5020,11 +5071,7 @@ impl Render for ApolloRoot {
                     .min_h_full()
                     .justify_center()
                     .p(ui_px(M.inset))
-                    .child(if self.queue_cancel_confirming {
-                        self.cancel_queue_view(palette, window, cx)
-                    } else {
-                        self.exit_view(palette, window, cx)
-                    }),
+                    .child(self.exit_view(palette, window, cx)),
             )
         };
 
@@ -5040,24 +5087,27 @@ impl Render for ApolloRoot {
             .bg(rgba(palette.workspace_background(opacity)))
             .text_color(rgba(palette.foreground))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if root.pending_batch_operation.is_some() {
+                if root.pending_batch_operation.is_some()
+                    || root.exit == ExitState::Confirming
+                    || root.queue_cancel_confirming
+                {
                     if event.keystroke.key == "escape" {
-                        root.resolve_batch_operation(false, window, cx);
+                        if root.pending_batch_operation.is_some() {
+                            root.resolve_batch_operation(false, window, cx);
+                        } else if root.exit == ExitState::Confirming {
+                            root.dismiss_close(window, cx);
+                        } else {
+                            root.resolve_cancel_queue(false, window, cx);
+                        }
                         cx.stop_propagation();
                     } else if event.keystroke.key == "tab"
                         && !event.keystroke.modifiers.control
                         && !event.keystroke.modifiers.alt
                         && !event.keystroke.modifiers.platform
                     {
-                        root.batch_operation_modal.cycle_focus(window, cx);
+                        root.confirmation_modal.cycle_focus(window, cx);
                         cx.stop_propagation();
                     }
-                } else if event.keystroke.key == "escape" && root.exit == ExitState::Confirming {
-                    root.dismiss_close(window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && root.queue_cancel_confirming {
-                    root.resolve_cancel_queue(false, window, cx);
-                    cx.stop_propagation();
                 } else if event.keystroke.key == "escape"
                     && matches!(
                         root.core.navigation(),
@@ -5094,9 +5144,15 @@ impl Render for ApolloRoot {
                     .min_h_0()
                     .w_full()
                     .child(body)
-                    .children(self.pending_batch_operation.map(|operation| {
-                        self.batch_operation_view(operation, palette, window, cx)
-                    })),
+                    .children(if self.exit == ExitState::Confirming {
+                        Some(self.exit_confirmation_view(palette, window, cx))
+                    } else if self.queue_cancel_confirming {
+                        Some(self.cancel_queue_view(palette, window, cx))
+                    } else {
+                        self.pending_batch_operation.map(|operation| {
+                            self.batch_operation_view(operation, palette, window, cx)
+                        })
+                    }),
             )
             .border(px(M.rule))
             .border_color(rgba(palette.background))

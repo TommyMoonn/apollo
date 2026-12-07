@@ -650,6 +650,39 @@ impl Application {
         true
     }
 
+    /// Start only when the caller explicitly chose immediate processing on an idle queue.
+    #[cfg(any(windows, test))]
+    pub(crate) fn submit_batch(
+        &mut self,
+        start_now: bool,
+        wake: impl FnMut() -> crate::media::process::MediaProcessWake,
+    ) -> bool {
+        if self.is_closing() || self.navigation() != NavigationState::BatchSetup {
+            return false;
+        }
+        if start_now && !self.process_now_allowed() {
+            if let Some(batch) = self.batch_setup.as_mut() {
+                batch.error = Some(
+                    "The queue is no longer idle. Review the updated action and try again.".into(),
+                );
+            }
+            return false;
+        }
+        if !self.enqueue_batch() {
+            return false;
+        }
+        if start_now
+            && !matches!(
+                self.queue_action(super::QueueAction::Start, wake),
+                super::queue::QueueEffect::Handled(true)
+            )
+        {
+            self.queue_action_error =
+                Some("Jobs were added, but the queue could not start. Start it when ready.".into());
+        }
+        true
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn enqueue_batch(&mut self) -> bool {
         if self.is_closing() || self.navigation() != NavigationState::BatchSetup {

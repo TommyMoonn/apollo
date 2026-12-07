@@ -944,7 +944,7 @@ fn batch_submission_maps_failures_after_excluded_rows_and_preserves_queue_origin
     app.show_batch_setup();
 
     fs::write(&stale_path, b"changed after inspection").unwrap();
-    assert!(!app.enqueue_batch());
+    assert!(!app.submit_batch(true, || panic!("failed admission must not start the queue")));
     assert_no_batch_execution(&app);
     let batch = app.batch_setup.as_ref().unwrap();
     assert_eq!(batch.items[0].id, BatchItemId(7));
@@ -969,7 +969,7 @@ fn batch_submission_maps_failures_after_excluded_rows_and_preserves_queue_origin
 
     app.toggle_batch_item(BatchItemId(15));
     assert!(app.batch_availability().unwrap().can_enqueue);
-    assert!(app.enqueue_batch());
+    assert!(app.submit_batch(false, || panic!("append-only submission must not start")));
     assert_eq!(
         app.navigation(),
         NavigationState::Queue {
@@ -1427,4 +1427,66 @@ fn native_item_editors_route_to_the_selected_source_and_preserve_other_rows() {
     assert_no_batch_execution(&app);
     fs::remove_dir_all(first_dir).unwrap();
     fs::remove_dir_all(second_dir).unwrap();
+}
+
+#[test]
+fn batch_start_now_admits_then_starts_and_never_restarts_existing_waiting_jobs() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing-ffmpeg");
+    let mut app = app();
+    app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+        &missing, &missing,
+    )));
+    let item = |id: usize| {
+        let path = directory.path().join(format!("source-{id}.mkv"));
+        fs::write(&path, b"media fixture").unwrap();
+        let source = media(&path);
+        let editor = OperationEditorState::new(0, None, source.clone(), Operation::Remux);
+        BatchItem {
+            id: BatchItemId(id),
+            path,
+            included: true,
+            source: ready_batch_source(source),
+            operation: Some(editor.validated_request(None).unwrap()),
+            readiness: BatchReadiness::Ready,
+            reason: None,
+            overridden: false,
+        }
+    };
+    let setup = |item| BatchSetupState {
+        origin: BatchOrigin::NoSource,
+        operation: Operation::Remux,
+        defaults: None,
+        items: vec![item],
+        error: None,
+        append_error: None,
+    };
+    app.batch_setup = Some(setup(item(0)));
+    app.show_batch_setup();
+    assert!(app.process_now_allowed());
+    assert!(app.submit_batch(true, Default::default));
+    assert!(app.batch_setup.is_none());
+    // A deliberately absent executable makes launch fail synchronously, proving
+    // that Start was dispatched without invoking any real media process.
+    assert!(matches!(
+        app.queue.scheduler().jobs()[0].state(),
+        crate::queue::QueueJobState::Failed(_)
+    ));
+    assert_eq!(app.queue.scheduler().pending_count(), 0);
+
+    app.batch_setup = Some(setup(item(1)));
+    app.show_batch_setup();
+    assert!(app.submit_batch(false, || panic!("append-only submission must not start")));
+    app.batch_setup = Some(setup(item(2)));
+    app.show_batch_setup();
+    assert!(!app.process_now_allowed());
+    assert!(!app.submit_batch(true, || panic!("stale start action must not start")));
+    assert!(app.batch_setup.is_some());
+    assert_eq!(app.queue.scheduler().pending_count(), 1);
+    assert!(app.submit_batch(false, || panic!("append must preserve stopped state")));
+    assert_eq!(app.queue.scheduler().pending_count(), 2);
+    assert_eq!(
+        app.queue.scheduler().run_state(),
+        crate::queue::QueueRunState::Stopped
+    );
 }

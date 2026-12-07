@@ -1298,22 +1298,6 @@ impl ConfirmationModal {
     }
 }
 
-/// Shared confirmation surface; the caller owns dismissal, focus and action validity.
-pub fn confirmation(
-    title: &str,
-    message: &str,
-    actions: impl IntoIterator<Item = Stateful<Div>>,
-    palette: Palette,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(ui_px(M.related))
-        .w_full()
-        .child(message_block(title, message, palette))
-        .child(action_bar(palette, actions))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

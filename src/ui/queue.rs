@@ -687,8 +687,8 @@ mod view {
                                     ),
                                     Section::Finished => {
                                         let buttons = [
-                                            FinishedAction::Open,
                                             FinishedAction::Reveal,
+                                            FinishedAction::Open,
                                             FinishedAction::Details,
                                             FinishedAction::Retry,
                                         ]

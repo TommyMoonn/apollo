@@ -1,7 +1,7 @@
 //! Batch workspace presentation, derived from the retained batch owner.
 
 #[cfg(any(windows, test))]
-use crate::app::batch::{BatchItem, BatchReadiness, BatchSetupState, BatchSourceState};
+use crate::app::batch::{BatchItem, BatchReadiness, BatchSourceState};
 
 #[cfg(any(windows, test))]
 fn status(item: &BatchItem) -> &'static str {
@@ -19,20 +19,9 @@ fn status(item: &BatchItem) -> &'static str {
     }
 }
 
-#[cfg(any(windows, test))]
-fn counts(batch: &BatchSetupState) -> (usize, usize) {
-    let included = batch.items.iter().filter(|item| item.included);
-    (
-        included.clone().count(),
-        included
-            .filter(|item| item.readiness == BatchReadiness::Ready)
-            .count(),
-    )
-}
-
 #[cfg(windows)]
 mod view {
-    use super::{counts, status};
+    use super::status;
     use crate::{
         app::batch::{BatchItemId, BatchReadiness, BatchSetupState},
         queue::QueuedOperation,
@@ -41,7 +30,7 @@ mod view {
             design::{METRICS as M, Palette, TextRole, ui_px},
         },
     };
-    use gpui::{Div, FocusHandle, Pixels, Role, Window, div, prelude::*, px, rgba};
+    use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
     use std::path::Path;
 
     const EDIT: &str = "Edit settings";
@@ -355,65 +344,60 @@ mod view {
         content
     }
 
-    pub(crate) fn footer(
+    pub(crate) fn submission_button(
         batch: &BatchSetupState,
+        start_now: bool,
+        primary: bool,
         enqueue_state: ActionState,
         palette: Palette,
         window: &Window,
-    ) -> Div {
-        let (included, ready) = counts(batch);
-        let label = format!(
-            "Add {included} {} to queue",
-            if included == 1 { "job" } else { "jobs" }
-        );
-        let summary = format!(
-            "{included} of {} included · {ready} ready",
-            batch.items.len()
-        );
+    ) -> Stateful<Div> {
+        let included = batch.items.iter().filter(|item| item.included).count();
+        let noun = if included == 1 { "job" } else { "jobs" };
+        let label = if start_now {
+            format!("Start {included} {noun}")
+        } else if primary {
+            format!("Add {included} {noun} to queue")
+        } else {
+            "Add to queue".to_owned()
+        };
         let block_reason = batch.enqueue_block_reason();
-        let mut enqueue = Button::new("batch-enqueue", &label, Tone::Primary);
+        let mut enqueue = Button::new(
+            if start_now {
+                "batch-start"
+            } else {
+                "batch-enqueue"
+            },
+            &label,
+            if primary {
+                Tone::Primary
+            } else {
+                Tone::Standard
+            },
+        );
         enqueue.state = enqueue_state;
         let enqueue = enqueue
             .render(palette, window)
-            .aria_description(block_reason.unwrap_or("Add all included jobs to the queue."));
-        // Keep the footer geometry constant while preserving the reason the action is disabled.
-        // The tooltip overlays the button and never participates in layout.
-        let enqueue = if let Some(reason) = block_reason {
+            .aria_description(block_reason.unwrap_or(if start_now {
+                "Add all included jobs and start processing immediately."
+            } else {
+                "Append all included jobs without changing the queue's current run state."
+            }));
+        if let Some(reason) = block_reason {
             components::with_tooltip(enqueue, reason, palette)
         } else {
             enqueue
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(ui_px(M.action_inset))
-            .child(components::separator(palette))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(ui_px(M.action_gap))
-                    .child(
-                        TextRole::Secondary
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .flex_1()
-                            .min_w_0()
-                            .child(summary),
-                    )
-                    .child(enqueue),
-            )
+        }
     }
 }
 
 #[cfg(windows)]
-pub(crate) use view::{body, footer};
+pub(crate) use view::{body, submission_button};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{BatchOrigin, Operation, batch::BatchItemId};
+    use crate::app::batch::BatchItemId;
 
     fn item(
         id: usize,
@@ -434,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_inspection_is_distinct_from_user_exclusion_and_counts_exclude_skipped() {
+    fn failed_inspection_is_distinct_from_user_exclusion() {
         let failed = item(
             0,
             BatchReadiness::Incompatible,
@@ -460,15 +444,5 @@ mod tests {
         assert_eq!(status(&skipped), "Ready");
         skipped.readiness = BatchReadiness::NeedsAttention;
         assert_eq!(status(&skipped), "Not ready");
-        skipped.readiness = BatchReadiness::Ready;
-        let batch = BatchSetupState {
-            origin: BatchOrigin::NoSource,
-            operation: Operation::Remux,
-            defaults: None,
-            items: vec![failed, checking, skipped],
-            error: None,
-            append_error: None,
-        };
-        assert_eq!(counts(&batch), (2, 1));
     }
 }
