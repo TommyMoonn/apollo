@@ -1,5 +1,4 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, px, relative, rgba};
 
 use crate::settings::{self, InterfaceDensity, ReduceMotion};
 use crate::ui::{
@@ -222,7 +221,7 @@ impl ApolloRoot {
             if root.can_navigate() {
                 root.typeface_picker
                     .update(cx, |picker, cx| picker.close(cx));
-                root.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                root.settings_scroll.jump(0.);
                 window.refresh();
                 cx.notify();
             }

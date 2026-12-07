@@ -18,6 +18,8 @@ pub mod layout;
 pub mod legacy;
 pub mod media_error;
 mod media_lifecycle;
+#[cfg(any(windows, test))]
+mod motion;
 mod number;
 #[cfg(windows)]
 mod output;

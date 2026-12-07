@@ -40,6 +40,7 @@ use super::{
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, radius_px, ui_px},
     file_intake,
+    motion::SmoothScroll,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
     shell, title_bar,
     typeface_picker::{FamilySelected, TypefacePicker},
@@ -233,10 +234,12 @@ struct ApolloRoot {
     batch_submit_focus: FocusHandle,
     batch_start_focus: FocusHandle,
     batch_item_focus: HashMap<crate::app::BatchItemId, FocusHandle>,
-    settings_scroll: gpui::ScrollHandle,
-    theme_scroll: [theme_gallery::ThemeCarousel; 2],
+    page_scroll: SmoothScroll,
+    scroll_surface: Option<SurfaceKey>,
+    settings_scroll: SmoothScroll,
+    theme_scroll: [SmoothScroll; 2],
     settings_whole_page_scroll: Rc<Cell<bool>>,
-    batch_scroll: gpui::ScrollHandle,
+    batch_scroll: SmoothScroll,
     batch_whole_page_scroll: Rc<Cell<bool>>,
     mixer_controls: Option<MixerControls>,
     upscale_controls: Option<UpscaleControls>,
@@ -415,10 +418,12 @@ impl ApolloRoot {
             batch_submit_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_start_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_item_focus: HashMap::new(),
-            settings_scroll: gpui::ScrollHandle::new(),
-            theme_scroll: std::array::from_fn(|_| theme_gallery::ThemeCarousel::default()),
+            page_scroll: SmoothScroll::vertical(cx.entity_id()),
+            scroll_surface: None,
+            settings_scroll: SmoothScroll::vertical(cx.entity_id()),
+            theme_scroll: std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id())),
             settings_whole_page_scroll: Rc::new(Cell::new(false)),
-            batch_scroll: gpui::ScrollHandle::new(),
+            batch_scroll: SmoothScroll::vertical(cx.entity_id()),
             batch_whole_page_scroll: Rc::new(Cell::new(true)),
             mixer_controls: None,
             upscale_controls: None,
@@ -912,9 +917,9 @@ impl ApolloRoot {
             if matches!(self.core.navigation(), NavigationState::Settings { .. }) {
                 self.reload_themes();
                 self.theme_message = None;
-                self.settings_scroll = gpui::ScrollHandle::new();
+                self.settings_scroll = SmoothScroll::vertical(cx.entity_id());
                 self.theme_scroll =
-                    std::array::from_fn(|_| theme_gallery::ThemeCarousel::default());
+                    std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id()));
                 self.settings_whole_page_scroll.set(false);
             }
             self.invalidate_drag();
@@ -3620,33 +3625,6 @@ impl ApolloRoot {
         window.set_background_appearance(appearance);
     }
 
-    fn finish_background_change(
-        &mut self,
-        before: &AppSettings,
-        settled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if &self.core.settings != before {
-            // Only cross native modes at the opaque boundary.
-            if before
-                .window_background(self.background_effects_available)
-                .mode
-                != self.window_background().mode
-            {
-                self.apply_window_background(window);
-            }
-            self.settings_dirty = true;
-            window.refresh();
-            cx.notify();
-        }
-        // Preview each drag value, but write preferences only when the gesture settles.
-        if settled {
-            self.persist_settings();
-            cx.notify();
-        }
-    }
-
     fn set_window_opacity_preference(
         &mut self,
         opacity: u8,
@@ -3657,9 +3635,23 @@ impl ApolloRoot {
         if !self.background_effects_available || self.exit != ExitState::Open {
             return;
         }
-        let before = self.core.settings.clone();
+        let before = self.window_background();
         self.core.settings.set_window_opacity(opacity);
-        self.finish_background_change(&before, settled, window, cx);
+        let after = self.window_background();
+        if before != after {
+            // Native compositor mode changes only at the opaque boundary.
+            if before.mode != after.mode {
+                self.apply_window_background(window);
+            }
+            self.settings_dirty = true;
+        }
+        // One view invalidation per sampled value; persistence remains on release.
+        if settled {
+            self.persist_settings();
+        }
+        if before != after || settled {
+            cx.notify();
+        }
     }
 
     fn set_animation_speed_preference(
@@ -3715,6 +3707,8 @@ impl ApolloRoot {
         if self.core.settings.appearance_is_default() {
             return;
         }
+        self.window_opacity_slider
+            .update(cx, |slider, _| slider.cancel_drag());
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
         self.reload_themes();
@@ -4001,6 +3995,16 @@ impl ApolloRoot {
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll_surface = SurfaceKey::current(&self.core);
+        if self.scroll_surface != Some(scroll_surface) || !self.can_navigate() {
+            self.page_scroll.stop();
+            self.batch_scroll.stop();
+            self.settings_scroll.stop();
+            for scroll in &self.theme_scroll {
+                scroll.stop();
+            }
+            self.scroll_surface = Some(scroll_surface);
+        }
         let opacity = self.window_background().opacity;
         let palette = self
             .themes
@@ -4047,7 +4051,7 @@ impl Render for ApolloRoot {
         }
         if self.core.batch_setup.is_none() {
             self.batch_item_focus.clear();
-            self.batch_scroll = gpui::ScrollHandle::new();
+            self.batch_scroll.jump(0.);
             self.batch_whole_page_scroll.set(true);
         }
         if self.mixer_controls.as_ref().is_some_and(|controls| {
@@ -4819,9 +4823,9 @@ impl Render for ApolloRoot {
                     _ => self.whole_page_scroll.clone(),
                 },
                 match route {
-                    NavigationState::BatchSetup => Some(&self.batch_scroll),
-                    NavigationState::Settings { .. } => Some(&self.settings_scroll),
-                    _ => None,
+                    NavigationState::BatchSetup => &self.batch_scroll,
+                    NavigationState::Settings { .. } => &self.settings_scroll,
+                    _ => &self.page_scroll,
                 },
                 entrance,
                 overlay,

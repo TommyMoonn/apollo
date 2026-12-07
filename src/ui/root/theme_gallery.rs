@@ -1,12 +1,7 @@
 //! Local theme actions and palette-driven miniature previews.
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
-
 use gpui::{
-    Context, Div, Pixels, ScrollHandle, SharedString, Window, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgba,
+    Context, Div, ScrollHandle, SharedString, Window, div, linear_color_stop, linear_gradient,
+    prelude::*, px, rgba,
 };
 
 use crate::{
@@ -21,40 +16,16 @@ use crate::{
     settings::{self, ThemePolarity, ThemePreference},
     ui::{
         components::{self, ActionIcon, ActionState, Button, Tone},
-        design::{
-            METRICS as M, Palette, TextRole, effective_motion, radius_px, themes::ResolvedThemes,
-            ui_px,
-        },
+        design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
     },
 };
 
 use super::{ApolloRoot, native_window_appearance};
 
-#[derive(Default)]
-pub(super) struct ThemeCarousel {
-    handle: ScrollHandle,
-    animation: Option<Rc<ScrollMotion>>,
-}
-
-struct ScrollMotion {
-    from: Pixels,
-    target: Pixels,
-    started: Instant,
-    duration: Duration,
-}
-
-impl ThemeCarousel {
-    fn edges(handle: &ScrollHandle) -> (bool, bool) {
-        let offset = handle.offset().x;
-        let maximum = handle.max_offset().x;
-        (offset < -px(0.5), -offset < maximum - px(0.5))
-    }
-
-    fn destination(&self) -> Pixels {
-        self.animation
-            .as_ref()
-            .map_or_else(|| self.handle.offset().x, |motion| motion.target)
-    }
+fn edges(handle: &ScrollHandle) -> (bool, bool) {
+    let offset = handle.offset().x;
+    let maximum = handle.max_offset().x;
+    (offset < -px(0.5), -offset < maximum - px(0.5))
 }
 
 // Paint-only hint: do not occlude mouse or scroll events on the cards beneath it.
@@ -189,73 +160,9 @@ impl ApolloRoot {
         if !self.can_manage_themes() {
             return;
         }
-        let carousel = &mut self.theme_scroll[index];
-        let from = carousel.handle.offset().x;
-        let step = carousel.handle.bounds().size.width * 0.75;
-        let target = (carousel.destination() - step * direction)
-            .clamp(-carousel.handle.max_offset().x, px(0.));
-        if carousel.animation.is_some() && target == carousel.destination() {
-            return;
-        }
-        let duration = Duration::from_millis(effective_motion().detail_ms);
-        if duration.is_zero() || from == target {
-            carousel.animation = None;
-            carousel.handle.set_offset(point(target, px(0.)));
-            window.refresh();
-            cx.notify();
-            return;
-        }
-        let motion = Rc::new(ScrollMotion {
-            from,
-            target,
-            started: Instant::now(),
-            duration,
-        });
-        carousel.animation = Some(motion.clone());
-        cx.on_next_frame(window, move |root, window, cx| {
-            root.advance_theme_scroll(index, motion, window, cx)
-        });
-    }
-
-    fn advance_theme_scroll(
-        &mut self,
-        index: usize,
-        motion: Rc<ScrollMotion>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let enabled = self.can_manage_themes();
-        let carousel = &mut self.theme_scroll[index];
-        // A new arrow press, a native scroll, or leaving Settings supersedes the old motion.
-        if !carousel
-            .animation
-            .as_ref()
-            .is_some_and(|current| Rc::ptr_eq(current, &motion))
-        {
-            return;
-        }
-        if !enabled {
-            carousel.animation = None;
-            return;
-        }
-        let progress = if effective_motion().detail_ms == 0 {
-            1.
-        } else {
-            (motion.started.elapsed().as_secs_f32() / motion.duration.as_secs_f32()).min(1.)
-        };
-        let eased = 1. - (1. - progress).powi(3);
-        let target = motion.target.clamp(-carousel.handle.max_offset().x, px(0.));
-        let offset = (motion.from + (target - motion.from) * eased)
-            .clamp(-carousel.handle.max_offset().x, px(0.));
-        carousel.handle.set_offset(point(offset, px(0.)));
-        if progress >= 1. {
-            carousel.animation = None;
-        } else {
-            cx.on_next_frame(window, move |root, window, cx| {
-                root.advance_theme_scroll(index, motion, window, cx)
-            });
-        }
-        cx.notify();
+        let carousel = &self.theme_scroll[index];
+        let step = carousel.handle().bounds().size.width * 0.75;
+        carousel.slide(-step * direction, window, cx);
     }
 
     pub(super) fn reload_themes(&mut self) {
@@ -571,40 +478,38 @@ impl ApolloRoot {
                 })
                 .collect();
             let carousel = &self.theme_scroll[index];
-            let handle = &carousel.handle;
-            let (can_previous, can_next) = ThemeCarousel::edges(handle);
+            let handle = carousel.handle();
+            let (can_previous, can_next) = edges(handle);
             let overflow = handle.max_offset().x > px(0.5);
             let destination = carousel.destination();
-            let mut row = div().relative().w_full().min_w_0().child(
-                div()
-                    .on_children_prepainted({
-                        let handle = handle.clone();
-                        move |_, window, cx| {
-                            // Refresh edge hints when the actual viewport changes.
-                            if ThemeCarousel::edges(&handle) != (can_previous, can_next)
-                                || (handle.max_offset().x > px(0.5)) != overflow
-                            {
-                                window.defer(cx, |window, _| window.refresh());
-                            }
+            let surface = div()
+                .on_children_prepainted({
+                    let scroll = carousel.clone();
+                    let handle = handle.clone();
+                    move |_, window, cx| {
+                        scroll.sync();
+                        // Refresh edge hints when the actual viewport changes.
+                        if edges(&handle) != (can_previous, can_next)
+                            || (handle.max_offset().x > px(0.5)) != overflow
+                        {
+                            window.defer(cx, |window, _| window.refresh());
                         }
-                    })
-                    .id(SharedString::from(format!("theme-group-{label}")))
-                    .role(gpui::Role::RadioGroup)
-                    .aria_label(format!("{label} themes"))
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .gap(ui_px(M.compact))
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(handle)
-                    .on_scroll(cx.listener(move |root, event: &gpui::ScrollEvent, _, _| {
-                        if event.delta.pixel_delta(px(1.)).x != px(0.) {
-                            root.theme_scroll[index].animation = None;
-                        }
-                    }))
-                    .children(cards),
-            );
+                    }
+                })
+                .id(SharedString::from(format!("theme-group-{label}")))
+                .role(gpui::Role::RadioGroup)
+                .aria_label(format!("{label} themes"))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .gap(ui_px(M.compact))
+                .overflow_x_scroll()
+                .children(cards);
+            let mut row = div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .child(carousel.track(surface));
             if overflow {
                 // Overlay rather than reserve layout space: the first card stays aligned
                 // with the heading, and arrow visibility never changes the scroll extent.

@@ -7,6 +7,7 @@ use gpui::{Div, SharedString, Stateful, div, prelude::*, px, rgba};
 use super::{
     components,
     design::{EntranceFrame, METRICS as M, Palette, TextRole, ui_px},
+    motion::SmoothScroll,
     title_bar,
 };
 
@@ -104,7 +105,7 @@ pub fn page(
     body: Div,
     footer: Option<Div>,
     whole_page_scroll: Rc<Cell<bool>>,
-    retained_scroll: Option<&gpui::ScrollHandle>,
+    scroll: &SmoothScroll,
     entrance: EntranceFrame,
     overlay: Option<(Div, gpui::Pixels)>,
 ) -> Stateful<Div> {
@@ -113,6 +114,14 @@ pub fn page(
     let clearance = overlay.as_ref().map_or(px(0.), |(_, clearance)| *clearance);
     let mut overlay = overlay.map(|(element, _)| element);
     let body = div()
+        .on_children_prepainted({
+            let scroll = scroll.clone();
+            move |_, _, _| {
+                if !scroll_page {
+                    scroll.sync();
+                }
+            }
+        })
         .id("shell-body")
         .flex_1()
         .w_full()
@@ -130,9 +139,7 @@ pub fn page(
     let body = if scroll_page {
         body.flex_auto().flex_shrink_0()
     } else {
-        body.min_h_0()
-            .overflow_y_scroll()
-            .when_some(retained_scroll, |body, handle| body.track_scroll(handle))
+        scroll.track(body.min_h_0().overflow_y_scroll())
     };
     // In normal mode the overlay sits at the top of the body viewport.
     // Its leading clearance scrolls with the content, not the overlay.
@@ -173,27 +180,40 @@ pub fn page(
         )
         .child(body)
         .children(footer.map(|footer| footer.flex_shrink_0().w_full().opacity(entrance.opacity)))
-        .on_children_prepainted(move |bounds, window, cx| {
-            let [header, _, ..] = bounds.as_slice() else {
-                return;
-            };
-            let footer_height = bounds.get(2).map_or(px(0.), |footer| footer.size.height);
-            let gaps = if has_footer { 2. } else { 1. };
-            let chrome = header.size.height
-                + footer_height
-                + ui_px(2. * (M.inset + M.rule) + gaps * M.related);
-            // Reserve enough space for two control rows and their spacing.
-            let fallback = window.viewport_size().height - title_bar::height(window)
-                < chrome + 2. * components::control_height() + ui_px(M.related) + clearance;
-            if whole_page_scroll.replace(fallback) != fallback {
-                window.defer(cx, |window, _| window.refresh());
+        .on_children_prepainted({
+            let scroll = scroll.clone();
+            move |bounds, window, cx| {
+                let [header, _, ..] = bounds.as_slice() else {
+                    return;
+                };
+                let footer_height = bounds.get(2).map_or(px(0.), |footer| footer.size.height);
+                let gaps = if has_footer { 2. } else { 1. };
+                let chrome = header.size.height
+                    + footer_height
+                    + ui_px(2. * (M.inset + M.rule) + gaps * M.related);
+                // Reserve enough space for two control rows and their spacing.
+                let fallback = window.viewport_size().height - title_bar::height(window)
+                    < chrome + 2. * components::control_height() + ui_px(M.related) + clearance;
+                if whole_page_scroll.replace(fallback) != fallback {
+                    scroll.stop();
+                    window.defer(cx, |window, _| window.refresh());
+                }
             }
         });
-    let page = div().id("shell-page").size_full();
+    let page = div()
+        .on_children_prepainted({
+            let scroll = scroll.clone();
+            move |_, _, _| {
+                if scroll_page {
+                    scroll.sync();
+                }
+            }
+        })
+        .id("shell-page")
+        .size_full();
     if scroll_page {
-        let page = page
-            .overflow_y_scroll()
-            .when_some(retained_scroll, |page, handle| page.track_scroll(handle))
+        let page = scroll
+            .track(page.overflow_y_scroll())
             .child(content.min_h_full());
         // Short windows scroll the entire page. Leading clearance keeps the
         // header reachable at the initial scroll position.

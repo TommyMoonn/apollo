@@ -29,7 +29,10 @@ impl SliderRange {
 #[cfg(windows)]
 mod view {
     use super::{RangeInclusive, SliderRange};
-    use crate::ui::design::{METRICS as M, Palette, radius_px, ui_px};
+    use crate::ui::{
+        design::{METRICS as M, Palette, radius_px, ui_px},
+        motion::DragFrame,
+    };
     use gpui::{
         Bounds, Context, CursorStyle, EventEmitter, FocusHandle, MouseButton, Pixels, Render, Role,
         Subscription, Window, div, prelude::*, relative, rgba,
@@ -52,6 +55,8 @@ mod view {
         value: u8,
         enabled: bool,
         dragging: bool,
+        drag_fraction: Option<f32>,
+        drag_frame: DragFrame<f32>,
         palette: Palette,
     }
     impl EventEmitter<SliderChanged> for Slider {}
@@ -69,8 +74,10 @@ mod view {
             let focus = cx.focus_handle().tab_stop(true).tab_index(0);
             let subscription = cx.on_blur(&focus, window, |slider, _, cx| {
                 if slider.dragging {
-                    slider.cancel_drag();
-                    slider.edit(slider.value, true, cx);
+                    let fraction = slider.drag_frame.cancel().or(slider.drag_fraction);
+                    let value =
+                        fraction.map_or(slider.value, |fraction| slider.range.value_at(fraction));
+                    slider.edit(value, true, cx);
                 }
             });
             Self {
@@ -84,6 +91,8 @@ mod view {
                 bounds: Rc::new(Cell::new(None)),
                 enabled: true,
                 dragging: false,
+                drag_fraction: None,
+                drag_frame: DragFrame::default(),
                 palette: Palette::DARK,
             }
         }
@@ -97,15 +106,20 @@ mod view {
         }
         pub fn cancel_drag(&mut self) {
             self.dragging = false;
+            self.drag_fraction = None;
+            let _ = self.drag_frame.cancel();
         }
-        fn pointer_value(&self, x: Pixels) -> Option<u8> {
+        fn pointer_fraction(&self, x: Pixels) -> Option<f32> {
             let bounds = self.bounds.get()?;
             let width = f32::from(bounds.size.width);
-            (width > 0.).then(|| self.range.value_at(f32::from(x - bounds.origin.x) / width))
+            (width > 0.).then(|| (f32::from(x - bounds.origin.x) / width).clamp(0., 1.))
         }
         fn edit(&mut self, value: u8, settled: bool, cx: &mut Context<Self>) {
             if !self.enabled {
                 return;
+            }
+            if settled {
+                self.cancel_drag();
             }
             let value = self.range.clamp(value);
             if value != self.value || settled {
@@ -114,10 +128,39 @@ mod view {
                 cx.notify();
             }
         }
+        fn drag_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+            let Some(fraction) = self.pointer_fraction(x) else {
+                return;
+            };
+            if self.drag_frame.push(fraction) {
+                cx.on_next_frame(window, |view, _, cx| {
+                    let Some(fraction) = view.drag_frame.take() else {
+                        return;
+                    };
+                    if !view.enabled || !view.dragging {
+                        return;
+                    }
+                    let previous = view.drag_fraction.replace(fraction);
+                    let value = view.range.value_at(fraction);
+                    if value == view.value {
+                        // Paint sub-step pointer motion without notifying the root.
+                        if previous != Some(fraction) {
+                            cx.notify();
+                        }
+                    } else {
+                        view.edit(value, false, cx);
+                    }
+                });
+            }
+        }
         fn release(&mut self, x: Pixels, cx: &mut Context<Self>) {
             if self.dragging {
-                self.dragging = false;
-                self.edit(self.pointer_value(x).unwrap_or(self.value), true, cx);
+                let fraction = self
+                    .pointer_fraction(x)
+                    .or(self.drag_frame.cancel())
+                    .or(self.drag_fraction);
+                let value = fraction.map_or(self.value, |fraction| self.range.value_at(fraction));
+                self.edit(value, true, cx);
             }
         }
     }
@@ -125,7 +168,9 @@ mod view {
     impl Render for Slider {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let palette = self.palette;
-            let fraction = self.range.fraction_at(self.value);
+            let fraction = self
+                .drag_fraction
+                .unwrap_or_else(|| self.range.fraction_at(self.value));
             let bounds = self.bounds.clone();
             let ink = if self.enabled {
                 palette.foreground
@@ -187,19 +232,17 @@ mod view {
                             cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                                 window.focus(&view.focus, cx);
                                 view.dragging = true;
-                                if let Some(value) = view.pointer_value(event.position.x) {
-                                    view.edit(value, false, cx);
-                                }
+                                view.drag_to(event.position.x, window, cx);
                             }),
                         )
-                        .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
-                            if view.dragging
-                                && event.pressed_button == Some(MouseButton::Left)
-                                && let Some(value) = view.pointer_value(event.position.x)
-                            {
-                                view.edit(value, false, cx);
-                            }
-                        }))
+                        .on_mouse_move(cx.listener(
+                            |view, event: &gpui::MouseMoveEvent, window, cx| {
+                                if view.dragging && event.pressed_button == Some(MouseButton::Left)
+                                {
+                                    view.drag_to(event.position.x, window, cx);
+                                }
+                            },
+                        ))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {

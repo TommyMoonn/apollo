@@ -6,7 +6,10 @@ use gpui::{
     div, prelude::*, relative, rgba,
 };
 
-use super::design::{METRICS as M, Palette, radius_px, ui_px};
+use super::{
+    design::{METRICS as M, Palette, radius_px, ui_px},
+    motion::DragFrame,
+};
 use crate::{app::frame_capture::PositionSettle, frame_capture::model::FrameTimestamp};
 
 pub(super) struct Scrubbed(pub i64, pub PositionSettle);
@@ -18,6 +21,7 @@ pub(super) struct Scrubber {
     maximum: i64,
     enabled: bool,
     dragging: bool,
+    drag_frame: DragFrame<i64>,
     palette: Palette,
 }
 impl EventEmitter<Scrubbed> for Scrubber {}
@@ -31,6 +35,7 @@ impl Scrubber {
             maximum: 0,
             enabled: false,
             dragging: false,
+            drag_frame: DragFrame::default(),
             palette: Palette::DARK,
         }
     }
@@ -41,6 +46,7 @@ impl Scrubber {
         self.palette = palette;
         if !self.enabled {
             self.dragging = false;
+            let _ = self.drag_frame.cancel();
         }
     }
     fn pointer_value(&self, x: Pixels) -> Option<i64> {
@@ -56,6 +62,10 @@ impl Scrubber {
         if !self.enabled {
             return;
         }
+        if settle == PositionSettle::Immediate {
+            self.dragging = false;
+            let _ = self.drag_frame.cancel();
+        }
         let value = value.clamp(0, self.maximum);
         if value != self.value || settle == PositionSettle::Immediate {
             self.value = value;
@@ -63,11 +73,27 @@ impl Scrubber {
             cx.notify();
         }
     }
+    fn drag_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(value) = self.pointer_value(x) else {
+            return;
+        };
+        if self.drag_frame.push(value) {
+            cx.on_next_frame(window, |view, _, cx| {
+                let Some(value) = view.drag_frame.take() else {
+                    return;
+                };
+                if view.dragging && view.enabled {
+                    view.edit(value, PositionSettle::Debounced, cx);
+                }
+            });
+        }
+    }
     fn release(&mut self, x: Pixels, cx: &mut Context<Self>) {
         if self.dragging {
             self.dragging = false;
+            let pending = self.drag_frame.cancel();
             self.edit(
-                self.pointer_value(x).unwrap_or(self.value),
+                self.pointer_value(x).or(pending).unwrap_or(self.value),
                 PositionSettle::Immediate,
                 cx,
             );
@@ -140,19 +166,16 @@ impl Render for Scrubber {
                         cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                             window.focus(&view.focus, cx);
                             view.dragging = true;
-                            if let Some(value) = view.pointer_value(event.position.x) {
-                                view.edit(value, PositionSettle::Debounced, cx);
+                            view.drag_to(event.position.x, window, cx);
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(|view, event: &gpui::MouseMoveEvent, window, cx| {
+                            if view.dragging && event.pressed_button == Some(MouseButton::Left) {
+                                view.drag_to(event.position.x, window, cx);
                             }
                         }),
                     )
-                    .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
-                        if view.dragging
-                            && event.pressed_button == Some(MouseButton::Left)
-                            && let Some(value) = view.pointer_value(event.position.x)
-                        {
-                            view.edit(value, PositionSettle::Debounced, cx);
-                        }
-                    }))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
