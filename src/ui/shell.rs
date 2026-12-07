@@ -33,6 +33,7 @@ pub fn header_row(
     title: impl Into<SharedString>,
     title_role: TextRole,
     subtitle: Option<String>,
+    title_accessory: Option<Div>,
     actions: Div,
     palette: Palette,
 ) -> Div {
@@ -40,6 +41,7 @@ pub fn header_row(
     let title_height = TextRole::PageTitle.resolve().line_height;
     let identity_height =
         px(title_height + TextRole::Secondary.resolve().line_height) + ui_px(M.tight);
+    let has_accessory = title_accessory.is_some();
     let identity = div()
         .flex()
         .items_center()
@@ -57,8 +59,12 @@ pub fn header_row(
                 .justify_center()
                 .gap(ui_px(M.tight))
                 .child(
-                    div().flex().items_center().min_h(px(title_height)).child(
-                        components::with_tooltip(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(title_height))
+                        .when(has_accessory, |row| row.flex_wrap().gap(ui_px(M.related)))
+                        .child(components::with_tooltip(
                             title_role
                                 .apply(div())
                                 .id("page-identity")
@@ -67,8 +73,8 @@ pub fn header_row(
                                 .child(title.clone()),
                             title.to_string(),
                             palette,
-                        ),
-                    ),
+                        ))
+                        .children(title_accessory),
                 )
                 .children(subtitle.map(|subtitle| {
                     components::with_tooltip(

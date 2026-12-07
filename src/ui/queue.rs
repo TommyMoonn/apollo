@@ -477,58 +477,55 @@ mod view {
         palette: Palette,
         window: &Window,
     ) -> Div {
+        let status = div()
+            .flex()
+            .items_center()
+            .gap(ui_px(M.tight))
+            .min_w_0()
+            .max_w_full()
+            .child(
+                div()
+                    .size(window.pixel_snap(ui_px(8.)))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(rgba(controls.status.color(palette))),
+            )
+            .child(components::with_tooltip(
+                TextRole::Status
+                    .apply(div())
+                    .id("scheduler-status")
+                    .relative()
+                    .top(components::text_center_offset(TextRole::Status, window))
+                    .min_w_0()
+                    .truncate()
+                    .child(controls.status.label()),
+                controls.status.label(),
+                palette,
+            ));
         shell::header(
             shell::header_row(
                 Some(back),
                 "Queue",
                 TextRole::PageTitle,
                 Some(summary(queue.jobs())),
-                div().child(add),
-                palette,
-            ),
-            Some(
+                Some(status),
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(ui_px(M.related))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(ui_px(M.compact))
-                            .flex_1()
-                            .min_w(
-                                (components::text_width(
-                                    window.text_system(),
-                                    TextRole::Status,
-                                    controls.status.label(),
-                                ) + ui_px(8. + M.compact))
-                                .min(window.viewport_size().width - ui_px(2. * (M.inset + M.rule))),
-                            )
-                            .child(
-                                div()
-                                    .size(ui_px(8.))
-                                    .rounded_full()
-                                    .flex_shrink_0()
-                                    .bg(rgba(controls.status.color(palette))),
-                            )
-                            .child(components::with_tooltip(
-                                TextRole::Status
-                                    .apply(div())
-                                    .id("scheduler-status")
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(controls.status.label()),
-                                controls.status.label(),
-                                palette,
-                            )),
-                    )
-                    .child(scheduler_actions.ml_auto().flex_shrink_0().max_w_full()),
+                    .justify_end()
+                    .gap(ui_px(M.action_gap))
+                    .child(add)
+                    .when(queue.pending_count() > 0, |actions| {
+                        actions.child(scheduler_actions)
+                    }),
+                palette,
             ),
+            None,
             palette,
         )
     }
+
     pub(crate) struct BodyState<'a> {
         pub active_cancel: Option<Stateful<Div>>,
         pub clear_finished: Option<Stateful<Div>>,

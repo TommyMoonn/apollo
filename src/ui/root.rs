@@ -4446,6 +4446,7 @@ impl Render for ApolloRoot {
                             presentation.file_name,
                             TextRole::SectionHeading,
                             presentation.metadata,
+                            None,
                             div()
                                 .flex()
                                 .flex_wrap()
@@ -4489,6 +4490,7 @@ impl Render for ApolloRoot {
                     Some(back.render_icon(components::ActionIcon::Back, palette, window)),
                     "Batch setup",
                     TextRole::PageTitle,
+                    None,
                     None,
                     div()
                         .flex()
@@ -4549,7 +4551,7 @@ impl Render for ApolloRoot {
                             })));
                     }
                     let defaults = defaults
-                        .render(palette, window)
+                        .render_leading_icon(components::ActionIcon::Pencil, palette, window)
                         .when(can_configure, |button| {
                             button.track_focus(&self.batch_defaults_focus)
                         });
@@ -4861,6 +4863,7 @@ impl Render for ApolloRoot {
                         "Settings",
                         TextRole::PageTitle,
                         None,
+                        None,
                         div(),
                         palette,
                     ),
@@ -4885,6 +4888,7 @@ impl Render for ApolloRoot {
                         "Edit settings",
                         TextRole::PageTitle,
                         subtitle,
+                        None,
                         div(),
                         palette,
                     ),
@@ -4945,6 +4949,7 @@ impl Render for ApolloRoot {
                         },
                         TextRole::PageTitle,
                         subtitle,
+                        None,
                         div(),
                         palette,
                     ),

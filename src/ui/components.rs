@@ -120,7 +120,11 @@ impl<'a> Button<'a> {
         control_height()
     }
 
-    fn measured_width_with(&self, text: &WindowTextSystem, icon: Option<ActionIcon>) -> Pixels {
+    pub(super) fn measured_width_with(
+        &self,
+        text: &WindowTextSystem,
+        icon: Option<ActionIcon>,
+    ) -> Pixels {
         let icon_width = if icon.is_some() {
             M.icon_size + M.tight
         } else {
