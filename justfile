@@ -4,10 +4,10 @@ set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 default:
     @just --list
 
-# Run the application using the pinned toolchain.
+# Run the application with optimized interactive rendering.
 [group("development")]
 run:
-    cargo run --locked
+    cargo run --locked --profile interactive
 
 # Build the application.
 [group("development")]

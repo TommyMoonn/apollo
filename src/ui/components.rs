@@ -362,18 +362,22 @@ fn label_width(
 }
 
 pub(super) fn text_width(text: &WindowTextSystem, role: TextRole, label: &str) -> Pixels {
-    let typography = role.resolve();
-    let run = TextRun {
-        len: label.len(),
-        font: typography.font(),
-        color: rgba(Palette::DARK.foreground).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    text.layout_line(label, px(typography.size), &[run], None)
-        .width
-        .ceil()
+    px(super::design::cached_text_width(role, label, || {
+        let typography = role.resolve();
+        let run = TextRun {
+            len: label.len(),
+            font: typography.font(),
+            color: rgba(Palette::DARK.foreground).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        f32::from(
+            text.layout_line(label, px(typography.size), &[run], None)
+                .width
+                .ceil(),
+        )
+    }))
 }
 
 pub(super) fn control_text_offset(window: &Window) -> Pixels {
@@ -383,30 +387,34 @@ pub(super) fn control_text_offset(window: &Window) -> Pixels {
 /// Center a stable capital-height reference instead of the font's full line box.
 /// GPUI caches the reference layout for the resolved font and size.
 pub(super) fn text_center_offset(role: TextRole, window: &Window) -> Pixels {
-    let typography = role.resolve();
-    let text = window.text_system();
-    let size = px(typography.size);
-    let font = typography.font();
-    let cap_height = text.cap_height(text.resolve_font(&font), size);
-    if cap_height <= ui_px(0.) {
-        return ui_px(0.);
-    }
-    let line = text.layout_line(
-        "H",
-        size,
-        &[TextRun {
-            len: 1,
-            font,
-            color: rgba(Palette::DARK.foreground).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        }],
-        None,
-    );
-    // Leave enough padding for descenders and accents, even at large font sizes.
-    let limit = ui_px(M.tight - M.rule);
-    window.pixel_snap(((cap_height - line.ascent + line.descent) / 2.).clamp(-limit, limit))
+    let offset = super::design::cached_text_offset(role, || {
+        let typography = role.resolve();
+        let text = window.text_system();
+        let size = px(typography.size);
+        let font = typography.font();
+        let cap_height = text.cap_height(text.resolve_font(&font), size);
+        if cap_height <= ui_px(0.) {
+            return 0.;
+        }
+        let line = text.layout_line(
+            "H",
+            size,
+            &[TextRun {
+                len: 1,
+                font,
+                color: rgba(Palette::DARK.foreground).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        );
+        // Leave enough padding for descenders and accents at large font sizes.
+        let limit = ui_px(M.tight - M.rule);
+        f32::from(((cap_height - line.ascent + line.descent) / 2.).clamp(-limit, limit))
+    });
+    // Device scale can change when the window moves to another monitor.
+    window.pixel_snap(px(offset))
 }
 
 fn reserve_label_width(

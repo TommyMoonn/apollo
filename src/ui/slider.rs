@@ -122,7 +122,14 @@ mod view {
             let Some(fraction) = self.pointer_fraction(x) else {
                 return;
             };
-            if self.drag.move_to(fraction) {
+            if self.drag.fraction() == Some(fraction) {
+                return;
+            }
+            // Invalidate once per frame; subsequent samples replace the pending fraction.
+            // The authoritative value event consumes that latest sample.
+            let schedule = self.drag.move_to(fraction);
+            if schedule {
+                cx.notify();
                 cx.on_next_frame(window, |view, _, cx| {
                     let Some(fraction) = view.drag.take_frame() else {
                         return;
@@ -131,10 +138,7 @@ mod view {
                         return;
                     }
                     let value = view.range.value_at(fraction);
-                    if value == view.value {
-                        // Paint fractional motion even when the integer is unchanged.
-                        cx.notify();
-                    } else {
+                    if value != view.value {
                         view.edit(value, false, cx);
                     }
                 });
@@ -199,6 +203,7 @@ mod view {
                 .unwrap_or_else(|| self.range.fraction_at(self.value));
             let bounds = self.bounds.clone();
             let view = cx.weak_entity();
+            let active = self.drag.active_probe();
             // Direct manipulation must track the pointer, not chase it. Ease only
             // non-drag value changes and the small final quantization correction.
             let spring = detail_spring(fraction, self.drag.active() || !self.enabled, 0.001);
@@ -234,12 +239,12 @@ mod view {
                             progress,
                             [palette.track(), ink, ink],
                             move |event, window, cx| {
+                                if !active() {
+                                    return;
+                                }
                                 let Some(view) = view.upgrade() else {
                                     return;
                                 };
-                                if !view.read(cx).drag.active() {
-                                    return;
-                                }
                                 view.update(cx, |view, cx| {
                                     if event.pressed_button == Some(MouseButton::Left) {
                                         view.drag_to(event.position.x, window, cx);

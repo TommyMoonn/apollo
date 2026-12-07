@@ -82,16 +82,21 @@ impl Scrubber {
         let Some(fraction) = self.pointer_fraction(x) else {
             return;
         };
-        if self.drag.move_to(fraction) {
+        if self.drag.fraction() == Some(fraction) {
+            return;
+        }
+        // Invalidate once per frame; subsequent samples replace the pending fraction.
+        // The authoritative value event consumes that latest sample.
+        let schedule = self.drag.move_to(fraction);
+        if schedule {
+            cx.notify();
             cx.on_next_frame(window, |view, _, cx| {
                 let Some(fraction) = view.drag.take_frame() else {
                     return;
                 };
                 if view.drag.active() && view.enabled {
                     let value = view.value_at(fraction);
-                    if value == view.value {
-                        cx.notify();
-                    } else {
+                    if value != view.value {
                         view.edit(value, PositionSettle::Debounced, cx);
                     }
                 }
@@ -117,6 +122,7 @@ impl Render for Scrubber {
         let fraction = self.drag.fraction().unwrap_or(committed_fraction);
         let bounds = self.bounds.clone();
         let view = cx.weak_entity();
+        let active = self.drag.active_probe();
         div()
             .id("frame-position-scrubber")
             .role(Role::Slider)
@@ -139,12 +145,12 @@ impl Render for Scrubber {
                 fraction,
                 [palette.track(), palette.secondary(), palette.foreground],
                 move |event, window, cx| {
+                    if !active() {
+                        return;
+                    }
                     let Some(view) = view.upgrade() else {
                         return;
                     };
-                    if !view.read(cx).drag.active() {
-                        return;
-                    }
                     view.update(cx, |view, cx| {
                         if event.pressed_button == Some(MouseButton::Left) {
                             view.drag_to(event.position.x, window, cx);

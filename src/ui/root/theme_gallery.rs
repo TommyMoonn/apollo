@@ -69,6 +69,11 @@ fn miniature(palette: Palette) -> Div {
                     // These are illustrations, not interactive controls. Paint the fixed
                     // geometry directly instead of laying out each of its tiny nodes on
                     // every scroll or window-opacity frame.
+                    // GPUI lays out the rail to maintain its scroll extent, but
+                    // fully clipped thumbnails do not need any paint commands.
+                    if !bounds.intersects(&window.content_mask().bounds) {
+                        return;
+                    }
                     let width = bounds.size.width;
                     let gap = ui_px(3.);
                     let zero = px(0.);

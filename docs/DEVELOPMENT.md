@@ -64,10 +64,15 @@ Run `just` or `just --list` from the repository root to discover available recip
 
 | Command | Purpose |
 | --- | --- |
-| `just run` | Start the native application. |
+| `just run` | Start the native application with the optimized interactive profile. |
+| `cargo run --locked` | Start with the unoptimized dev profile when debugging. |
 | `just build` | Build the application. |
 | `just check` | Check compilation without producing a binary. |
 | `just fmt` / `just fmt-check` | Apply or check Rust formatting. |
+
+The `interactive` Cargo profile follows Sonora's practice of optimizing UI code and dependencies during local development. It retains debug assertions and line tables, and writes to `target/interactive/` rather than `target/debug/`. Its first build compiles a separate set of optimized dependencies; subsequent builds are incremental. The existing check, lint, test, build, coverage and release profiles are unchanged. Use the same profile, window opacity, route, data and display settings when comparing responsiveness; an unoptimized dev binary is not a representative release-performance baseline.
+
+The pinned GPUI `Window::bounds_changed` refreshes the window on native move as well as resize. Apollo retains native caption hit-testing and does not intercept or suppress those events. If moving an optimized window still stutters, compare the same interaction at 100% opacity and at the configured transparent opacity to isolate compositor cost; the app does not change these preferences automatically.
 
 See [Testing](TESTING.md) for focused tests, `just verify`, optional tooling checks and native Windows acceptance. When changing tests, remove redundant or implementation-coupled cases, preserve meaningful failure coverage and use controlled completion instead of fixed timing assumptions.
 

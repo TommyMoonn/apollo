@@ -1,6 +1,6 @@
 //! Frame-clocked presentation motion. Input values and scroll destinations are
 //! authoritative; interpolation never changes a persisted value or worker deadline.
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 const REST: f32 = 0.5;
 
@@ -80,25 +80,32 @@ impl<T> DragFrame<T> {
 /// A release always uses the latest pointer, even when a frame is still pending.
 #[derive(Default)]
 pub(super) struct PointerDrag {
-    fraction: Option<f32>,
+    fraction: Rc<Cell<Option<f32>>>,
     frame: DragFrame<f32>,
 }
 
 impl PointerDrag {
     pub fn active(&self) -> bool {
-        self.fraction.is_some()
+        self.fraction.get().is_some()
     }
 
     pub fn fraction(&self) -> Option<f32> {
-        self.fraction
+        self.fraction.get()
+    }
+
+    /// Capture listeners run for window-wide pointer moves. Inspect this cheap
+    /// shared flag before touching GPUI's entity map, even while idle.
+    pub fn active_probe(&self) -> impl Fn() -> bool + 'static {
+        let fraction = Rc::clone(&self.fraction);
+        move || fraction.get().is_some()
     }
 
     pub fn move_to(&mut self, fraction: f32) -> bool {
         let fraction = fraction.clamp(0., 1.);
-        if self.fraction == Some(fraction) {
+        if self.fraction.get() == Some(fraction) {
             return false;
         }
-        self.fraction = Some(fraction);
+        self.fraction.set(Some(fraction));
         self.frame.push(fraction)
     }
 
@@ -113,7 +120,7 @@ impl PointerDrag {
     }
 
     pub fn cancel(&mut self) {
-        self.fraction = None;
+        self.fraction.set(None);
         let _ = self.frame.cancel();
     }
 }
@@ -248,7 +255,10 @@ mod native {
         }
 
         pub fn jump(&self, position: f32) {
-            self.place(position.clamp(-self.reach(), 0.));
+            let position = position.clamp(-self.reach(), 0.);
+            if self.position() != position {
+                self.place(position);
+            }
             self.stop();
         }
 
@@ -293,11 +303,11 @@ mod native {
                 (state.glide.shown, state.glide.target)
             };
             let delta = landed - shown;
-            if delta == 0. {
-                return;
-            }
             if event.delta.precise() || cx.reduce_motion() || effective_motion().detail_ms == 0 {
                 self.jump(landed);
+                return;
+            }
+            if delta == 0. {
                 return;
             }
             self.place(shown);
@@ -436,6 +446,21 @@ mod tests {
         assert_eq!(drag.finish(Some(1.2)), Some(1.));
         assert!(!drag.active());
         assert_eq!(drag.take_frame(), None);
+    }
+
+    #[test]
+    fn pointer_capture_probe_tracks_drag_lifecycle_without_entity_access() {
+        let mut drag = PointerDrag::default();
+        let active = drag.active_probe();
+        assert!(!active());
+        drag.move_to(0.25);
+        assert!(active());
+        drag.finish(Some(0.5));
+        assert!(!active());
+        drag.move_to(0.75);
+        assert!(active());
+        drag.cancel();
+        assert!(!active());
     }
 
     #[test]

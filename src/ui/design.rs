@@ -311,16 +311,22 @@ pub fn effective_typeface() -> Arc<str> {
 #[cfg(any(windows, test))]
 fn set_effective_typeface(family: &str) {
     EFFECTIVE_TYPEFACE.with(|current| *current.borrow_mut() = family.into());
+    // A re-resolved family can refer to a newly available font even when its name is unchanged.
+    clear_text_measurements();
 }
 
 #[cfg(any(windows, test))]
 pub(super) fn apply_font_size(size: u8) {
-    EFFECTIVE_FONT_SIZE.with(|current| current.set(size));
+    if EFFECTIVE_FONT_SIZE.with(|current| current.replace(size) != size) {
+        clear_text_measurements();
+    }
 }
 
 #[cfg(any(windows, test))]
 pub(super) fn apply_ui_zoom(zoom: u8) {
-    EFFECTIVE_UI_ZOOM.with(|current| current.set(zoom));
+    if EFFECTIVE_UI_ZOOM.with(|current| current.replace(zoom) != zoom) {
+        clear_text_measurements();
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -551,7 +557,7 @@ fn exact_windows_face(family: &str, weight: u16) -> bool {
 }
 
 /// Default typography roles at 100% UI zoom. Native chrome is OS-owned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextRole {
     Wordmark,
     PageTitle,
@@ -560,6 +566,58 @@ pub enum TextRole {
     Control,
     Status,
     Secondary,
+}
+
+// Scalar measurements of stable control labels are used repeatedly during layout.
+// GPUI owns the actual shaped lines and glyph cache. Bound the extra cache so
+// labels derived from filenames or timestamps cannot grow it indefinitely.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct TextMeasurements {
+    widths: std::collections::HashMap<TextRole, std::collections::HashMap<String, f32>>,
+    offsets: std::collections::HashMap<TextRole, f32>,
+}
+
+#[cfg(any(windows, test))]
+thread_local! {
+    static TEXT_MEASUREMENTS: std::cell::RefCell<TextMeasurements> =
+        std::cell::RefCell::new(TextMeasurements::default());
+}
+
+#[cfg(any(windows, test))]
+fn clear_text_measurements() {
+    TEXT_MEASUREMENTS.with(|cache| *cache.borrow_mut() = TextMeasurements::default());
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn cached_text_width(role: TextRole, label: &str, measure: impl FnOnce() -> f32) -> f32 {
+    TEXT_MEASUREMENTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let widths = cache.widths.entry(role).or_default();
+        if let Some(width) = widths.get(label) {
+            return *width;
+        }
+        let width = measure();
+        // Long dynamic labels are cheap to let GPUI handle without retaining them.
+        if label.len() <= 128 {
+            if widths.len() >= 128 {
+                widths.clear();
+            }
+            widths.insert(label.to_owned(), width);
+        }
+        width
+    })
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn cached_text_offset(role: TextRole, measure: impl FnOnce() -> f32) -> f32 {
+    TEXT_MEASUREMENTS.with(|cache| {
+        *cache
+            .borrow_mut()
+            .offsets
+            .entry(role)
+            .or_insert_with(measure)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -613,7 +671,7 @@ impl TextRole {
 impl Typography {
     /// Use the same requested face and fallback chain for shaping and painting.
     pub fn font(&self) -> gpui::Font {
-        font_for_family(self.family.as_ref(), self.weight, self.tabular_numbers)
+        font_for_family(&self.family, self.weight, self.tabular_numbers)
     }
 }
 
@@ -632,10 +690,10 @@ fn font_for_family(
         });
         font.features = TABULAR.clone();
     }
-    font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-        "Segoe UI".into(),
-        "Segoe UI Symbol".into(),
-    ]));
+    static FALLBACKS: std::sync::LazyLock<gpui::FontFallbacks> = std::sync::LazyLock::new(|| {
+        gpui::FontFallbacks::from_fonts(vec!["Segoe UI".into(), "Segoe UI Symbol".into()])
+    });
+    font.fallbacks = Some(FALLBACKS.clone());
     font
 }
 
@@ -806,6 +864,65 @@ impl<K: PartialEq> SurfaceEntrance<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_measurements_reuse_results_and_invalidate_when_typography_changes() {
+        clear_text_measurements();
+        let role = TextRole::Control;
+        let original_font = EFFECTIVE_FONT_SIZE.with(std::cell::Cell::get);
+        let original_zoom = EFFECTIVE_UI_ZOOM.with(std::cell::Cell::get);
+        let original_family = effective_typeface();
+
+        assert_eq!(cached_text_width(role, "Appearance", || 80.), 80.);
+        assert_eq!(cached_text_offset(role, || 2.), 2.);
+        for _ in 0..100 {
+            assert_eq!(
+                cached_text_width(role, "Appearance", || panic!("repeated measurement")),
+                80.
+            );
+            assert_eq!(
+                cached_text_offset(role, || panic!("repeated measurement")),
+                2.
+            );
+        }
+        assert_eq!(cached_text_width(TextRole::Body, "Appearance", || 81.), 81.);
+        assert_eq!(cached_text_width(role, "Theme", || 40.), 40.);
+
+        apply_font_size(original_font + 1);
+        assert_eq!(cached_text_width(role, "Appearance", || 90.), 90.);
+        assert_eq!(cached_text_offset(role, || 3.), 3.);
+        apply_ui_zoom(if original_zoom == 100 { 105 } else { 100 });
+        assert_eq!(cached_text_width(role, "Appearance", || 95.), 95.);
+        set_effective_typeface("Other family");
+        assert_eq!(cached_text_width(role, "Appearance", || 100.), 100.);
+        // Re-resolving a previously installed family must also invalidate the cache.
+        set_effective_typeface("Other family");
+        assert_eq!(cached_text_width(role, "Appearance", || 101.), 101.);
+
+        set_effective_typeface(&original_family);
+        apply_font_size(original_font);
+        apply_ui_zoom(original_zoom);
+    }
+
+    #[test]
+    fn text_measurements_bound_dynamic_labels() {
+        clear_text_measurements();
+        let role = TextRole::Control;
+        for index in 0..300 {
+            let label = format!("{index}.mp4");
+            assert_eq!(
+                cached_text_width(role, &label, || index as f32),
+                index as f32
+            );
+        }
+        TEXT_MEASUREMENTS.with(|cache| {
+            assert!(cache.borrow().widths[&role].len() <= 128);
+        });
+        let long = "a".repeat(129);
+        assert_eq!(cached_text_width(role, &long, || 1.), 1.);
+        assert_eq!(cached_text_width(role, &long, || 2.), 2.);
+        clear_text_measurements();
+    }
 
     #[test]
     fn surface_entrance_runs_once_per_visible_surface_and_settles() {
