@@ -11,18 +11,6 @@ use crate::ui::{
 
 use super::ApolloRoot;
 
-const CONTENT_MAX_WIDTH: f32 = 760.;
-
-/// Center the settings content (including errors), without adding a second scroll owner.
-pub(super) fn center_column(content: Div) -> Div {
-    div()
-        .flex()
-        .justify_center()
-        .w_full()
-        .min_w_0()
-        .child(content.w_full().min_w_0().max_w(ui_px(CONTENT_MAX_WIDTH)))
-}
-
 fn section(label: &'static str) -> Div {
     div()
         .flex()
@@ -61,14 +49,13 @@ impl ApolloRoot {
         } else {
             appearance.render_icon(ActionIcon::Palette, palette, window)
         }
-        .rounded_full()
         .role(gpui::Role::Tab)
         .aria_selected(true);
         let tabs = div()
             .id("settings-tabs")
             .role(gpui::Role::TabList)
             .aria_label("Settings categories")
-            .child(components::segmented_selector([tab], palette).rounded_full());
+            .child(components::segmented_selector([tab], palette));
         shell::header(
             shell::header_row(
                 Some(back),

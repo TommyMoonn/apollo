@@ -4754,11 +4754,6 @@ impl Render for ApolloRoot {
             if entrance.running {
                 window.request_animation_frame();
             }
-            let surface = if matches!(route, NavigationState::Settings { .. }) {
-                settings_view::center_column(surface)
-            } else {
-                surface
-            };
             shell::page(
                 header,
                 surface,
