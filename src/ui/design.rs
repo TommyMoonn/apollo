@@ -440,8 +440,8 @@ pub const METRICS: Metrics = Metrics {
     state_icon_size: 24.,
 };
 
-pub const SURFACE_MOTION_MS: u64 = 120;
-pub const DETAIL_MOTION_MS: u64 = 110;
+pub const SURFACE_MOTION_MS: u64 = 300;
+pub const DETAIL_MOTION_MS: u64 = 180;
 pub const HOVER_MOTION_MS: u64 = 85;
 
 /// Decorative durations only; never use these for work, input or feedback timing.
@@ -456,8 +456,8 @@ pub(super) struct MotionPolicy {
 impl MotionPolicy {
     pub const fn resolve(speed: u8, reduced_motion: bool) -> Self {
         Self {
-            surface_ms: motion_ms(SURFACE_MOTION_MS, 300, speed, reduced_motion),
-            detail_ms: motion_ms(DETAIL_MOTION_MS, 300, speed, reduced_motion),
+            surface_ms: motion_ms(SURFACE_MOTION_MS, 600, speed, reduced_motion),
+            detail_ms: motion_ms(DETAIL_MOTION_MS, 360, speed, reduced_motion),
             hover_ms: motion_ms(HOVER_MOTION_MS, 300, speed, reduced_motion),
             spinner_ms: motion_ms(SPINNER_CYCLE_MS, 2700, speed, reduced_motion),
         }
@@ -486,9 +486,115 @@ pub(super) fn effective_motion() -> MotionPolicy {
     EFFECTIVE_MOTION.with(std::cell::Cell::get)
 }
 
+/// A visible surface owns its entrance clock, independently of element IDs and
+/// render frequency. Ordinary updates cannot restart it. Policy changes settle
+/// an in-flight fade instead of changing its clock or replaying old motion.
+#[cfg(any(windows, test))]
+pub(super) struct SurfaceEntrance<K> {
+    key: Option<K>,
+    started: Option<std::time::Instant>,
+    duration_ms: u64,
+    startup: bool,
+}
+
+#[cfg(any(windows, test))]
+impl<K> Default for SurfaceEntrance<K> {
+    fn default() -> Self {
+        Self {
+            key: None,
+            started: None,
+            duration_ms: 0,
+            startup: false,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct EntranceFrame {
+    pub opacity: f32,
+    pub startup: bool,
+    pub running: bool,
+}
+
+#[cfg(any(windows, test))]
+impl<K: PartialEq> SurfaceEntrance<K> {
+    pub fn sample(&mut self, key: K, now: std::time::Instant, duration_ms: u64) -> EntranceFrame {
+        if self.key.as_ref() != Some(&key) {
+            self.startup = self.key.is_none();
+            self.key = Some(key);
+            self.started = (duration_ms != 0).then_some(now);
+        } else if self.duration_ms != duration_ms {
+            self.started = None;
+        }
+        self.duration_ms = duration_ms;
+        let opacity = self.started.map_or(1., |started| {
+            let progress = (now.saturating_duration_since(started).as_secs_f32()
+                / (duration_ms.max(1) as f32 / 1000.))
+                .clamp(0., 1.);
+            // Quadratic ease-out retains a perceptible fade through the middle
+            // of the transition instead of converging almost immediately.
+            0.12 + 0.88 * (1. - (1. - progress).powi(2))
+        });
+        if opacity >= 1. {
+            self.started = None;
+        }
+        EntranceFrame {
+            opacity,
+            startup: self.startup,
+            running: self.started.is_some(),
+        }
+    }
+
+    pub fn settle(&mut self) {
+        self.started = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_entrance_runs_once_per_visible_surface_and_settles() {
+        use std::time::{Duration, Instant};
+        let mut entry = SurfaceEntrance::default();
+        let start = Instant::now();
+        let first = entry.sample("landing", start, 300);
+        assert!(first.startup && first.running && first.opacity < 0.2);
+        let middle = entry.sample("landing", start + Duration::from_millis(150), 300);
+        assert!(middle.running && middle.opacity > 0.6 && middle.opacity < 0.9);
+        let done = entry.sample("landing", start + Duration::from_millis(300), 300);
+        assert!(!done.running && done.opacity == 1.);
+        assert_eq!(
+            entry.sample("landing", start + Duration::from_secs(2), 300),
+            done
+        );
+        let tab = entry.sample("remux", start + Duration::from_secs(2), 300);
+        assert!(!tab.startup && tab.running && tab.opacity == first.opacity);
+        let next = entry.sample("audio", start + Duration::from_millis(2050), 300);
+        assert_eq!(next.opacity, first.opacity);
+        entry.settle();
+        assert!(
+            !entry
+                .sample("audio", start + Duration::from_millis(2051), 300)
+                .running
+        );
+    }
+
+    #[test]
+    fn surface_entrance_respects_motion_changes_without_replaying() {
+        let mut entry = SurfaceEntrance::default();
+        let now = std::time::Instant::now();
+        assert!(!entry.sample(1, now, 0).running);
+        assert!(!entry.sample(1, now, 300).running);
+        assert!(entry.sample(2, now, 300).running);
+        assert!(!entry.sample(2, now, 150).running);
+        assert!(entry.sample(3, now, 150).running);
+        let reduced = entry.sample(3, now, 0);
+        assert!(!reduced.running && reduced.opacity == 1.);
+        assert!(!entry.sample(3, now, 300).running);
+    }
 
     #[test]
     fn motion_policy_scales_duration_inversely_and_bounds_slow_motion() {
@@ -500,7 +606,7 @@ mod tests {
                 default.hover_ms,
                 default.spinner_ms
             ),
-            (120, 110, 85, 900)
+            (300, 180, 85, 900)
         );
         let fast = MotionPolicy::resolve(200, false);
         assert_eq!(
@@ -510,7 +616,7 @@ mod tests {
                 fast.hover_ms,
                 fast.spinner_ms
             ),
-            (60, 55, 43, 450)
+            (150, 90, 43, 450)
         );
         let slow = MotionPolicy::resolve(50, false);
         assert_eq!(
@@ -520,7 +626,7 @@ mod tests {
                 slow.hover_ms,
                 slow.spinner_ms
             ),
-            (240, 220, 170, 1800)
+            (600, 360, 170, 1800)
         );
         let capped = MotionPolicy::resolve(1, false);
         assert_eq!(
@@ -530,7 +636,7 @@ mod tests {
                 capped.hover_ms,
                 capped.spinner_ms
             ),
-            (300, 300, 300, 2700)
+            (600, 360, 300, 2700)
         );
     }
 

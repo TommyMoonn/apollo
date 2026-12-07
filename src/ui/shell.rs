@@ -6,7 +6,7 @@ use gpui::{Div, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 
 use super::{
     components::{self, ActionIcon, Button},
-    design::{METRICS as M, Palette, TextRole, ui_px},
+    design::{EntranceFrame, METRICS as M, Palette, TextRole, ui_px},
     title_bar,
 };
 
@@ -115,7 +115,7 @@ pub fn page(
     footer: Div,
     whole_page_scroll: Rc<Cell<bool>>,
     retained_scroll: Option<&gpui::ScrollHandle>,
-    navigation_revision: u64,
+    entrance: EntranceFrame,
 ) -> Stateful<Div> {
     let scroll_page = whole_page_scroll.get();
     let body = div()
@@ -125,12 +125,7 @@ pub fn page(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(components::fade_in(
-            body.flex_auto().flex_shrink_0(),
-            ("route-entry", navigation_revision),
-            super::design::effective_motion().surface_ms,
-            0.70,
-        ));
+        .child(body.flex_auto().flex_shrink_0().opacity(entrance.opacity));
     let body = if scroll_page {
         body.flex_auto().flex_shrink_0()
     } else {
@@ -144,9 +139,18 @@ pub fn page(
         .w_full()
         .p(ui_px(M.inset))
         .gap(ui_px(M.related))
-        .child(header.flex_shrink_0().w_full())
+        .child(
+            header
+                .flex_shrink_0()
+                .w_full()
+                .opacity(if entrance.startup {
+                    entrance.opacity
+                } else {
+                    1.
+                }),
+        )
         .child(body)
-        .child(footer.flex_shrink_0().w_full())
+        .child(footer.flex_shrink_0().w_full().opacity(entrance.opacity))
         .on_children_prepainted(move |bounds, window, cx| {
             let [header, _, footer] = bounds.as_slice() else {
                 return;

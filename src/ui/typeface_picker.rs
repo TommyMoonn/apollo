@@ -526,7 +526,7 @@ mod view {
                             menu,
                             "typeface-entry",
                             crate::ui::design::effective_motion().detail_ms,
-                            0.65,
+                            0.25,
                         )),
                 )
                 .priority(1),

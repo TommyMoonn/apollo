@@ -63,6 +63,37 @@ enum LandingContent {
     Ready,
 }
 
+/// Only visible presentation changes trigger a new entrance. Return-origin
+/// revisions and background progress do not change the visible page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceKey {
+    Landing(LandingContent, bool),
+    Operation(Operation, bool),
+    Queue,
+    Settings,
+    QueueEdit,
+    BatchSetup,
+    BatchEdit,
+}
+
+impl SurfaceKey {
+    fn current(core: &Application) -> Self {
+        match core.navigation() {
+            NavigationState::NoSource => {
+                Self::Landing(landing_content(core), core.source.error().is_some())
+            }
+            NavigationState::SourceWorkspace { active_operation } => {
+                Self::Operation(active_operation, core.discovery.ready().is_some())
+            }
+            NavigationState::Queue { .. } => Self::Queue,
+            NavigationState::Settings { .. } => Self::Settings,
+            NavigationState::QueueEdit { .. } => Self::QueueEdit,
+            NavigationState::BatchSetup => Self::BatchSetup,
+            NavigationState::BatchEdit => Self::BatchEdit,
+        }
+    }
+}
+
 fn landing_content(core: &Application) -> LandingContent {
     if core.source.is_inspecting() {
         return LandingContent::Inspecting;
@@ -172,6 +203,7 @@ struct FramePositionControls {
 }
 struct ApolloRoot {
     core: Application,
+    entrance: super::design::SurfaceEntrance<SurfaceKey>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
     dialog_focus: FocusHandle,
@@ -328,6 +360,7 @@ impl ApolloRoot {
             cx.foreground_executor().clone(),
         );
         let mut root = Self {
+            entrance: Default::default(),
             core,
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             picker_focus: None,
@@ -4740,6 +4773,14 @@ impl Render for ApolloRoot {
                     }
                     feedback
                 }));
+            let entrance = self.entrance.sample(
+                SurfaceKey::current(&self.core),
+                Instant::now(),
+                super::design::effective_motion().surface_ms,
+            );
+            if entrance.running {
+                window.request_animation_frame();
+            }
             shell::page(
                 header,
                 surface,
@@ -4750,9 +4791,10 @@ impl Render for ApolloRoot {
                     self.whole_page_scroll.clone()
                 },
                 (route == NavigationState::BatchSetup).then_some(&self.batch_scroll),
-                self.core.navigation_revision(),
+                entrance,
             )
         } else {
+            self.entrance.settle();
             div().id("exit-page").size_full().overflow_y_scroll().child(
                 div()
                     .flex()

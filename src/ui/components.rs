@@ -453,7 +453,7 @@ pub(super) fn fade_in<E: Styled + IntoElement + 'static>(
     element.with_animation(
         id,
         Animation::new(Duration::from_millis(duration_ms.max(1)))
-            .with_easing(gpui::ease_out_quint()),
+            .with_easing(|progress| 1. - (1. - progress).powi(2)),
         move |element, progress| {
             element.opacity(if duration_ms == 0 {
                 1.
@@ -1241,7 +1241,7 @@ impl ConfirmationModal {
                         ),
                     "confirmation-entry",
                     effective_motion().detail_ms,
-                    0.65,
+                    0.25,
                 )),
         )
         .with_priority(10)
