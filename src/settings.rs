@@ -222,6 +222,27 @@ where
         .unwrap_or_default())
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InterfaceDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+fn deserialize_interface_density<'de, D>(deserializer: D) -> Result<InterfaceDensity, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("compact") => InterfaceDensity::Compact,
+        Some("comfortable") => InterfaceDensity::Comfortable,
+        _ => InterfaceDensity::Standard,
+    })
+}
+
 pub(crate) const MIN_WINDOW_OPACITY: u8 = 60;
 pub(crate) const MAX_WINDOW_OPACITY: u8 = 100;
 pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = 100;
@@ -358,6 +379,8 @@ pub(crate) struct AppSettings {
     ui_zoom: UiZoom,
     #[serde(default, deserialize_with = "deserialize_corner_radius")]
     corner_radius: CornerRadius,
+    #[serde(default, deserialize_with = "deserialize_interface_density")]
+    interface_density: InterfaceDensity,
     #[serde(default, deserialize_with = "deserialize_animation_speed")]
     animation_speed: AnimationSpeed,
     #[serde(default, deserialize_with = "deserialize_reduce_motion")]
@@ -448,6 +471,16 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn interface_density(&self) -> InterfaceDensity {
+        self.interface_density
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_interface_density(&mut self, density: InterfaceDensity) {
+        self.interface_density = density;
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn animation_speed(&self) -> u8 {
         self.animation_speed.0
     }
@@ -505,6 +538,7 @@ impl AppSettings {
             && self.font_size == FontSize::default()
             && self.ui_zoom == UiZoom::default()
             && self.corner_radius == CornerRadius::default()
+            && self.interface_density == InterfaceDensity::default()
             && self.animation_speed == AnimationSpeed::default()
             && self.reduce_motion == ReduceMotion::default()
             && self.window_opacity == WindowOpacity::default()
@@ -519,6 +553,7 @@ impl AppSettings {
         self.font_size = FontSize::default();
         self.ui_zoom = UiZoom::default();
         self.corner_radius = CornerRadius::default();
+        self.interface_density = InterfaceDensity::default();
         self.animation_speed = AnimationSpeed::default();
         self.reduce_motion = ReduceMotion::default();
         self.window_opacity = WindowOpacity::default();
@@ -803,6 +838,37 @@ mod tests {
             assert_eq!(settings.corner_radius(), 8);
             assert_eq!(settings.theme(), ThemePreference::Light);
         }
+    }
+
+    #[test]
+    fn density_round_trips_resets_and_defaults_without_losing_other_preferences() {
+        use super::InterfaceDensity::*;
+        for input in [
+            serde_json::Value::Null,
+            serde_json::json!("unknown"),
+            serde_json::json!(7),
+        ] {
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "interface_density": input, "corner_radius": 7, "ui_zoom": 125
+            }))
+            .unwrap();
+            assert_eq!(settings.interface_density(), Standard);
+            assert_eq!(settings.corner_radius(), 7);
+            assert_eq!(settings.ui_zoom(), 125);
+        }
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.interface_density(), Standard);
+        for density in [Compact, Comfortable, Standard] {
+            settings.set_interface_density(density);
+            assert_eq!(settings.appearance_is_default(), density == Standard);
+            let restored: AppSettings =
+                serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(restored.interface_density(), density);
+        }
+        settings.set_interface_density(Comfortable);
+        settings.reset_appearance();
+        assert_eq!(settings.interface_density(), Standard);
+        assert!(settings.appearance_is_default());
     }
 
     #[test]

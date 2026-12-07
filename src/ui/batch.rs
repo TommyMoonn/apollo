@@ -27,7 +27,7 @@ mod view {
         queue::QueuedOperation,
         ui::{
             components::{self, ActionIcon, ActionState, Button, Tone},
-            design::{METRICS as M, Palette, TextRole, ui_px},
+            design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
         },
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
@@ -172,7 +172,7 @@ mod view {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.compact));
+            .gap(ui_px(density_metrics().row_gap));
         if !plan.stacked {
             content = content.child(column_guide(plan, palette));
         }
@@ -188,7 +188,7 @@ mod view {
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .gap(ui_px(M.tight))
+                .gap(ui_px(density_metrics().detail_gap))
                 .child(components::with_tooltip(
                     TextRole::Body
                         .apply(div())
@@ -315,11 +315,12 @@ mod view {
                         .flex()
                         .flex_col()
                         .gap(ui_px(M.compact))
+                        .py(ui_px(density_metrics().extra_row_padding))
                         .child(columns(
                             div().min_h(
                                 px(TextRole::Body.resolve().line_height
                                     + TextRole::Secondary.resolve().line_height)
-                                    + ui_px(M.tight),
+                                    + ui_px(density_metrics().detail_gap),
                             ),
                             identity,
                             status,

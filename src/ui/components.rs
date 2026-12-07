@@ -586,7 +586,9 @@ pub(super) fn track_choice(
         .rounded(radius_px())
         .border(ui_px(M.rule))
         .border_color(rgba(0))
-        .p(ui_px(M.compact))
+        .px(ui_px(M.compact))
+        .py(ui_px(super::design::density_metrics().track_padding))
+        .min_h(ui_px(16. + 2. * (M.compact + M.rule)))
         .child(marker)
         .child(
             div()

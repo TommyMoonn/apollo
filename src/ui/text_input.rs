@@ -224,6 +224,16 @@ impl TextInput {
             }
         }
     }
+    /// A complete numeric draft uses the same bounds as committing the stepper.
+    pub(super) fn draft_number(&self) -> Option<i16> {
+        let (value, spec) = self.number?;
+        Some(if self.composing() {
+            value
+        } else {
+            spec.parse_committed(&self.content).unwrap_or(value)
+        })
+    }
+
     pub(super) fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }

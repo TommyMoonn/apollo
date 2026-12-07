@@ -463,7 +463,7 @@ mod view {
     use super::*;
     use crate::ui::{
         components::{self, ActionIcon, ActionState, Button, StatusIcon, Tone},
-        design::{METRICS as M, Palette, TextRole, ui_px},
+        design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
         shell,
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
@@ -632,7 +632,7 @@ mod view {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(ui_px(M.related))
+                            .gap(ui_px(density_metrics().queue_gap))
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
@@ -745,7 +745,7 @@ mod view {
                                 let mut content = div()
                                     .flex()
                                     .flex_col()
-                                    .gap(ui_px(M.compact))
+                                    .gap(ui_px(density_metrics().row_gap))
                                     .when(index > 0, |row| {
                                         row.child(components::separator(palette))
                                     })
@@ -1035,10 +1035,11 @@ mod view {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
+            .py(ui_px(density_metrics().extra_row_padding))
             .min_h(
                 px(TextRole::Body.resolve().line_height
                     + TextRole::Secondary.resolve().line_height)
-                    + ui_px(M.tight),
+                    + ui_px(density_metrics().detail_gap),
             )
             .when(stacked, |row| row.flex_col().items_start())
             .child(
@@ -1047,7 +1048,7 @@ mod view {
                     .flex_col()
                     .min_w_0()
                     .justify_center()
-                    .gap(ui_px(M.tight))
+                    .gap(ui_px(density_metrics().detail_gap))
                     .when(stacked, |identity| identity.w_full())
                     .when(!stacked, |identity| identity.flex_1())
                     .child(components::with_tooltip(

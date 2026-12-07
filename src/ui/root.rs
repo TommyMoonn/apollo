@@ -264,6 +264,7 @@ struct ApolloRoot {
     _ui_zoom_subscription: Subscription,
     corner_radius_input: gpui::Entity<super::text_input::TextInput>,
     _corner_radius_subscription: Subscription,
+    _corner_radius_observation: Subscription,
     window_opacity_slider: gpui::Entity<super::slider::Slider>,
     _window_opacity_subscription: Subscription,
     // The native renderer does not acknowledge transparency requests.
@@ -305,6 +306,7 @@ impl ApolloRoot {
         super::design::apply_font_size(preferences.font_size());
         super::design::apply_ui_zoom(preferences.ui_zoom());
         super::design::apply_corner_radius(preferences.corner_radius());
+        super::design::apply_density(preferences.interface_density());
         let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
         cx.set_reduce_motion(reduced);
         super::design::apply_motion(preferences.animation_speed(), reduced);
@@ -362,6 +364,7 @@ impl ApolloRoot {
                 }
             },
         );
+        let corner_radius_observation = cx.observe(&corner_radius_input, |_, _, cx| cx.notify());
         let window_opacity_slider = cx.new(|cx| {
             super::slider::Slider::new(
                 "window-opacity-slider",
@@ -443,6 +446,7 @@ impl ApolloRoot {
             _ui_zoom_subscription: ui_zoom_subscription,
             corner_radius_input,
             _corner_radius_subscription: corner_radius_subscription,
+            _corner_radius_observation: corner_radius_observation,
             window_opacity_slider,
             _window_opacity_subscription: window_opacity_subscription,
             background_effects_available: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
@@ -1292,7 +1296,7 @@ impl ApolloRoot {
         div()
             .flex()
             .flex_col()
-            .gap(ui_px(M.compact))
+            .gap(ui_px(super::design::density_metrics().row_gap))
             .w_full()
             .min_w_0()
             .child(header)
@@ -1315,7 +1319,7 @@ impl ApolloRoot {
         div()
             .flex()
             .flex_col()
-            .gap(ui_px(M.compact))
+            .gap(ui_px(super::design::density_metrics().row_gap))
             .w_full()
             .min_w_0()
             .child(components::section_header("Audio track", []))
@@ -3585,6 +3589,23 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn set_density_preference(
+        &mut self,
+        density: settings::InterfaceDensity,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_interface_density(density);
+        if self.core.settings == before {
+            return;
+        }
+        super::design::apply_density(self.core.settings.interface_density());
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
     fn window_background(&self) -> settings::WindowBackground {
         self.core
             .settings
@@ -3701,6 +3722,7 @@ impl ApolloRoot {
         self.apply_window_background(window);
         self.refresh_os_motion(window, cx);
         super::design::apply_corner_radius(self.core.settings.corner_radius());
+        super::design::apply_density(self.core.settings.interface_density());
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
         super::design::apply_font_size(self.core.settings.font_size());
         super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());

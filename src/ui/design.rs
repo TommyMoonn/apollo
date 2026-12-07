@@ -289,6 +289,7 @@ static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into(
 #[cfg(any(windows, test))]
 thread_local! {
     static EFFECTIVE_MOTION: std::cell::Cell<MotionPolicy> = const { std::cell::Cell::new(MotionPolicy::resolve(crate::settings::DEFAULT_ANIMATION_SPEED, false)) };
+    static EFFECTIVE_DENSITY: std::cell::Cell<crate::settings::InterfaceDensity> = const { std::cell::Cell::new(crate::settings::InterfaceDensity::Standard) };
     static EFFECTIVE_CORNER_RADIUS: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_CORNER_RADIUS) };
     static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_UI_ZOOM) };
     static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
@@ -327,10 +328,104 @@ pub(super) fn apply_corner_radius(radius: u8) {
     EFFECTIVE_CORNER_RADIUS.with(|current| current.set(radius));
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn apply_density(density: crate::settings::InterfaceDensity) {
+    EFFECTIVE_DENSITY.with(|current| current.set(density));
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DensityMetrics {
+    pub row_gap: f32,
+    pub detail_gap: f32,
+    pub track_padding: f32,
+    pub extra_row_padding: f32,
+    pub queue_gap: f32,
+}
+
+#[cfg(any(windows, test))]
+impl DensityMetrics {
+    pub(super) const fn for_density(density: crate::settings::InterfaceDensity) -> Self {
+        use crate::settings::InterfaceDensity::*;
+        match density {
+            Compact => Self {
+                row_gap: METRICS.tight,
+                detail_gap: 2.,
+                track_padding: METRICS.tight,
+                extra_row_padding: 0.,
+                queue_gap: METRICS.compact,
+            },
+            Standard => Self {
+                row_gap: METRICS.compact,
+                detail_gap: METRICS.tight,
+                track_padding: METRICS.compact,
+                extra_row_padding: 0.,
+                queue_gap: METRICS.related,
+            },
+            Comfortable => Self {
+                row_gap: METRICS.related,
+                detail_gap: 6.,
+                track_padding: METRICS.related,
+                extra_row_padding: 3.,
+                queue_gap: METRICS.focal,
+            },
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn density_metrics() -> DensityMetrics {
+    EFFECTIVE_DENSITY.with(|density| DensityMetrics::for_density(density.get()))
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RadiusChoice {
+    Square,
+    Soft,
+    Rounded,
+    Custom,
+}
+
+#[cfg(any(windows, test))]
+impl RadiusChoice {
+    pub(super) const fn preset(self) -> Option<u8> {
+        match self {
+            Self::Square => Some(0),
+            Self::Soft => Some(crate::settings::DEFAULT_CORNER_RADIUS),
+            Self::Rounded => Some(crate::settings::MAX_CORNER_RADIUS),
+            Self::Custom => None,
+        }
+    }
+
+    pub(super) const fn for_radius(radius: u8) -> Self {
+        match radius {
+            0 => Self::Square,
+            crate::settings::DEFAULT_CORNER_RADIUS => Self::Soft,
+            crate::settings::MAX_CORNER_RADIUS => Self::Rounded,
+            _ => Self::Custom,
+        }
+    }
+
+    pub(super) fn sample(self, current: u8) -> u8 {
+        self.preset().unwrap_or(current)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn scaled_corner_radius(radius: u8) -> f32 {
+    f32::from(radius) * zoom_scale()
+}
+
+#[cfg(windows)]
+pub(super) fn preview_radius_px(radius: u8) -> gpui::Pixels {
+    gpui::px(scaled_corner_radius(radius))
+}
+
 /// GPUI clamps the final painted corners to half the smaller element dimension.
 #[cfg(any(windows, test))]
 fn effective_corner_radius() -> f32 {
-    EFFECTIVE_CORNER_RADIUS.with(|radius| f32::from(radius.get())) * zoom_scale()
+    EFFECTIVE_CORNER_RADIUS.with(|radius| scaled_corner_radius(radius.get()))
 }
 
 #[cfg(windows)]
@@ -922,6 +1017,58 @@ mod tests {
         }
         apply_font_size(14);
         set_effective_typeface(FONT_FAMILY);
+    }
+
+    #[test]
+    fn radius_choices_preserve_every_supported_numeric_value() {
+        for value in 0..=crate::settings::MAX_CORNER_RADIUS {
+            let choice = RadiusChoice::for_radius(value);
+            assert_eq!(choice.sample(value), value);
+            assert_eq!(choice == RadiusChoice::Custom, ![0, 4, 12].contains(&value));
+        }
+        assert_eq!(RadiusChoice::Custom.preset(), None);
+        assert_eq!(RadiusChoice::Custom.sample(7), 7);
+        for zoom in [80, 100, 150] {
+            apply_ui_zoom(zoom);
+            apply_corner_radius(7);
+            assert_eq!(scaled_corner_radius(7), effective_corner_radius());
+        }
+        apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
+        apply_ui_zoom(crate::settings::DEFAULT_UI_ZOOM);
+    }
+
+    #[test]
+    fn density_preserves_standard_spacing_and_does_not_scale_typography() {
+        use crate::settings::InterfaceDensity::*;
+        let standard = DensityMetrics::for_density(Standard);
+        assert_eq!(standard.row_gap, METRICS.compact);
+        assert_eq!(standard.detail_gap, METRICS.tight);
+        assert_eq!(standard.track_padding, METRICS.compact);
+        assert_eq!(standard.queue_gap, METRICS.related);
+        assert_eq!(standard.extra_row_padding, 0.);
+        for zoom in [80, 100, 150] {
+            apply_ui_zoom(zoom);
+            let text = TextRole::Body.resolve();
+            let compact = DensityMetrics::for_density(Compact);
+            let comfortable = DensityMetrics::for_density(Comfortable);
+            assert!(compact.row_gap < standard.row_gap && standard.row_gap < comfortable.row_gap);
+            assert!(
+                compact.track_padding < standard.track_padding
+                    && standard.track_padding < comfortable.track_padding
+            );
+            assert!(
+                compact.queue_gap < standard.queue_gap
+                    && standard.queue_gap < comfortable.queue_gap
+            );
+            for density in [Compact, Standard, Comfortable] {
+                apply_density(density);
+                assert_eq!(density_metrics(), DensityMetrics::for_density(density));
+                assert_eq!(TextRole::Body.resolve(), text);
+                assert_eq!(zoom_scale(), f32::from(zoom) / 100.);
+            }
+        }
+        apply_density(Standard);
+        apply_ui_zoom(crate::settings::DEFAULT_UI_ZOOM);
     }
 
     #[test]
