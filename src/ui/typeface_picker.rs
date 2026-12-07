@@ -80,7 +80,7 @@ mod view {
             let search = cx.new(|cx| {
                 let mut input = TextInput::new_labeled(String::new(), "Search typefaces", cx);
                 input.set_placeholder("Search fonts…");
-                input.set_subtle_focus_border();
+                input.set_borderless();
                 input
             });
             let subscription = cx.subscribe(&search, |picker, _, changed: &Changed, cx| {
@@ -304,7 +304,7 @@ mod view {
             let search_header = div()
                 .flex()
                 .flex_col()
-                .p(px(M.tight))
+                .px(px(M.tight))
                 .child(self.search.clone());
             let mut menu = div()
                 .id("typeface-menu")

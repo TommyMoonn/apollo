@@ -20,7 +20,7 @@ pub(super) struct TextInput {
     focus: FocusHandle,
     label: String,
     placeholder: Option<SharedString>,
-    prominent_focus_border: bool,
+    bordered: bool,
     number: Option<(i16, NumberSpec)>,
     _blur_subscription: Option<gpui::Subscription>,
     settle_on_commit: bool,
@@ -46,7 +46,7 @@ impl TextInput {
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
             label: "Filename stem".to_owned(),
             placeholder: None,
-            prominent_focus_border: true,
+            bordered: true,
             number: None,
             _blur_subscription: None,
             settle_on_commit: false,
@@ -70,8 +70,8 @@ impl TextInput {
     pub(super) fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = Some(placeholder.into());
     }
-    pub(super) fn set_subtle_focus_border(&mut self) {
-        self.prominent_focus_border = false;
+    pub(super) fn set_borderless(&mut self) {
+        self.bordered = false;
     }
     pub(super) fn new_timestamp(
         value: String,
@@ -659,11 +659,7 @@ impl Render for TextInput {
             self.restore_number();
         }
         let palette = self.palette;
-        let focus_border = if self.prominent_focus_border {
-            palette.foreground
-        } else {
-            palette.border()
-        };
+        let bordered = self.bordered;
         TextRole::Control
             .apply(div())
             .id(if self.number.is_some() {
@@ -690,9 +686,12 @@ impl Render for TextInput {
             .min_h(px(M.compact_height))
             .px(px(M.compact))
             .py(px(M.tight))
-            .border(px(M.rule))
-            .rounded(px(M.radius))
-            .border_color(rgba(palette.border()))
+            .when(bordered, |element| {
+                element
+                    .border(px(M.rule))
+                    .rounded(px(M.radius))
+                    .border_color(rgba(palette.border()))
+            })
             .text_color(rgba(
                 if self.enabled
                     && self
@@ -709,7 +708,9 @@ impl Render for TextInput {
                     .track_focus(&self.focus)
                     .tab_index(0)
                     .cursor(CursorStyle::IBeam)
-                    .focus(move |style| style.border_color(rgba(focus_border)))
+                    .when(bordered, |element| {
+                        element.focus(move |style| style.border_color(rgba(palette.foreground)))
+                    })
                     .on_key_down(cx.listener(Self::key))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_move(cx.listener(Self::mouse_move))
