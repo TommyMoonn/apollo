@@ -9,17 +9,20 @@ pub struct MotionDurations {
 }
 
 impl MotionDurations {
-    pub const STANDARD: Self = Self {
-        surface_enter: 0.12,
-        conditional_detail: 0.11,
-        button_hover: 0.085,
-    };
+    pub const STANDARD: Self = Self::from_policy(super::design::MotionPolicy::resolve(
+        crate::settings::DEFAULT_ANIMATION_SPEED,
+        false,
+    ));
 
-    pub const DISABLED: Self = Self {
-        surface_enter: 0.0,
-        conditional_detail: 0.0,
-        button_hover: 0.0,
-    };
+    pub const DISABLED: Self = Self::from_policy(super::design::MotionPolicy::resolve(0, false));
+
+    const fn from_policy(policy: super::design::MotionPolicy) -> Self {
+        Self {
+            surface_enter: policy.surface_ms as f32 / 1000.,
+            conditional_detail: policy.detail_ms as f32 / 1000.,
+            button_hover: policy.hover_ms as f32 / 1000.,
+        }
+    }
 }
 
 const MOTION_POLICY_ID: &str = "apollo-motion-durations";

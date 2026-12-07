@@ -78,13 +78,39 @@ pub(super) const CORNER_RADIUS_SPEC: NumberSpec = NumberSpec {
     unit: "px",
     whole_units: true,
 };
+#[cfg(any(windows, test))]
+pub(super) const ANIMATION_SPEED_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::MIN_ANIMATION_SPEED as i16,
+    maximum: crate::settings::MAX_ANIMATION_SPEED as i16,
+    step: 1,
+    unit: "%",
+    whole_units: true,
+};
 pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) -> i16 {
     ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+    use super::{ANIMATION_SPEED_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+
+    #[test]
+    fn animation_speed_accepts_zero_and_clamps_committed_values() {
+        for (text, expected) in [
+            ("0%", 0),
+            ("1", 1),
+            ("100%", 100),
+            ("200", 200),
+            ("-1", 0),
+            ("201", 200),
+        ] {
+            assert_eq!(ANIMATION_SPEED_SPEC.parse_committed(text), Some(expected));
+        }
+        assert_eq!(ANIMATION_SPEED_SPEC.parse_committed("50.5"), None);
+        assert_eq!(ANIMATION_SPEED_SPEC.parse("201"), None);
+        assert_eq!(ANIMATION_SPEED_SPEC.step_value(-1), 0);
+        assert_eq!(ANIMATION_SPEED_SPEC.step_value(201), 200);
+    }
 
     #[test]
     fn radius_edits_accept_square_corners_and_clamp_to_supported_bounds() {

@@ -58,12 +58,6 @@ mod view {
     ];
 
     #[derive(Clone, Copy)]
-    pub(crate) struct BodyState {
-        pub animate: bool,
-        pub interactive: bool,
-    }
-
-    #[derive(Clone, Copy)]
     struct Columns {
         status: Pixels,
         edit: Pixels,
@@ -164,7 +158,7 @@ mod view {
 
     pub(crate) fn body(
         batch: &BatchSetupState,
-        state: BodyState,
+        interactive: bool,
         palette: Palette,
         window: &Window,
         mut edit_state: impl FnMut(BatchItemId) -> (ActionState, Option<FocusHandle>),
@@ -246,10 +240,7 @@ mod view {
                 None => description,
             };
             let status = if item.readiness == BatchReadiness::Inspecting {
-                div().child(
-                    components::spinner("inspection", "Checking", palette, state.animate)
-                        .justify_start(),
-                )
+                div().child(components::spinner("inspection", "Checking", palette).justify_start())
             } else {
                 let icon = reason.map(|_| {
                     div()
@@ -284,7 +275,7 @@ mod view {
                 .justify_end()
                 .gap(ui_px(M.action_gap));
             let mut edit = Button::new("edit-settings", EDIT, Tone::Standard);
-            let focus = if state.interactive && item.can_edit() {
+            let focus = if interactive && item.can_edit() {
                 let (action, focus) = edit_state(id);
                 edit.state = action;
                 focus
@@ -317,7 +308,7 @@ mod view {
                     Tone::Standard,
                 );
                 button.alternate_labels = TOGGLES;
-                if state.interactive {
+                if interactive {
                     button.state = toggle_state(id);
                 }
                 actions = actions.child(button.render(palette, window).w(plan.toggle).aria_label(
@@ -426,7 +417,7 @@ mod view {
 }
 
 #[cfg(windows)]
-pub(crate) use view::{BodyState, body, footer};
+pub(crate) use view::{body, footer};
 
 #[cfg(test)]
 mod tests {

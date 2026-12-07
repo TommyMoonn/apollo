@@ -512,7 +512,6 @@ mod view {
         state: BodyState<'_>,
         palette: Palette,
         window: &Window,
-        animate: bool,
         mut waiting_action: impl FnMut(JobId, WaitingAction) -> (ActionState, Option<FocusHandle>),
         mut finished_action: impl FnMut(JobId, FinishedAction) -> (ActionState, Option<FocusHandle>),
     ) -> Div {
@@ -701,7 +700,6 @@ mod view {
                                         job_progress(queue, job.id()),
                                         cancelling,
                                         palette,
-                                        animate,
                                     ));
                                 }
                                 if section == Section::Finished {
@@ -879,7 +877,6 @@ mod view {
         progress: Option<&MediaProgress>,
         cancelling: bool,
         palette: Palette,
-        animate: bool,
     ) -> Stateful<Div> {
         let fraction = progress.and_then(|progress| progress.fraction);
         let timing = progress.and_then(|progress| {
@@ -944,7 +941,7 @@ mod view {
                 .items_center()
                 .gap(ui_px(M.related))
                 .child(
-                    components::spinner("job-progress", label, palette, animate)
+                    components::spinner("job-progress", label, palette)
                         .justify_start()
                         .flex_1()
                         .min_w_0(),

@@ -102,7 +102,6 @@ pub(super) mod view {
             bounds: [f32; 2],
             overlay: PreviewOverlay<'_>,
             palette: Palette,
-            animate: bool,
         ) -> gpui::Div {
             let mut region = div()
                 .relative()
@@ -166,7 +165,7 @@ pub(super) mod view {
                 .or_else(|| self.images.back().and(preview_error(preview)));
             if let Some(message) = status {
                 let feedback = if overlay.busy.is_some() {
-                    components::spinner("frame-work", message, palette, animate).into_any_element()
+                    components::spinner("frame-work", message, palette).into_any_element()
                 } else {
                     components::inline_message(message, palette).into_any_element()
                 };

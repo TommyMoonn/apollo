@@ -472,7 +472,6 @@ mod view {
                     "loading-typefaces",
                     "Loading typefaces",
                     palette,
-                    !cx.reduce_motion(),
                 ));
             }
             let search_header = div()

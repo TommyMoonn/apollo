@@ -164,6 +164,40 @@ where
         .unwrap_or_default())
 }
 
+pub(crate) const MIN_ANIMATION_SPEED: u8 = 0;
+pub(crate) const MAX_ANIMATION_SPEED: u8 = 200;
+pub(crate) const DEFAULT_ANIMATION_SPEED: u8 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct AnimationSpeed(u8);
+
+impl Default for AnimationSpeed {
+    fn default() -> Self {
+        Self(DEFAULT_ANIMATION_SPEED)
+    }
+}
+
+impl AnimationSpeed {
+    fn parse(value: u8) -> Option<Self> {
+        (MIN_ANIMATION_SPEED..=MAX_ANIMATION_SPEED)
+            .contains(&value)
+            .then_some(Self(value))
+    }
+}
+
+fn deserialize_animation_speed<'de, D>(deserializer: D) -> Result<AnimationSpeed, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(AnimationSpeed::parse)
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
@@ -176,6 +210,8 @@ pub(crate) struct AppSettings {
     ui_zoom: UiZoom,
     #[serde(default, deserialize_with = "deserialize_corner_radius")]
     corner_radius: CornerRadius,
+    #[serde(default, deserialize_with = "deserialize_animation_speed")]
+    animation_speed: AnimationSpeed,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -240,12 +276,25 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn animation_speed(&self) -> u8 {
+        self.animation_speed.0
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_animation_speed(&mut self, speed: u8) {
+        if let Some(speed) = AnimationSpeed::parse(speed) {
+            self.animation_speed = speed;
+        }
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.typeface == TypefacePreference::default()
             && self.font_size == FontSize::default()
             && self.ui_zoom == UiZoom::default()
             && self.corner_radius == CornerRadius::default()
+            && self.animation_speed == AnimationSpeed::default()
     }
 
     #[cfg(any(windows, test))]
@@ -255,6 +304,7 @@ impl AppSettings {
         self.font_size = FontSize::default();
         self.ui_zoom = UiZoom::default();
         self.corner_radius = CornerRadius::default();
+        self.animation_speed = AnimationSpeed::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -333,6 +383,56 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 mod tests {
     use super::{AppSettings, ThemePreference};
     use std::{fs, path::Path};
+
+    #[test]
+    fn animation_speed_persists_zero_and_positive_bounds_and_resets() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.animation_speed(), 100);
+        settings.set_animation_speed(0);
+        assert!(!settings.appearance_is_default());
+        settings.remember_source(&root.path().join("clip.mp4"));
+        for speed in [0, 1, 75, 200] {
+            settings.set_animation_speed(speed);
+            settings.save(&path).unwrap();
+            let (restored, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(restored, settings);
+        }
+        settings.set_animation_speed(201);
+        assert_eq!(settings.animation_speed(), 200);
+        settings.reset_appearance();
+        assert!(settings.appearance_is_default());
+        assert_eq!(settings.source_directory(), Some(root.path().to_owned()));
+    }
+
+    #[test]
+    fn missing_or_invalid_animation_speed_preserves_other_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for invalid in [
+            None,
+            Some(serde_json::json!(-1)),
+            Some(serde_json::json!(201)),
+            Some(serde_json::json!(256)),
+            Some(serde_json::json!(50.5)),
+            Some(serde_json::json!("50")),
+            Some(serde_json::json!(null)),
+        ] {
+            let mut json = serde_json::json!({"theme":"light", "ui_zoom":125, "corner_radius":8});
+            if let Some(value) = invalid {
+                json["animation_speed"] = value;
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.animation_speed(), 100);
+            assert_eq!(settings.ui_zoom(), 125);
+            assert_eq!(settings.corner_radius(), 8);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+        }
+    }
 
     #[test]
     fn corner_radius_round_trips_and_resets_independently() {
@@ -472,6 +572,7 @@ mod tests {
                 "font_size": 14,
                 "ui_zoom": 100,
                 "corner_radius": 4,
+                "animation_speed": 100,
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -596,6 +697,7 @@ mod tests {
             font_size: Default::default(),
             ui_zoom: Default::default(),
             corner_radius: Default::default(),
+            animation_speed: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };

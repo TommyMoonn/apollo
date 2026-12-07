@@ -220,12 +220,15 @@ struct ApolloRoot {
     _ui_zoom_subscription: Subscription,
     corner_radius_input: gpui::Entity<super::text_input::TextInput>,
     _corner_radius_subscription: Subscription,
+    animation_speed_input: gpui::Entity<super::text_input::TextInput>,
+    _animation_speed_subscription: Subscription,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
     // Dropping the root cancels its subscription and closes the wake receiver.
     _background_task: Task<()>,
     _appearance_subscription: Option<Subscription>,
+    _motion_subscription: Option<Subscription>,
 }
 
 impl ApolloRoot {
@@ -254,6 +257,7 @@ impl ApolloRoot {
         super::design::apply_font_size(preferences.font_size());
         super::design::apply_ui_zoom(preferences.ui_zoom());
         super::design::apply_corner_radius(preferences.corner_radius());
+        super::design::apply_motion(preferences.animation_speed(), cx.reduce_motion());
         let font_size_input = cx.new(|cx| {
             super::text_input::TextInput::new_stepper(
                 i16::from(preferences.font_size()),
@@ -305,6 +309,24 @@ impl ApolloRoot {
             |root, _, changed: &super::text_input::Changed, window, cx| {
                 if let Ok(radius) = changed.0.parse::<u8>() {
                     root.set_corner_radius_preference(radius, window, cx);
+                }
+            },
+        );
+        let animation_speed_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                i16::from(preferences.animation_speed()),
+                "Animation speed".to_owned(),
+                super::number::ANIMATION_SPEED_SPEC,
+                window,
+                cx,
+            )
+        });
+        let animation_speed_subscription = cx.subscribe_in(
+            &animation_speed_input,
+            window,
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(speed) = changed.0.parse::<u8>() {
+                    root.set_animation_speed_preference(speed, window, cx);
                 }
             },
         );
@@ -362,6 +384,8 @@ impl ApolloRoot {
             _ui_zoom_subscription: ui_zoom_subscription,
             corner_radius_input,
             _corner_radius_subscription: corner_radius_subscription,
+            animation_speed_input,
+            _animation_speed_subscription: animation_speed_subscription,
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -380,16 +404,24 @@ impl ApolloRoot {
             progress_wake,
             _background_task: task,
             _appearance_subscription: None,
+            _motion_subscription: None,
         };
         cx.set_window_appearance(native_window_appearance(root.core.settings.theme()));
-        let weak = cx.weak_entity();
-        root._appearance_subscription = Some(window.observe_window_appearance(move |_, app| {
-            let _ = weak.update(app, |root, cx| {
+        root._appearance_subscription =
+            Some(cx.observe_window_appearance(window, |root, window, cx| {
+                root.refresh_os_motion(window, cx);
                 if root.core.settings.theme() == ThemePreference::System {
                     cx.notify();
                 }
-            });
-        }));
+            }));
+        // Pinned GPUI does not expose SPI_SETCLIENTAREAANIMATION notifications.
+        // Recheck on activation instead of polling or subclassing the native window.
+        root._motion_subscription =
+            Some(cx.observe_window_activation(window, |root, window, cx| {
+                if window.is_window_active() {
+                    root.refresh_os_motion(window, cx);
+                }
+            }));
         root.retry_discovery();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -1796,13 +1828,8 @@ impl ApolloRoot {
             }))
             .when(self.core.discovery.is_pending(), |label| {
                 label.child(
-                    components::spinner(
-                        "upscale-encoder-check",
-                        "Checking encoders",
-                        palette,
-                        !cx.reduce_motion(),
-                    )
-                    .flex_shrink_0(),
+                    components::spinner("upscale-encoder-check", "Checking encoders", palette)
+                        .flex_shrink_0(),
                 )
             });
         let row = || {
@@ -2293,7 +2320,6 @@ impl ApolloRoot {
                 busy,
             },
             palette,
-            !cx.reduce_motion(),
         );
         // Equal flexible side columns center transport controls at wide widths. At narrow
         // widths the three groups reflow as separate rows instead of clipping the timestamp.
@@ -3474,12 +3500,40 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn set_animation_speed_preference(
+        &mut self,
+        speed: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_animation_speed(speed);
+        if self.core.settings == before {
+            return;
+        }
+        super::design::apply_motion(self.core.settings.animation_speed(), cx.reduce_motion());
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
+    fn refresh_os_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let reduced_motion = native::reduce_motion();
+        if cx.reduce_motion() != reduced_motion {
+            cx.set_reduce_motion(reduced_motion);
+            super::design::apply_motion(self.core.settings.animation_speed(), reduced_motion);
+            window.refresh();
+            cx.notify();
+        }
+    }
+
     fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.settings.appearance_is_default() {
             return;
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
+        super::design::apply_motion(self.core.settings.animation_speed(), cx.reduce_motion());
         super::design::apply_corner_radius(self.core.settings.corner_radius());
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
         super::design::apply_font_size(self.core.settings.font_size());
@@ -3573,6 +3627,13 @@ impl ApolloRoot {
             &self.corner_radius_input,
             cx,
         );
+        let animation_speed_row = numeric_row(
+            "Animation speed",
+            self.core.settings.animation_speed(),
+            "%",
+            &self.animation_speed_input,
+            cx,
+        );
         let requested = self.core.settings.typeface();
         let effective = super::design::effective_typeface();
         self.typeface_picker
@@ -3615,6 +3676,8 @@ impl ApolloRoot {
             .child(font_size_row)
             .child(ui_zoom_row)
             .child(corner_radius_row)
+            .child(animation_speed_row)
+            .children(cx.reduce_motion().then(|| components::inline_message("Windows reduced motion is enabled. Decorative animations are disabled.", palette)))
             .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
@@ -3848,12 +3911,9 @@ impl ApolloRoot {
                     palette,
                 )
             }
-            ExitState::Settling => components::centered_spinner(
-                "shutdown",
-                "Closing Apollo",
-                palette,
-                !cx.reduce_motion(),
-            ),
+            ExitState::Settling => {
+                components::centered_spinner("shutdown", "Closing Apollo", palette)
+            }
             ExitState::Failed => {
                 let mut exit = Button::new("acknowledge-close", "Exit", Tone::Standard);
                 exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, _| {
@@ -4019,7 +4079,6 @@ impl Render for ApolloRoot {
                 .update(cx, |picker, cx| picker.close(cx));
         }
         let landing = route == NavigationState::NoSource;
-        let animate = !cx.reduce_motion();
         let landing_error = landing
             && landing_content(&self.core) == LandingContent::Ready
             && self.core.source.error().is_some();
@@ -4027,12 +4086,9 @@ impl Render for ApolloRoot {
             NavigationState::NoSource => (
                 div().flex().justify_center().child(file_intake::wordmark()),
                 match landing_content(&self.core) {
-                    LandingContent::Inspecting => components::centered_spinner(
-                        "source-inspection",
-                        "Checking file",
-                        palette,
-                        animate,
-                    ),
+                    LandingContent::Inspecting => {
+                        components::centered_spinner("source-inspection", "Checking file", palette)
+                    }
                     LandingContent::ToolsUnavailable => self.discovery_view(palette, window, cx),
                     LandingContent::Ready => match self.core.source.error() {
                         Some(error) => components::centered_state(
@@ -4212,10 +4268,7 @@ impl Render for ApolloRoot {
                         shell::header(identity, Some(toolbar), palette),
                         batch::body(
                             batch,
-                            batch::BodyState {
-                                animate,
-                                interactive,
-                            },
+                            interactive,
                             palette,
                             window,
                             |id| {
@@ -4424,7 +4477,6 @@ impl Render for ApolloRoot {
                         },
                         palette,
                         window,
-                        animate,
                         |id, action| {
                             if !self.can_navigate() {
                                 return (ActionState::Disabled, None);
@@ -4579,7 +4631,6 @@ impl Render for ApolloRoot {
                     .and_then(|progress| progress.fraction),
             ),
             palette,
-            animate,
         );
         // Keep the queue indicator's footprint outside the route body, including when idle.
         let footer = div()

@@ -181,7 +181,7 @@ pub(crate) fn set_application_icon(window: &impl HasWindowHandle) -> Result<(), 
     Ok(())
 }
 
-/// Read the Windows animation preference once at startup. GPUI applies this to its animations.
+/// Read the Windows client-area animation preference. The UI refreshes it on native window activation.
 #[cfg(windows)]
 pub(crate) fn reduce_motion() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{

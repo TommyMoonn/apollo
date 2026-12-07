@@ -131,6 +131,7 @@ static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into(
 
 #[cfg(any(windows, test))]
 thread_local! {
+    static EFFECTIVE_MOTION: std::cell::Cell<MotionPolicy> = const { std::cell::Cell::new(MotionPolicy::resolve(crate::settings::DEFAULT_ANIMATION_SPEED, false)) };
     static EFFECTIVE_CORNER_RADIUS: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_CORNER_RADIUS) };
     static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_UI_ZOOM) };
     static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
@@ -443,9 +444,118 @@ pub const SURFACE_MOTION_MS: u64 = 120;
 pub const DETAIL_MOTION_MS: u64 = 110;
 pub const HOVER_MOTION_MS: u64 = 85;
 
+/// Decorative durations only; never use these for work, input or feedback timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MotionPolicy {
+    pub surface_ms: u64,
+    pub detail_ms: u64,
+    pub hover_ms: u64,
+    pub spinner_ms: u64,
+}
+
+impl MotionPolicy {
+    pub const fn resolve(speed: u8, reduced_motion: bool) -> Self {
+        Self {
+            surface_ms: motion_ms(SURFACE_MOTION_MS, 300, speed, reduced_motion),
+            detail_ms: motion_ms(DETAIL_MOTION_MS, 300, speed, reduced_motion),
+            hover_ms: motion_ms(HOVER_MOTION_MS, 300, speed, reduced_motion),
+            spinner_ms: motion_ms(SPINNER_CYCLE_MS, 2700, speed, reduced_motion),
+        }
+    }
+}
+
+const fn motion_ms(baseline: u64, maximum: u64, speed: u8, reduced_motion: bool) -> u64 {
+    if speed == 0 || reduced_motion {
+        return 0;
+    }
+    let duration = (baseline * 100).div_ceil(speed as u64);
+    if duration > maximum {
+        maximum
+    } else {
+        duration
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_motion(speed: u8, reduced_motion: bool) {
+    EFFECTIVE_MOTION.with(|current| current.set(MotionPolicy::resolve(speed, reduced_motion)));
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn effective_motion() -> MotionPolicy {
+    EFFECTIVE_MOTION.with(std::cell::Cell::get)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_policy_scales_duration_inversely_and_bounds_slow_motion() {
+        let default = MotionPolicy::resolve(100, false);
+        assert_eq!(
+            (
+                default.surface_ms,
+                default.detail_ms,
+                default.hover_ms,
+                default.spinner_ms
+            ),
+            (120, 110, 85, 900)
+        );
+        let fast = MotionPolicy::resolve(200, false);
+        assert_eq!(
+            (
+                fast.surface_ms,
+                fast.detail_ms,
+                fast.hover_ms,
+                fast.spinner_ms
+            ),
+            (60, 55, 43, 450)
+        );
+        let slow = MotionPolicy::resolve(50, false);
+        assert_eq!(
+            (
+                slow.surface_ms,
+                slow.detail_ms,
+                slow.hover_ms,
+                slow.spinner_ms
+            ),
+            (240, 220, 170, 1800)
+        );
+        let capped = MotionPolicy::resolve(1, false);
+        assert_eq!(
+            (
+                capped.surface_ms,
+                capped.detail_ms,
+                capped.hover_ms,
+                capped.spinner_ms
+            ),
+            (300, 300, 300, 2700)
+        );
+    }
+
+    #[test]
+    fn motion_policy_settles_when_disabled_and_restores_current_preference() {
+        apply_motion(0, false);
+        let disabled = effective_motion();
+        assert_eq!(
+            (
+                disabled.surface_ms,
+                disabled.detail_ms,
+                disabled.hover_ms,
+                disabled.spinner_ms
+            ),
+            (0, 0, 0, 0)
+        );
+        apply_motion(200, true);
+        assert_eq!(effective_motion(), disabled);
+        apply_motion(50, true);
+        assert_eq!(effective_motion(), disabled);
+        apply_motion(50, false);
+        assert_eq!(effective_motion().spinner_ms, 1800);
+        apply_motion(100, false);
+        assert_eq!(effective_motion().spinner_ms, 900);
+    }
 
     #[test]
     fn theme_resolution_respects_explicit_and_system_preferences() {

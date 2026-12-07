@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::design::{
-    METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole, checkbox_radius_px, radius_px, ui_px,
+    METRICS as M, Palette, TextRole, checkbox_radius_px, effective_motion, radius_px, ui_px,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,11 +246,9 @@ impl<'a> Button<'a> {
         );
         element = element.min_w(width.unwrap_or(ui_px(M.spinner_size + 2. * (padding + M.rule))));
         if busy {
-            return element.aria_description("In progress").child(spinner_icon(
-                "busy-icon",
-                foreground,
-                true,
-            ));
+            return element
+                .aria_description("In progress")
+                .child(spinner_icon("busy-icon", foreground));
         }
         let element = if let Some(icon) = icon_only {
             element.w(height).child(
@@ -792,22 +790,19 @@ impl AssetSource for Assets {
     }
 }
 
-/// The shared icon has a stable animation ID scoped to its owning element.
-/// GPUI also stops animation when the application enables reduced motion.
-pub(super) fn spinner_icon(
-    id: impl Into<ElementId>,
-    color: u32,
-    animate: bool,
-) -> gpui::AnyElement {
+/// Only the rotation changes; the static icon has the same size and meaning.
+fn spinner_icon(id: &'static str, color: u32) -> gpui::AnyElement {
     let icon = svg()
         .path(SPINNER_PATH)
         .size(ui_px(M.spinner_size))
         .flex_shrink_0()
         .text_color(rgba(color));
-    if animate {
+    let cycle = effective_motion().spinner_ms;
+    if cycle != 0 {
+        // A new duration gets a new animation state, not a stale phase from the old cycle.
         icon.with_animation(
-            id,
-            Animation::new(Duration::from_millis(SPINNER_CYCLE_MS)).repeat(),
+            (id, cycle),
+            Animation::new(Duration::from_millis(cycle)).repeat(),
             |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
         )
         .into_any_element()
@@ -817,12 +812,7 @@ pub(super) fn spinner_icon(
 }
 
 /// Render only for outstanding work. The name remains available to assistive technology.
-pub fn spinner(
-    id: impl Into<ElementId>,
-    label: &str,
-    palette: Palette,
-    animate: bool,
-) -> Stateful<Div> {
+pub fn spinner(id: impl Into<ElementId>, label: &str, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::ProgressIndicator)
@@ -833,18 +823,13 @@ pub fn spinner(
         .justify_center()
         .gap(ui_px(M.compact))
         .min_h(ui_px(M.compact_height))
-        .child(spinner_icon("spin", palette.foreground, animate))
+        .child(spinner_icon("spin", palette.foreground))
         .child(TextRole::Status.apply(div()).child(label.to_owned()))
 }
 
 /// Center first-content loading within the same flex region used by its ready view.
-pub fn centered_spinner(
-    id: impl Into<ElementId>,
-    label: &str,
-    palette: Palette,
-    animate: bool,
-) -> Div {
-    centered_content(spinner(id, label, palette, animate))
+pub fn centered_spinner(id: impl Into<ElementId>, label: &str, palette: Palette) -> Div {
+    centered_content(spinner(id, label, palette))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -889,12 +874,7 @@ pub(super) fn progress_track(
 }
 
 /// Allocate the same footprint for idle, waiting, indeterminate and determinate progress.
-pub fn progress(
-    id: impl Into<ElementId>,
-    state: ProgressState<'_>,
-    palette: Palette,
-    animate: bool,
-) -> Div {
+pub fn progress(id: impl Into<ElementId>, state: ProgressState<'_>, palette: Palette) -> Div {
     let region = div()
         .flex()
         .flex_col()
@@ -911,7 +891,7 @@ pub fn progress(
                 .child(label.to_owned()),
         ),
         ProgressState::Active { label, fraction } => match determinate_fraction(fraction) {
-            None => region.child(spinner(id, label, palette, animate)),
+            None => region.child(spinner(id, label, palette)),
             Some(fraction) => region.child(
                 div()
                     .flex()
