@@ -192,40 +192,7 @@ impl ApolloRoot {
         )
     }
 
-    pub(super) fn settings_header(
-        &self,
-        back: Stateful<Div>,
-        palette: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut appearance = Button::new("settings-tab-appearance", "Appearance", Tone::Quiet);
-        // Only implemented categories appear here. Activating the current tab
-        // explicitly returns to its top; background rerenders retain the offset.
-        appearance.state = ActionState::Selected(Box::new(cx.listener(|root, _, window, cx| {
-            if root.can_navigate() {
-                root.typeface_picker
-                    .update(cx, |picker, cx| picker.close(cx));
-                root.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                window.refresh();
-                cx.notify();
-            }
-        })));
-        let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule + 3.));
-        let named = appearance.measured_width_with(window.text_system(), Some(ActionIcon::Palette))
-            <= available;
-        let tab = if named {
-            appearance.render_leading_icon(ActionIcon::Palette, palette, window)
-        } else {
-            appearance.render_icon(ActionIcon::Palette, palette, window)
-        }
-        .role(gpui::Role::Tab)
-        .aria_selected(true);
-        let tabs = div()
-            .id("settings-tabs")
-            .role(gpui::Role::TabList)
-            .aria_label("Settings categories")
-            .child(components::segmented_selector([tab], palette));
+    pub(super) fn settings_header(&self, back: Stateful<Div>, palette: Palette) -> Div {
         shell::header(
             shell::header_row(
                 Some(back),
@@ -236,8 +203,69 @@ impl ApolloRoot {
                 div(),
                 palette,
             ),
-            Some(div().flex().w_full().min_w_0().justify_center().child(tabs)),
+            None,
             palette,
+        )
+    }
+
+    /// The strip is a sibling of the scroll viewport, not part of the header or
+    /// the scroll content. Return its leading clearance so the first row
+    /// starts below the floating control and can scroll underneath it.
+    pub(super) fn settings_tabs(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, gpui::Pixels) {
+        let mut appearance = Button::new("settings-tab-appearance", "Appearance", Tone::Quiet);
+        appearance.state = ActionState::Selected(Box::new(cx.listener(|root, _, window, cx| {
+            if root.can_navigate() {
+                root.typeface_picker
+                    .update(cx, |picker, cx| picker.close(cx));
+                root.settings_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                window.refresh();
+                cx.notify();
+            }
+        })));
+        let padding = ui_px(2. * M.rule);
+        let border = ui_px(M.rule);
+        let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+        let named_width =
+            appearance.measured_width_with(window.text_system(), Some(ActionIcon::Palette));
+        let clearance = appearance.minimum_height() + 2. * (padding + border) + ui_px(M.tight);
+        let tab = if named_width + 2. * (padding + border) <= available {
+            appearance.render_leading_icon(ActionIcon::Palette, palette, window)
+        } else {
+            appearance.render_icon(ActionIcon::Palette, palette, window)
+        }
+        .role(gpui::Role::Tab)
+        .aria_selected(true);
+        let strip = div()
+            .id("settings-tabs")
+            .role(gpui::Role::TabList)
+            .aria_label("Settings categories")
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(ui_px(M.tight))
+            .p(padding)
+            .rounded(radius_px())
+            .border(border)
+            .border_color(rgba(palette.border()))
+            .bg(rgba(palette.popover))
+            .shadow_md()
+            .occlude()
+            .child(tab);
+        (
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top_0()
+                .flex()
+                .justify_center()
+                .child(strip),
+            clearance,
         )
     }
 

@@ -4619,8 +4619,6 @@ impl Render for ApolloRoot {
                 self.settings_header(
                     back.render_icon(components::ActionIcon::Back, palette, window),
                     palette,
-                    window,
-                    cx,
                 ),
                 self.settings_surface(palette, window, cx),
                 div(),
@@ -4809,6 +4807,8 @@ impl Render for ApolloRoot {
             if entrance.running {
                 window.request_animation_frame();
             }
+            let overlay = matches!(route, NavigationState::Settings { .. })
+                .then(|| self.settings_tabs(palette, window, cx));
             shell::page(
                 header,
                 surface,
@@ -4824,6 +4824,7 @@ impl Render for ApolloRoot {
                     _ => None,
                 },
                 entrance,
+                overlay,
             )
         } else {
             self.entrance.settle();

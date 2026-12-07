@@ -1011,6 +1011,7 @@ mod tests {
                 "font_size": 14,
                 "ui_zoom": 100,
                 "corner_radius": 4,
+                "interface_density": "standard",
                 "animation_speed": 100,
                 "reduce_motion": "system",
                 "window_opacity": 100,

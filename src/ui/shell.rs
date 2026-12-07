@@ -106,8 +106,12 @@ pub fn page(
     whole_page_scroll: Rc<Cell<bool>>,
     retained_scroll: Option<&gpui::ScrollHandle>,
     entrance: EntranceFrame,
+    overlay: Option<(Div, gpui::Pixels)>,
 ) -> Stateful<Div> {
     let scroll_page = whole_page_scroll.get();
+    let overlay_inset = ui_px(M.tight);
+    let clearance = overlay.as_ref().map_or(px(0.), |(_, clearance)| *clearance);
+    let mut overlay = overlay.map(|(element, _)| element);
     let body = div()
         .id("shell-body")
         .flex_1()
@@ -115,7 +119,14 @@ pub fn page(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(body.flex_auto().flex_shrink_0().opacity(entrance.opacity));
+        .child(
+            body.flex_auto()
+                .flex_shrink_0()
+                .opacity(entrance.opacity)
+                .when(!scroll_page && clearance > px(0.), |body| {
+                    body.pt(clearance)
+                }),
+        );
     let body = if scroll_page {
         body.flex_auto().flex_shrink_0()
     } else {
@@ -123,12 +134,32 @@ pub fn page(
             .overflow_y_scroll()
             .when_some(retained_scroll, |body, handle| body.track_scroll(handle))
     };
+    // In normal mode the overlay sits at the top of the body viewport.
+    // Its leading clearance scrolls with the content, not the overlay.
+    let body_overlay = if scroll_page { None } else { overlay.take() };
+    let body = if let Some(strip) = body_overlay {
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(body)
+            .child(strip)
+            .into_any_element()
+    } else {
+        body.into_any_element()
+    };
     let has_footer = footer.is_some();
     let content = div()
         .flex()
         .flex_col()
         .w_full()
         .p(ui_px(M.inset))
+        .when(scroll_page && clearance > px(0.), |content| {
+            content.pt(ui_px(M.inset).max(clearance + overlay_inset))
+        })
         .gap(ui_px(M.related))
         .child(
             header
@@ -153,16 +184,29 @@ pub fn page(
                 + ui_px(2. * (M.inset + M.rule) + gaps * M.related);
             // Reserve enough space for two control rows and their spacing.
             let fallback = window.viewport_size().height - title_bar::height(window)
-                < chrome + 2. * components::control_height() + ui_px(M.related);
+                < chrome + 2. * components::control_height() + ui_px(M.related) + clearance;
             if whole_page_scroll.replace(fallback) != fallback {
                 window.defer(cx, |window, _| window.refresh());
             }
         });
     let page = div().id("shell-page").size_full();
     if scroll_page {
-        page.overflow_y_scroll()
+        let page = page
+            .overflow_y_scroll()
             .when_some(retained_scroll, |page, handle| page.track_scroll(handle))
-            .child(content.min_h_full())
+            .child(content.min_h_full());
+        // Short windows scroll the entire page. Leading clearance keeps the
+        // header reachable at the initial scroll position.
+        if let Some(strip) = overlay {
+            div()
+                .id("shell-overlay-page")
+                .relative()
+                .size_full()
+                .child(page)
+                .child(strip.top(overlay_inset))
+        } else {
+            page
+        }
     } else {
         page.child(content.h_full())
     }
