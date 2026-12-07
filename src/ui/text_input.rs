@@ -1,7 +1,8 @@
 //! Single-line native text input for operation filenames and numeric fields. GPUI owns IME delivery.
 use super::{
-    audio_mix::{GAIN_SPEC, NumberSpec},
+    audio_mix::GAIN_SPEC,
     design::{METRICS as M, Palette, TextRole},
+    number::NumberSpec,
 };
 use crate::audio_mix::model::TrackGain;
 use gpui::{
@@ -102,7 +103,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut input = Self::new(number_text(value), cx);
+        let mut input = Self::new(spec.format(value), cx);
         input.label = label;
         input.number = Some((value, spec));
         input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, window, cx| {
@@ -139,8 +140,8 @@ impl TextInput {
         }
     }
     fn restore_number(&mut self) {
-        if let Some((number, _)) = self.number {
-            let value = number_text(number);
+        if let Some((number, spec)) = self.number {
+            let value = spec.format(number);
             if self.content.as_ref() != value || self.marked.is_some() {
                 self.content = value.into();
                 self.cursor = self.content.len();
@@ -225,7 +226,7 @@ impl TextInput {
                 && value != previous
             {
                 self.number = Some((value, spec));
-                cx.emit(Changed(number_text(value)));
+                cx.emit(Changed(spec.format(value)));
             }
         } else if self.content != self.committed {
             self.committed = self.content.clone();
@@ -290,7 +291,7 @@ impl TextInput {
                     let next = spec.step_value(value + step);
                     if next != value {
                         self.number = Some((next, spec));
-                        cx.emit(Changed(number_text(next)));
+                        cx.emit(Changed(spec.format(next)));
                     }
                     self.restore_number();
                     window.notify_text_input_changed(&self.focus);
@@ -649,9 +650,6 @@ impl Element for InputLine {
         });
     }
 }
-fn number_text(value: i16) -> String {
-    format!("{:.1}", f64::from(value) / 10.)
-}
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -672,10 +670,10 @@ impl Render for TextInput {
             .when_some(self.number, |element, (_, spec)| {
                 element.aria_description(format!(
                     "{} to {} {}. Use Up and Down to adjust by {} or type a value.",
-                    number_text(spec.minimum),
-                    number_text(spec.maximum),
+                    spec.format(spec.minimum),
+                    spec.format(spec.maximum),
                     spec.unit,
-                    number_text(spec.step)
+                    spec.format(spec.step)
                 ))
             })
             .aria_value(self.content.clone())

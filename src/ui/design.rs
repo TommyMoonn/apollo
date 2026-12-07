@@ -78,6 +78,7 @@ static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into(
 
 #[cfg(any(windows, test))]
 thread_local! {
+    static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
     static EFFECTIVE_TYPEFACE: std::cell::RefCell<Arc<str>> =
         std::cell::RefCell::new(Arc::clone(&DEFAULT_FAMILY));
 }
@@ -96,6 +97,23 @@ pub fn effective_typeface() -> Arc<str> {
 #[cfg(any(windows, test))]
 fn set_effective_typeface(family: &str) {
     EFFECTIVE_TYPEFACE.with(|current| *current.borrow_mut() = family.into());
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_font_size(size: u8) {
+    EFFECTIVE_FONT_SIZE.with(|current| current.set(size));
+}
+
+fn font_scale() -> f32 {
+    #[cfg(any(windows, test))]
+    {
+        EFFECTIVE_FONT_SIZE
+            .with(|size| f32::from(size.get()) / f32::from(crate::settings::DEFAULT_FONT_SIZE))
+    }
+    #[cfg(not(any(windows, test)))]
+    {
+        1.
+    }
 }
 
 /// A UI family must provide all three upright role weights; do not mix faces
@@ -204,6 +222,11 @@ impl TextRole {
             Self::Control | Self::Status => (FONT_FAMILY, 500, 14., 20., true),
             Self::Secondary => (FONT_FAMILY, 400, 12., 16., false),
         };
+        let scale = if self == Self::Wordmark {
+            1.
+        } else {
+            font_scale()
+        };
         Typography {
             family: if family == WORDMARK_FAMILY {
                 std::sync::Arc::clone(&BRAND_FAMILY)
@@ -211,8 +234,8 @@ impl TextRole {
                 effective_typeface()
             },
             weight,
-            size,
-            line_height,
+            size: size * scale,
+            line_height: line_height * scale,
             tabular_numbers,
         }
     }
@@ -259,7 +282,7 @@ fn font_for_family(
 
 pub const SPINNER_CYCLE_MS: u64 = 900;
 
-/// Logical pixels; GPUI handles display scaling. Text-scale preferences arrive in U07.
+/// Logical geometry in pixels; GPUI handles display scaling. Font size changes typography only.
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
     pub inset: f32,
@@ -405,6 +428,39 @@ mod tests {
         }
         assert_eq!(brand, TextRole::Wordmark.resolve());
         assert_eq!(&*brand.family, "Fira Code");
+    }
+
+    #[test]
+    fn font_size_scales_non_brand_roles_without_changing_family_or_weight() {
+        let roles = [
+            TextRole::Wordmark,
+            TextRole::PageTitle,
+            TextRole::SectionHeading,
+            TextRole::Body,
+            TextRole::Control,
+            TextRole::Status,
+            TextRole::Secondary,
+        ];
+        set_effective_typeface("Installed");
+        let baseline = roles.map(TextRole::resolve);
+        for size in [12, 14, 20] {
+            apply_font_size(size);
+            for (role, base) in roles.into_iter().zip(&baseline) {
+                let actual = role.resolve();
+                let scale = if role == TextRole::Wordmark {
+                    1.
+                } else {
+                    f32::from(size) / 14.
+                };
+                assert_eq!(actual.family, base.family);
+                assert_eq!(actual.weight, base.weight);
+                assert_eq!(actual.tabular_numbers, base.tabular_numbers);
+                assert!((actual.size - base.size * scale).abs() < 0.001);
+                assert!((actual.line_height - base.line_height * scale).abs() < 0.001);
+            }
+        }
+        apply_font_size(14);
+        set_effective_typeface(FONT_FAMILY);
     }
 
     fn luminance(value: f64) -> f64 {

@@ -1,5 +1,9 @@
 use crate::audio_mix::draft::AudioMixDraft;
 
+#[cfg(any(windows, test))]
+use super::number::NumberSpec;
+use super::number::stepped_tenths;
+
 use std::{cell::Cell, collections::HashMap, ffi::OsString};
 
 use egui::{DragValue, Response, RichText, Sides, Ui, WidgetInfo, WidgetType};
@@ -256,46 +260,13 @@ pub(super) fn stepped_track_gain(tenths_db: i16) -> TrackGain {
     TrackGain::from_tenths_db(tenths_db)
 }
 
-/// Shared fixed-precision numeric field contract for mixer controls.
-#[cfg(any(windows, test))]
-#[derive(Clone, Copy)]
-pub(super) struct NumberSpec {
-    pub minimum: i16,
-    pub maximum: i16,
-    pub step: i16,
-    pub unit: &'static str,
-}
-#[cfg(any(windows, test))]
-impl NumberSpec {
-    pub fn step_value(self, tenths: i16) -> i16 {
-        stepped_tenths(tenths, self.step, self.minimum, self.maximum)
-    }
-    pub fn parse(self, text: &str) -> Option<i16> {
-        let text = text.trim();
-        let value = text
-            .strip_suffix(self.unit)
-            .unwrap_or(text)
-            .trim()
-            .parse::<f64>()
-            .ok()?;
-        if !value.is_finite() {
-            return None;
-        }
-        Some(
-            self.step_value(
-                (value * 10.)
-                    .clamp(f64::from(self.minimum), f64::from(self.maximum))
-                    .round() as i16,
-            ),
-        )
-    }
-}
 #[cfg(any(windows, test))]
 pub(super) const GAIN_SPEC: NumberSpec = NumberSpec {
     minimum: TrackGain::MIN.tenths_db(),
     maximum: TrackGain::MAX.tenths_db(),
     step: 5,
     unit: "dB",
+    whole_units: false,
 };
 #[cfg(any(windows, test))]
 pub(super) fn parse_track_gain(text: &str) -> Option<TrackGain> {
@@ -317,6 +288,7 @@ pub(super) const TARGET_FIELDS: [TargetField; 3] = [
             maximum: LoudnessTargets::MAX_INTEGRATED_LOUDNESS_TENTHS,
             step: 5,
             unit: "LUFS",
+            whole_units: false,
         },
         value: LoudnessTargets::integrated_loudness_tenths,
     },
@@ -327,6 +299,7 @@ pub(super) const TARGET_FIELDS: [TargetField; 3] = [
             maximum: LoudnessTargets::MAX_MAXIMUM_TRUE_PEAK_TENTHS,
             step: 1,
             unit: "dBTP",
+            whole_units: false,
         },
         value: LoudnessTargets::maximum_true_peak_tenths,
     },
@@ -337,6 +310,7 @@ pub(super) const TARGET_FIELDS: [TargetField; 3] = [
             maximum: LoudnessTargets::MAX_LOUDNESS_RANGE_TENTHS,
             step: 5,
             unit: "LU",
+            whole_units: false,
         },
         value: LoudnessTargets::loudness_range_tenths,
     },
@@ -488,10 +462,6 @@ fn normalization_target_control(
     }
 
     (response, tenths)
-}
-
-fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) -> i16 {
-    ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
 }
 
 pub(super) fn audio_mix_ready_feedback(error: &AudioMixValidationError) -> Option<&'static str> {

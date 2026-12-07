@@ -62,12 +62,48 @@ where
         .unwrap_or_default())
 }
 
+pub(crate) const MIN_FONT_SIZE: u8 = 12;
+pub(crate) const MAX_FONT_SIZE: u8 = 20;
+pub(crate) const DEFAULT_FONT_SIZE: u8 = 14;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct FontSize(u8);
+
+impl Default for FontSize {
+    fn default() -> Self {
+        Self(DEFAULT_FONT_SIZE)
+    }
+}
+
+impl FontSize {
+    fn parse(value: u8) -> Option<Self> {
+        (MIN_FONT_SIZE..=MAX_FONT_SIZE)
+            .contains(&value)
+            .then_some(Self(value))
+    }
+}
+
+fn deserialize_font_size<'de, D>(deserializer: D) -> Result<FontSize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(FontSize::parse)
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
     theme: ThemePreference,
     #[serde(default, deserialize_with = "deserialize_typeface")]
     typeface: TypefacePreference,
+    #[serde(default, deserialize_with = "deserialize_font_size")]
+    font_size: FontSize,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -96,14 +132,29 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn font_size(&self) -> u8 {
+        self.font_size.0
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_font_size(&mut self, size: u8) {
+        if let Some(size) = FontSize::parse(size) {
+            self.font_size = size;
+        }
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
-        self.theme == ThemePreference::default() && self.typeface == TypefacePreference::default()
+        self.theme == ThemePreference::default()
+            && self.typeface == TypefacePreference::default()
+            && self.font_size == FontSize::default()
     }
 
     #[cfg(any(windows, test))]
     pub(crate) fn reset_appearance(&mut self) {
         self.theme = ThemePreference::default();
         self.typeface = TypefacePreference::default();
+        self.font_size = FontSize::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -209,6 +260,7 @@ mod tests {
             serde_json::json!({
                 "theme": "dark",
                 "typeface": "Geist",
+                "font_size": 14,
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -244,6 +296,67 @@ mod tests {
     }
 
     #[test]
+    fn font_size_accepts_only_supported_whole_pixels_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.font_size(), 14);
+        for size in 12..=20 {
+            settings.set_font_size(size);
+            assert_eq!(settings.font_size(), size);
+        }
+        for invalid in [0, 11, 21, 255] {
+            settings.set_font_size(invalid);
+            assert_eq!(settings.font_size(), 20);
+        }
+        assert!(!settings.appearance_is_default());
+        settings.set_typeface("Switzer");
+        settings.set_theme(ThemePreference::Light);
+        settings.remember_source(&root.path().join("source.mp4"));
+        settings.remember_output(&root.path().join("output.mp4"));
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        restored.reset_appearance();
+        assert_eq!(restored.font_size(), 14);
+        assert!(restored.appearance_is_default());
+        assert_eq!(restored.source_directory().as_deref(), Some(root.path()));
+        assert_eq!(
+            restored.output_directory(Path::new("missing")).as_deref(),
+            Some(root.path())
+        );
+    }
+
+    #[test]
+    fn missing_or_invalid_font_size_preserves_other_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for invalid in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!(11)),
+            Some(serde_json::json!(21)),
+            Some(serde_json::json!(14.5)),
+            Some(serde_json::json!("18")),
+            Some(serde_json::json!(-1)),
+            Some(serde_json::json!(256)),
+        ] {
+            let mut stored = serde_json::json!({"typeface":"Switzer", "theme":"light", "last_source_directory":root.path()});
+            if let Some(invalid) = invalid {
+                stored["font_size"] = invalid;
+            }
+            fs::write(&path, stored.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.font_size(), 14);
+            assert_eq!(settings.typeface(), "Switzer");
+            assert_eq!(settings.theme(), ThemePreference::Light);
+            assert_eq!(settings.source_directory().as_deref(), Some(root.path()));
+        }
+    }
+
+    #[test]
     fn invalid_typeface_does_not_discard_valid_preferences() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
@@ -269,6 +382,7 @@ mod tests {
         let settings = AppSettings {
             theme: ThemePreference::default(),
             typeface: Default::default(),
+            font_size: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };
