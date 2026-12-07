@@ -19,6 +19,8 @@ pub(super) struct Settled;
 pub(super) struct TextInput {
     focus: FocusHandle,
     label: String,
+    placeholder: Option<SharedString>,
+    prominent_focus_border: bool,
     number: Option<(i16, NumberSpec)>,
     _blur_subscription: Option<gpui::Subscription>,
     settle_on_commit: bool,
@@ -43,6 +45,8 @@ impl TextInput {
         Self {
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
             label: "Filename stem".to_owned(),
+            placeholder: None,
+            prominent_focus_border: true,
             number: None,
             _blur_subscription: None,
             settle_on_commit: false,
@@ -62,6 +66,12 @@ impl TextInput {
         let mut input = Self::new(value, cx);
         input.label = label.to_owned();
         input
+    }
+    pub(super) fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = Some(placeholder.into());
+    }
+    pub(super) fn set_subtle_focus_border(&mut self) {
+        self.prominent_focus_border = false;
     }
     pub(super) fn new_timestamp(
         value: String,
@@ -550,6 +560,7 @@ impl Element for InputLine {
             None,
         );
         let cursor = line.x_for_index(input.cursor);
+        let placeholder = input.placeholder.clone();
         let scroll = input
             .scroll
             .min(cursor)
@@ -574,14 +585,42 @@ impl Element for InputLine {
                     rgba(palette.border()),
                 ));
             }
-            let _ = line.paint(
-                origin,
-                window.line_height(),
-                gpui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            if line.text.is_empty() {
+                if let Some(placeholder) = placeholder.filter(|placeholder| !placeholder.is_empty())
+                {
+                    let placeholder_len = placeholder.len();
+                    let placeholder_line = window.text_system().shape_line(
+                        placeholder,
+                        style.font_size.to_pixels(window.rem_size()),
+                        &[TextRun {
+                            len: placeholder_len,
+                            font: style.font(),
+                            color: rgba(palette.secondary()).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    );
+                    let _ = placeholder_line.paint(
+                        origin,
+                        window.line_height(),
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            } else {
+                let _ = line.paint(
+                    origin,
+                    window.line_height(),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
             if let Some(range) = marked {
                 window.paint_quad(fill(
                     Bounds::from_corners(
@@ -620,6 +659,11 @@ impl Render for TextInput {
             self.restore_number();
         }
         let palette = self.palette;
+        let focus_border = if self.prominent_focus_border {
+            palette.foreground
+        } else {
+            palette.border()
+        };
         TextRole::Control
             .apply(div())
             .id(if self.number.is_some() {
@@ -665,7 +709,7 @@ impl Render for TextInput {
                     .track_focus(&self.focus)
                     .tab_index(0)
                     .cursor(CursorStyle::IBeam)
-                    .focus(move |style| style.border_color(rgba(palette.foreground)))
+                    .focus(move |style| style.border_color(rgba(focus_border)))
                     .on_key_down(cx.listener(Self::key))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_move(cx.listener(Self::mouse_move))

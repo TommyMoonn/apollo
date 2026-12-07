@@ -45,14 +45,14 @@ mod view {
 
     use gpui::{
         Anchor, Bounds, Context, Entity, EventEmitter, FocusHandle, Pixels, Render, Role,
-        ScrollHandle, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
+        ScrollHandle, Subscription, Window, anchored, deferred, div, point, prelude::*, px, rgba,
     };
 
     use super::FamilyList;
     use crate::ui::{
         components::{self, ActionIcon, ActionState, Button, Tone},
-        design::{METRICS as M, Palette, TextRole},
-        dropdown::{menu_option, menu_panel},
+        design::{METRICS as M, Palette},
+        dropdown::menu_option,
         text_input::{Changed, TextInput},
     };
 
@@ -77,7 +77,12 @@ mod view {
 
     impl TypefacePicker {
         pub fn new(cx: &mut Context<Self>) -> Self {
-            let search = cx.new(|cx| TextInput::new_labeled(String::new(), "Search typefaces", cx));
+            let search = cx.new(|cx| {
+                let mut input = TextInput::new_labeled(String::new(), "Search typefaces", cx);
+                input.set_placeholder("Search fonts…");
+                input.set_subtle_focus_border();
+                input
+            });
             let subscription = cx.subscribe(&search, |picker, _, changed: &Changed, cx| {
                 picker.query.clone_from(&changed.0);
                 picker.highlighted = 0;
@@ -296,9 +301,22 @@ mod view {
                     !cx.reduce_motion(),
                 ));
             }
-            let mut menu = menu_panel("typeface-menu", palette)
+            let search_header = div()
+                .flex()
+                .flex_col()
+                .p(px(M.tight))
+                .child(self.search.clone());
+            let mut menu = div()
+                .id("typeface-menu")
+                .flex()
+                .flex_col()
                 .w(target.size.width)
-                .gap(px(M.tight))
+                .rounded(px(M.radius))
+                .border(px(M.rule))
+                .border_color(rgba(palette.border()))
+                .bg(rgba(palette.background))
+                .occlude()
+                .overflow_hidden()
                 .on_mouse_down_out(cx.listener(
                     move |picker, event: &gpui::MouseDownEvent, window, cx| {
                         if !bounds
@@ -309,9 +327,9 @@ mod view {
                         }
                     },
                 ))
-                .child(TextRole::Secondary.apply(div()).child("Search typefaces"))
-                .child(self.search.clone())
-                .child(results);
+                .child(search_header)
+                .child(components::separator(palette))
+                .child(results.p(px(M.tight)));
             if self.families.incomplete {
                 let mut retry = Button::new("retry-typefaces", "Retry", Tone::Standard);
                 if !self.loading {
