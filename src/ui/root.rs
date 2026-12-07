@@ -252,6 +252,10 @@ struct ApolloRoot {
     _ui_zoom_subscription: Subscription,
     corner_radius_input: gpui::Entity<super::text_input::TextInput>,
     _corner_radius_subscription: Subscription,
+    window_opacity_input: gpui::Entity<super::text_input::TextInput>,
+    _window_opacity_subscription: Subscription,
+    // The native renderer does not acknowledge transparency requests.
+    opacity_available: bool,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -344,6 +348,24 @@ impl ApolloRoot {
                 }
             },
         );
+        let window_opacity_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                i16::from(preferences.window_opacity()),
+                "Window opacity".to_owned(),
+                super::number::WINDOW_OPACITY_SPEC,
+                window,
+                cx,
+            )
+        });
+        let window_opacity_subscription = cx.subscribe_in(
+            &window_opacity_input,
+            window,
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(opacity) = changed.0.parse::<u8>() {
+                    root.set_window_opacity_preference(opacity, window, cx);
+                }
+            },
+        );
         let typeface_picker = cx.new(TypefacePicker::new);
         let typeface_subscription = cx.subscribe_in(
             &typeface_picker,
@@ -399,6 +421,10 @@ impl ApolloRoot {
             _ui_zoom_subscription: ui_zoom_subscription,
             corner_radius_input,
             _corner_radius_subscription: corner_radius_subscription,
+            window_opacity_input,
+            _window_opacity_subscription: window_opacity_subscription,
+            opacity_available: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
+                .is_ok_and(|value| value == "true" || value == "1"),
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -420,6 +446,7 @@ impl ApolloRoot {
             _motion_subscription: None,
         };
         cx.set_window_appearance(native_window_appearance(root.core.settings.theme()));
+        root.apply_window_background(window);
         root._appearance_subscription =
             Some(cx.observe_window_appearance(window, |root, window, cx| {
                 root.refresh_os_motion(window, cx);
@@ -3513,6 +3540,42 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn requested_background_opacity(&self) -> u8 {
+        if self.opacity_available {
+            self.core.settings.window_opacity()
+        } else {
+            settings::DEFAULT_WINDOW_OPACITY
+        }
+    }
+
+    fn apply_window_background(&self, window: &Window) {
+        let appearance = if self.requested_background_opacity() < 100 {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
+        window.set_background_appearance(appearance);
+    }
+
+    fn set_window_opacity_preference(
+        &mut self,
+        opacity: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_window_opacity(opacity);
+        if self.core.settings == before {
+            return;
+        }
+        if (before.window_opacity() == 100) != (self.core.settings.window_opacity() == 100) {
+            self.apply_window_background(window);
+        }
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
     fn set_animation_speed_preference(
         &mut self,
         speed: u8,
@@ -3568,6 +3631,7 @@ impl ApolloRoot {
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
+        self.apply_window_background(window);
         self.refresh_os_motion(window, cx);
         super::design::apply_corner_radius(self.core.settings.corner_radius());
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
@@ -3660,6 +3724,13 @@ impl ApolloRoot {
             self.core.settings.corner_radius(),
             "px",
             &self.corner_radius_input,
+            cx,
+        );
+        let window_opacity_row = numeric_row(
+            "Window opacity",
+            self.core.settings.window_opacity(),
+            "%",
+            &self.window_opacity_input,
             cx,
         );
         let motion_choices = [
@@ -3764,6 +3835,11 @@ impl ApolloRoot {
             .child(corner_radius_row)
             .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
             .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette)))
+            .child(window_opacity_row)
+            .children((!self.opacity_available).then(|| components::inline_message(
+                "Window opacity is unavailable with DirectComposition disabled. The window remains opaque.", palette)))
+            .children((self.opacity_available && self.core.settings.window_opacity() < 100).then(|| components::inline_message(
+                "Experimental: native transparency depends on Windows and graphics support.", palette)))
             .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
@@ -4029,10 +4105,12 @@ impl ApolloRoot {
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let opacity = self.requested_background_opacity();
         let palette = Palette::resolve(
             self.core.settings.theme(),
             window.appearance() == WindowAppearance::Light,
-        );
+        )
+        .for_window_opacity(opacity);
         let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
             None
         } else {
@@ -4819,7 +4897,7 @@ impl Render for ApolloRoot {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgba(palette.background))
+            .bg(rgba(palette.workspace_background(opacity)))
             .text_color(rgba(palette.foreground))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
                 if root.pending_batch_operation.is_some() {

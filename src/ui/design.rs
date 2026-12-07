@@ -82,6 +82,27 @@ impl Palette {
         }
     }
 
+    /// Only the workspace backing is translucent. Other surface roles keep their own fills.
+    #[cfg(any(windows, test))]
+    pub(crate) fn workspace_background(self, opacity: u8) -> u32 {
+        let alpha = (u32::from(opacity) * 255 + 50) / 100;
+        (self.background & 0xffffff00) | alpha.min(255)
+    }
+
+    /// Strengthen secondary labels on translucent backgrounds so they do not disappear
+    /// against a contrasting desktop. Keep the opaque surface colors unchanged.
+    #[cfg(any(windows, test))]
+    pub(crate) fn for_window_opacity(mut self, opacity: u8) -> Self {
+        if opacity < 100 {
+            self.secondary = if self.background == Self::DARK.background {
+                0xf5f5f5ff
+            } else {
+                0x242424ff
+            };
+        }
+        self
+    }
+
     pub const fn secondary(self) -> u32 {
         self.secondary
     }
@@ -851,6 +872,25 @@ mod tests {
         let a = luminance(composite(foreground, background));
         let b = luminance(background);
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn translucent_workspace_preserves_opaque_surfaces_and_text_contrast() {
+        for base in [Palette::DARK, Palette::LIGHT] {
+            assert_eq!(base.workspace_background(100), base.background);
+            assert_eq!(base.for_window_opacity(100), base);
+            let palette = base.for_window_opacity(60);
+            assert_eq!(palette.workspace_background(60) & 255, 153);
+            assert_eq!(palette.background, base.background);
+            assert_eq!(palette.control, base.control);
+            assert_eq!(palette.popover, base.popover);
+            assert_eq!(palette.foreground, base.foreground);
+            for desktop in [0x000000ff, 0xffffffff] {
+                let backing = composite(palette.workspace_background(60), desktop);
+                assert!(contrast(palette.foreground, backing) >= 4.5);
+                assert!(contrast(palette.secondary(), backing) >= 4.5);
+            }
+        }
     }
 
     #[test]

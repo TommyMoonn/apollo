@@ -164,6 +164,40 @@ where
         .unwrap_or_default())
 }
 
+pub(crate) const MIN_WINDOW_OPACITY: u8 = 60;
+pub(crate) const MAX_WINDOW_OPACITY: u8 = 100;
+pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct WindowOpacity(u8);
+
+impl Default for WindowOpacity {
+    fn default() -> Self {
+        Self(DEFAULT_WINDOW_OPACITY)
+    }
+}
+
+impl WindowOpacity {
+    fn parse(value: u8) -> Option<Self> {
+        (MIN_WINDOW_OPACITY..=MAX_WINDOW_OPACITY)
+            .contains(&value)
+            .then_some(Self(value))
+    }
+}
+
+fn deserialize_window_opacity<'de, D>(deserializer: D) -> Result<WindowOpacity, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(WindowOpacity::parse)
+        .unwrap_or_default())
+}
+
 pub(crate) const ANIMATION_SPEEDS: [u8; 4] = [50, 100, 150, 200];
 pub(crate) const DEFAULT_ANIMATION_SPEED: u8 = 100;
 
@@ -250,6 +284,8 @@ pub(crate) struct AppSettings {
     animation_speed: AnimationSpeed,
     #[serde(default, deserialize_with = "deserialize_reduce_motion")]
     reduce_motion: ReduceMotion,
+    #[serde(default, deserialize_with = "deserialize_window_opacity")]
+    window_opacity: WindowOpacity,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -336,6 +372,18 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn window_opacity(&self) -> u8 {
+        self.window_opacity.0
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_window_opacity(&mut self, opacity: u8) {
+        if let Some(opacity) = WindowOpacity::parse(opacity) {
+            self.window_opacity = opacity;
+        }
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.typeface == TypefacePreference::default()
@@ -344,6 +392,7 @@ impl AppSettings {
             && self.corner_radius == CornerRadius::default()
             && self.animation_speed == AnimationSpeed::default()
             && self.reduce_motion == ReduceMotion::default()
+            && self.window_opacity == WindowOpacity::default()
     }
 
     #[cfg(any(windows, test))]
@@ -355,6 +404,7 @@ impl AppSettings {
         self.corner_radius = CornerRadius::default();
         self.animation_speed = AnimationSpeed::default();
         self.reduce_motion = ReduceMotion::default();
+        self.window_opacity = WindowOpacity::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -447,6 +497,57 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 mod tests {
     use super::{AppSettings, ReduceMotion, ThemePreference};
     use std::{fs, path::Path};
+
+    #[test]
+    fn window_opacity_persists_and_resets_without_losing_directory_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.window_opacity(), 100);
+        settings.remember_source(&root.path().join("clip.mp4"));
+        for opacity in 60..=100 {
+            settings.set_window_opacity(opacity);
+            assert_eq!(settings.window_opacity(), opacity);
+        }
+        settings.set_window_opacity(65);
+        settings.set_window_opacity(59);
+        settings.set_window_opacity(101);
+        assert_eq!(settings.window_opacity(), 65);
+        assert!(!settings.appearance_is_default());
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        restored.reset_appearance();
+        assert!(restored.appearance_is_default());
+        assert_eq!(restored.window_opacity(), 100);
+        assert_eq!(restored.source_directory(), Some(root.path().to_owned()));
+    }
+
+    #[test]
+    fn invalid_or_missing_opacity_preserves_other_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for value in [
+            None,
+            Some(serde_json::json!(59)),
+            Some(serde_json::json!(101)),
+            Some(serde_json::json!(80.5)),
+            Some(serde_json::json!("80")),
+            Some(serde_json::json!(null)),
+        ] {
+            let mut json = serde_json::json!({"theme": "light", "ui_zoom": 125});
+            if let Some(value) = value {
+                json["window_opacity"] = value;
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.window_opacity(), 100);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+            assert_eq!(settings.ui_zoom(), 125);
+        }
+    }
 
     #[test]
     fn motion_preferences_persist_presets_and_reset() {
@@ -676,6 +777,7 @@ mod tests {
                 "corner_radius": 4,
                 "animation_speed": 100,
                 "reduce_motion": "system",
+                "window_opacity": 100,
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -802,6 +904,7 @@ mod tests {
             corner_radius: Default::default(),
             animation_speed: Default::default(),
             reduce_motion: Default::default(),
+            window_opacity: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };

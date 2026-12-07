@@ -78,13 +78,31 @@ pub(super) const CORNER_RADIUS_SPEC: NumberSpec = NumberSpec {
     unit: "px",
     whole_units: true,
 };
+#[cfg(any(windows, test))]
+pub(super) const WINDOW_OPACITY_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::MIN_WINDOW_OPACITY as i16,
+    maximum: crate::settings::MAX_WINDOW_OPACITY as i16,
+    step: 1,
+    unit: "%",
+    whole_units: true,
+};
 pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) -> i16 {
     ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+    use super::{CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC};
+
+    #[test]
+    fn opacity_edits_clamp_on_commit() {
+        assert_eq!(WINDOW_OPACITY_SPEC.parse_committed("60%"), Some(60));
+        assert_eq!(WINDOW_OPACITY_SPEC.parse_committed("59"), Some(60));
+        assert_eq!(WINDOW_OPACITY_SPEC.parse_committed("101"), Some(100));
+        assert_eq!(WINDOW_OPACITY_SPEC.parse_committed("75"), Some(75));
+        assert_eq!(WINDOW_OPACITY_SPEC.parse_committed("abc"), None);
+        assert_eq!(WINDOW_OPACITY_SPEC.parse("59"), None);
+    }
 
     #[test]
     fn radius_edits_accept_square_corners_and_clamp_to_supported_bounds() {
