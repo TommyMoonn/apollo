@@ -131,6 +131,7 @@ static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into(
 
 #[cfg(any(windows, test))]
 thread_local! {
+    static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_UI_ZOOM) };
     static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
     static EFFECTIVE_TYPEFACE: std::cell::RefCell<Arc<str>> =
         std::cell::RefCell::new(Arc::clone(&DEFAULT_FAMILY));
@@ -155,6 +156,29 @@ fn set_effective_typeface(family: &str) {
 #[cfg(any(windows, test))]
 pub(super) fn apply_font_size(size: u8) {
     EFFECTIVE_FONT_SIZE.with(|current| current.set(size));
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_ui_zoom(zoom: u8) {
+    EFFECTIVE_UI_ZOOM.with(|current| current.set(zoom));
+}
+
+/// App content scale only. Window coordinates and native DPI remain platform-owned.
+pub(super) fn zoom_scale() -> f32 {
+    #[cfg(any(windows, test))]
+    {
+        EFFECTIVE_UI_ZOOM.with(|zoom| f32::from(zoom.get()) / 100.)
+    }
+    #[cfg(not(any(windows, test)))]
+    {
+        1.
+    }
+}
+
+/// Convert baseline design geometry to effective logical pixels exactly once.
+#[cfg(windows)]
+pub(super) fn ui_px(value: f32) -> gpui::Pixels {
+    gpui::px(value * zoom_scale())
 }
 
 fn font_scale() -> f32 {
@@ -287,8 +311,8 @@ impl TextRole {
                 effective_typeface()
             },
             weight,
-            size: size * scale,
-            line_height: line_height * scale,
+            size: size * scale * zoom_scale(),
+            line_height: line_height * scale * zoom_scale(),
             tabular_numbers,
         }
     }
@@ -335,7 +359,8 @@ fn font_for_family(
 
 pub const SPINNER_CYCLE_MS: u64 = 900;
 
-/// Logical geometry in pixels; GPUI handles display scaling. Font size changes typography only.
+/// Baseline logical geometry at 100% zoom; `ui_px` resolves it for content.
+/// GPUI handles display scaling. Font size changes typography only.
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
     pub inset: f32,
@@ -514,6 +539,28 @@ mod tests {
         }
         apply_font_size(14);
         set_effective_typeface(FONT_FAMILY);
+    }
+
+    #[test]
+    fn zoom_scales_geometry_and_composes_with_font_size_once() {
+        for zoom in [80, 100, 150] {
+            apply_ui_zoom(zoom);
+            let factor = f32::from(zoom) / 100.;
+            assert_eq!(zoom_scale(), factor);
+            for font_size in [6, 14, 20, 72] {
+                apply_font_size(font_size);
+                let body = TextRole::Body.resolve();
+                let brand = TextRole::Wordmark.resolve();
+                assert!((body.size - f32::from(font_size) * factor).abs() < 0.001);
+                assert!(
+                    (body.line_height - 20. * f32::from(font_size) / 14. * factor).abs() < 0.001
+                );
+                assert_eq!(brand.size, 26. * factor);
+                assert_eq!(brand.line_height, 32. * factor);
+            }
+        }
+        apply_ui_zoom(100);
+        apply_font_size(14);
     }
 
     fn composite(ink: u32, background: u32) -> u32 {

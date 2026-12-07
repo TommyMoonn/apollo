@@ -6,7 +6,7 @@ use gpui::{Div, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 
 use super::{
     components::{self, ActionIcon, Button},
-    design::{METRICS as M, Palette, TextRole},
+    design::{METRICS as M, Palette, TextRole, ui_px},
     title_bar,
 };
 
@@ -21,7 +21,7 @@ pub fn navigation_actions(
         .flex_wrap()
         .justify_center()
         .items_center()
-        .gap(px(M.action_gap))
+        .gap(ui_px(M.action_gap))
         .child(queue.render(palette, window))
         .child(settings.render_icon(ActionIcon::Settings, palette, window))
 }
@@ -38,14 +38,15 @@ pub fn header_row(
 ) -> Div {
     let title = title.into();
     let title_height = TextRole::PageTitle.resolve().line_height;
-    let identity_height = title_height + M.tight + TextRole::Secondary.resolve().line_height;
+    let identity_height =
+        px(title_height + TextRole::Secondary.resolve().line_height) + ui_px(M.tight);
     let identity = div()
         .flex()
         .items_center()
-        .gap(px(M.compact))
+        .gap(ui_px(M.compact))
         .flex_1()
-        .min_w(px(M.header_identity_min_width))
-        .min_h(px(identity_height))
+        .min_w(ui_px(M.header_identity_min_width))
+        .min_h(identity_height)
         .children(back)
         .child(
             div()
@@ -54,7 +55,7 @@ pub fn header_row(
                 .flex_1()
                 .min_w_0()
                 .justify_center()
-                .gap(px(M.tight))
+                .gap(ui_px(M.tight))
                 .child(
                     div().flex().items_center().min_h(px(title_height)).child(
                         components::with_tooltip(
@@ -88,7 +89,7 @@ pub fn header_row(
         .flex_wrap()
         .w_full()
         .min_w_0()
-        .gap(px(M.related))
+        .gap(ui_px(M.related))
         .child(identity)
         .child(actions.flex_shrink_0().max_w_full().ml_auto())
 }
@@ -99,9 +100,9 @@ pub fn header(identity: Div, toolbar: Option<Div>, palette: Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(M.related))
+        .gap(ui_px(M.related))
         .child(identity)
-        .children(toolbar.map(|row| row.min_h(px(M.primary_height)).w_full().min_w_0()))
+        .children(toolbar.map(|row| row.min_h(ui_px(M.primary_height)).w_full().min_w_0()))
         .child(components::separator(palette))
 }
 
@@ -135,8 +136,8 @@ pub fn page(
         .flex()
         .flex_col()
         .w_full()
-        .p(px(M.inset))
-        .gap(px(M.related))
+        .p(ui_px(M.inset))
+        .gap(ui_px(M.related))
         .child(header.flex_shrink_0().w_full())
         .child(body)
         .child(footer.flex_shrink_0().w_full())
@@ -144,11 +145,12 @@ pub fn page(
             let [header, _, footer] = bounds.as_slice() else {
                 return;
             };
-            let chrome =
-                header.size.height + footer.size.height + px(2. * (M.inset + M.related + M.rule));
+            let chrome = header.size.height
+                + footer.size.height
+                + ui_px(2. * (M.inset + M.related + M.rule));
             // Reserve enough space for two control rows and their spacing.
             let fallback = window.viewport_size().height - title_bar::height(window)
-                < chrome + px(2. * M.primary_height + M.related);
+                < chrome + 2. * components::control_height() + ui_px(M.related);
             if whole_page_scroll.replace(fallback) != fallback {
                 window.defer(cx, |window, _| window.refresh());
             }

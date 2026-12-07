@@ -2,7 +2,7 @@
 use super::{
     audio_mix::GAIN_SPEC,
     components::{self, ActionIcon, ActionState, Button, Tone},
-    design::{METRICS as M, Palette, TextRole},
+    design::{METRICS as M, Palette, TextRole, ui_px},
     number::NumberSpec,
 };
 use crate::audio_mix::model::TrackGain;
@@ -60,7 +60,7 @@ impl TextInput {
             cursor: end,
             marked: None,
             layout: None,
-            scroll: px(0.),
+            scroll: ui_px(0.),
             selecting: false,
             enabled: true,
             palette: Palette::DARK,
@@ -198,7 +198,7 @@ impl TextInput {
                 self.anchor = self.cursor;
                 self.marked = None;
                 self.layout = None;
-                self.scroll = px(0.);
+                self.scroll = ui_px(0.);
             }
             self.committed = self.content.clone();
         }
@@ -212,7 +212,7 @@ impl TextInput {
             self.cursor = self.content.len();
             self.anchor = self.cursor;
             self.marked = None;
-            self.scroll = px(0.);
+            self.scroll = ui_px(0.);
             self.layout = None;
         }
         if !enabled {
@@ -606,13 +606,13 @@ impl Element for InputLine {
         let scroll = input
             .scroll
             .min(cursor)
-            .max(cursor - (bounds.size.width - px(2.)).max(px(0.)))
-            .max(px(0.))
-            .min((line.width() - bounds.size.width + px(2.)).max(px(0.)));
+            .max(cursor - (bounds.size.width - ui_px(2.)).max(ui_px(0.)))
+            .max(ui_px(0.))
+            .min((line.width() - bounds.size.width + ui_px(2.)).max(ui_px(0.)));
         let center_offset = if input.stepper {
-            ((bounds.size.width - line.width() - px(1.)) / 2.).max(px(0.))
+            ((bounds.size.width - line.width() - ui_px(1.)) / 2.).max(ui_px(0.))
         } else {
-            px(0.)
+            ui_px(0.)
         };
         let origin = point(bounds.left() - scroll + center_offset, bounds.top());
         let selection = input.selection();
@@ -727,13 +727,13 @@ impl Render for TextInput {
             .items_center()
             .min_w_0()
             .w_full()
-            .min_h(px(M.compact_height))
-            .px(px(M.compact))
-            .py(px(M.tight))
+            .min_h(ui_px(M.compact_height))
+            .px(ui_px(M.compact))
+            .py(ui_px(M.tight))
             .when(bordered, |element| {
                 element
-                    .border(px(M.rule))
-                    .rounded(px(M.radius))
+                    .border(ui_px(M.rule))
+                    .rounded(ui_px(M.radius))
                     .border_color(rgba(palette.border()))
                     .bg(rgba(palette.control))
             })
@@ -790,17 +790,17 @@ impl Render for TextInput {
                     input.step_number(true, window, cx);
                 })));
         }
-        let height = decrement.minimum_height() - px(2. * M.rule);
-        let width = px(48.).max(
+        let height = decrement.minimum_height() - ui_px(2. * M.rule);
+        let width = ui_px(48.).max(
             components::text_width(
                 window.text_system(),
                 TextRole::Control,
                 &spec.format(spec.maximum),
-            ) + px(2. * M.compact + 2.),
+            ) + ui_px(2. * M.compact + 2.),
         );
         let divider = || {
             div()
-                .w(px(M.rule))
+                .w(ui_px(M.rule))
                 .h(height)
                 .flex_shrink_0()
                 .bg(rgba(palette.separator()))
@@ -809,8 +809,8 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .rounded(px(M.radius))
-            .border(px(M.rule))
+            .rounded(ui_px(M.radius))
+            .border(ui_px(M.rule))
             .border_color(rgba(palette.border()))
             .bg(rgba(palette.control))
             .overflow_hidden()

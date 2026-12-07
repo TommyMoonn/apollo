@@ -96,6 +96,40 @@ where
         .unwrap_or_default())
 }
 
+pub(crate) const MIN_UI_ZOOM: u8 = 80;
+pub(crate) const MAX_UI_ZOOM: u8 = 150;
+pub(crate) const DEFAULT_UI_ZOOM: u8 = 100;
+pub(crate) const UI_ZOOM_STEP: u8 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct UiZoom(u8);
+
+impl Default for UiZoom {
+    fn default() -> Self {
+        Self(DEFAULT_UI_ZOOM)
+    }
+}
+
+impl UiZoom {
+    fn parse(value: u8) -> Option<Self> {
+        ((MIN_UI_ZOOM..=MAX_UI_ZOOM).contains(&value) && value.is_multiple_of(UI_ZOOM_STEP))
+            .then_some(Self(value))
+    }
+}
+
+fn deserialize_ui_zoom<'de, D>(deserializer: D) -> Result<UiZoom, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(UiZoom::parse)
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
@@ -104,6 +138,8 @@ pub(crate) struct AppSettings {
     typeface: TypefacePreference,
     #[serde(default, deserialize_with = "deserialize_font_size")]
     font_size: FontSize,
+    #[serde(default, deserialize_with = "deserialize_ui_zoom")]
+    ui_zoom: UiZoom,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -144,10 +180,23 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn ui_zoom(&self) -> u8 {
+        self.ui_zoom.0
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_ui_zoom(&mut self, zoom: u8) {
+        if let Some(zoom) = UiZoom::parse(zoom) {
+            self.ui_zoom = zoom;
+        }
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.typeface == TypefacePreference::default()
             && self.font_size == FontSize::default()
+            && self.ui_zoom == UiZoom::default()
     }
 
     #[cfg(any(windows, test))]
@@ -155,6 +204,7 @@ impl AppSettings {
         self.theme = ThemePreference::default();
         self.typeface = TypefacePreference::default();
         self.font_size = FontSize::default();
+        self.ui_zoom = UiZoom::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -235,6 +285,59 @@ mod tests {
     use std::{fs, path::Path};
 
     #[test]
+    fn zoom_validation_persistence_and_reset_are_independent_of_font_size() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.ui_zoom(), 100);
+        settings.set_font_size(24);
+        settings.set_theme(ThemePreference::Light);
+        settings.remember_source(&root.path().join("clip.mp4"));
+        for zoom in (80..=150).step_by(5) {
+            settings.set_ui_zoom(zoom);
+            assert_eq!(settings.ui_zoom(), zoom);
+            assert_eq!(settings.font_size(), 24);
+        }
+        for invalid in [0, 79, 81, 149, 151, 255] {
+            settings.set_ui_zoom(invalid);
+            assert_eq!(settings.ui_zoom(), 150);
+        }
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        restored.reset_appearance();
+        assert_eq!(restored.ui_zoom(), 100);
+        assert!(restored.appearance_is_default());
+        assert_eq!(restored.source_directory(), Some(root.path().to_owned()));
+    }
+
+    #[test]
+    fn missing_or_invalid_zoom_preserves_other_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        for invalid in [
+            None,
+            Some(serde_json::json!(79)),
+            Some(serde_json::json!(101)),
+            Some(serde_json::json!(155)),
+            Some(serde_json::json!("125")),
+            Some(serde_json::json!(null)),
+        ] {
+            let mut json = serde_json::json!({"theme":"light", "font_size":24});
+            if let Some(value) = invalid {
+                json["ui_zoom"] = value;
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            let (settings, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(settings.ui_zoom(), 100);
+            assert_eq!(settings.font_size(), 24);
+            assert_eq!(settings.theme(), ThemePreference::Light);
+        }
+    }
+
+    #[test]
     fn first_launch_and_independent_directories_round_trip() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("preferences/settings.json");
@@ -261,6 +364,7 @@ mod tests {
                 "theme": "dark",
                 "typeface": "Geist",
                 "font_size": 14,
+                "ui_zoom": 100,
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
@@ -383,6 +487,7 @@ mod tests {
             theme: ThemePreference::default(),
             typeface: Default::default(),
             font_size: Default::default(),
+            ui_zoom: Default::default(),
             last_source_directory: Some(source.join("missing-source")),
             last_output_directory: Some(source.join("missing-output")),
         };

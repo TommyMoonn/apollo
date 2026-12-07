@@ -3,12 +3,12 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Anchor, Bounds, Context, Div, ElementId, EventEmitter, FocusHandle, Pixels, Render, Role,
-    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px, rgba,
+    SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, rgba,
 };
 
 use super::{
     components::{self, ActionIcon, ActionState, Button, Tone},
-    design::{METRICS as M, Palette, TextRole},
+    design::{METRICS as M, Palette, TextRole, ui_px},
 };
 
 pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
@@ -16,9 +16,9 @@ pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
         .id(id)
         .flex()
         .flex_col()
-        .p(px(M.tight))
-        .rounded(px(M.radius))
-        .border(px(M.rule))
+        .p(ui_px(M.tight))
+        .rounded(ui_px(M.radius))
+        .border(ui_px(M.rule))
         .border_color(rgba(palette.border()))
         .bg(rgba(palette.popover))
         .occlude()
@@ -47,11 +47,11 @@ pub(super) fn menu_option(
             .w_full()
             .flex()
             .items_center()
-            .px(px(M.compact - M.rule))
-            .py(px(M.tight - M.rule))
-            .border(px(M.rule))
+            .px(ui_px(M.compact - M.rule))
+            .py(ui_px(M.tight - M.rule))
+            .border(ui_px(M.rule))
             .border_color(rgba(0))
-            .rounded(px(M.radius))
+            .rounded(ui_px(M.radius))
             .bg(rgba(if selected || highlighted {
                 palette.pressed()
             } else {
@@ -288,7 +288,7 @@ impl Render for Dropdown {
             deferred(
                 anchored()
                     .attach(target, Anchor::BottomLeft)
-                    .offset(point(px(0.), px(M.tight)))
+                    .offset(point(ui_px(0.), ui_px(M.tight)))
                     .child(menu),
             )
             .priority(1),

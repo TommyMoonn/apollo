@@ -7,7 +7,7 @@ use gpui::{
     WindowTextSystem, anchored, canvas, div, percentage, point, prelude::*, px, rgba, svg,
 };
 
-use super::design::{METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole};
+use super::design::{METRICS as M, Palette, SPINNER_CYCLE_MS, TextRole, ui_px};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -107,8 +107,7 @@ impl<'a> Button<'a> {
 
     /// Icon-only buttons are square; use this height when measuring their width.
     pub(super) fn minimum_height(&self) -> Pixels {
-        px(M.compact_height
-            .max(TextRole::Control.resolve().line_height + 2. * (M.tight + M.rule)))
+        control_height()
     }
 
     fn measured_width_with(&self, text: &WindowTextSystem, icon: Option<ActionIcon>) -> Pixels {
@@ -122,9 +121,9 @@ impl<'a> Button<'a> {
             self.label,
             self.alternate_labels,
             self.horizontal_padding(),
-        ) + px(icon_width))
-        .max(px(
-            M.spinner_size + 2. * (self.horizontal_padding() + M.rule)
+        ) + ui_px(icon_width))
+        .max(ui_px(
+            M.spinner_size + 2. * (self.horizontal_padding() + M.rule),
         ))
     }
 
@@ -180,7 +179,7 @@ impl<'a> Button<'a> {
         let width = (busy || !self.alternate_labels.is_empty())
             .then(|| self.measured_width_with(window.text_system(), icon));
         let vertical_padding = M.tight - if joined { M.rule } else { 0. };
-        let height = self.minimum_height() - px(if joined { 2. * M.rule } else { 0. });
+        let height = self.minimum_height() - ui_px(if joined { 2. * M.rule } else { 0. });
         let width = if icon_only.is_some() {
             Some(height)
         } else {
@@ -233,17 +232,17 @@ impl<'a> Button<'a> {
                 .justify_center()
                 .flex_shrink_0()
                 .min_h(height)
-                .px(px(padding))
-                .py(px(vertical_padding))
-                .rounded(px(M.radius))
+                .px(ui_px(padding))
+                .py(ui_px(vertical_padding))
+                .rounded(ui_px(M.radius))
                 // The focused border replaces the idle border; compensate padding to preserve size.
-                .border(px(M.rule))
+                .border(ui_px(M.rule))
                 .border_color(rgba(if quiet { 0 } else { border }))
                 .bg(rgba(background))
                 .text_color(rgba(foreground))
                 .whitespace_nowrap(),
         );
-        element = element.min_w(width.unwrap_or(px(M.spinner_size + 2. * (padding + M.rule))));
+        element = element.min_w(width.unwrap_or(ui_px(M.spinner_size + 2. * (padding + M.rule))));
         if busy {
             return element.aria_description("In progress").child(spinner_icon(
                 "busy-icon",
@@ -255,7 +254,7 @@ impl<'a> Button<'a> {
             element.w(height).child(
                 svg()
                     .path(icon.path())
-                    .size(px(16.))
+                    .size(ui_px(16.))
                     .flex_shrink_0()
                     .text_color(rgba(foreground)),
             )
@@ -263,7 +262,7 @@ impl<'a> Button<'a> {
             let glyph = |icon: ActionIcon| {
                 svg()
                     .path(icon.path())
-                    .size(px(M.icon_size))
+                    .size(ui_px(M.icon_size))
                     .flex_shrink_0()
                     .text_color(rgba(foreground))
             };
@@ -271,7 +270,7 @@ impl<'a> Button<'a> {
                 .when(icon.is_some() && !leading, |element| {
                     element.justify_between()
                 })
-                .when(leading, |element| element.gap(px(M.tight)))
+                .when(leading, |element| element.gap(ui_px(M.tight)))
                 .children(icon.filter(|_| leading).map(glyph))
                 .child(
                     div()
@@ -282,7 +281,7 @@ impl<'a> Button<'a> {
                 )
                 .children(
                     icon.filter(|_| !leading)
-                        .map(|icon| glyph(icon).ml(px(M.tight))),
+                        .map(|icon| glyph(icon).ml(ui_px(M.tight))),
                 )
         };
         let Some(click) = click else {
@@ -315,9 +314,9 @@ impl<'a> Button<'a> {
             });
         let focus_style = move |style: gpui::StyleRefinement| {
             style
-                .border(px(M.focus_width))
-                .px(px(padding - (M.focus_width - M.rule)))
-                .py(px(vertical_padding - (M.focus_width - M.rule)))
+                .border(ui_px(M.focus_width))
+                .px(ui_px(padding - (M.focus_width - M.rule)))
+                .py(ui_px(vertical_padding - (M.focus_width - M.rule)))
                 .border_color(rgba(if primary {
                     palette.background
                 } else {
@@ -362,8 +361,8 @@ pub(super) fn control_text_offset(window: &Window) -> Pixels {
     let size = px(typography.size);
     let font = typography.font();
     let cap_height = text.cap_height(text.resolve_font(&font), size);
-    if cap_height <= px(0.) {
-        return px(0.);
+    if cap_height <= ui_px(0.) {
+        return ui_px(0.);
     }
     let line = text.layout_line(
         "H",
@@ -379,7 +378,7 @@ pub(super) fn control_text_offset(window: &Window) -> Pixels {
         None,
     );
     // Leave enough padding for descenders and accents, even at large font sizes.
-    let limit = px(M.tight - M.rule);
+    let limit = ui_px(M.tight - M.rule);
     window.pixel_snap(((cap_height - line.ascent + line.descent) / 2.).clamp(-limit, limit))
 }
 
@@ -393,8 +392,8 @@ fn reserve_label_width(
         .chain(alternatives.iter().copied())
         // GPUI rounds intrinsic text width up to logical pixels.
         .map(|label| measure(label).ceil())
-        .fold(px(0.), |a, b| a.max(b))
-        + px(2. * (padding + M.rule))
+        .fold(ui_px(0.), |a, b| a.max(b))
+        + ui_px(2. * (padding + M.rule))
 }
 
 /// Icon and visible label share the regular action contract. Keep the label for keyboard and assistive access.
@@ -407,12 +406,19 @@ pub fn icon_action(
     button.render_with_icon(palette, window, Some(icon), None, false, false)
 }
 
+/// Shared minimum control height in effective logical pixels.
+pub(super) fn control_height() -> Pixels {
+    ui_px(M.compact_height)
+        .max(px(TextRole::Control.resolve().line_height) + ui_px(2. * (M.tight + M.rule)))
+}
+
 pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     div()
         .flex()
         .flex_wrap()
+        .max_w_full()
         .items_center()
-        .gap(px(M.compact))
+        .gap(ui_px(M.compact))
         .children(items)
 }
 
@@ -420,7 +426,7 @@ pub fn selectable_row(button: Button<'_>, palette: Palette, window: &Window) -> 
     button
         .render(palette, window)
         .w_full()
-        .min_h(px(M.row_height))
+        .min_h(ui_px(M.row_height))
         .justify_start()
 }
 
@@ -438,15 +444,15 @@ pub(super) fn section_header(
         .items_center()
         .justify_between()
         .flex_wrap()
-        .gap(px(M.compact))
-        .min_h(px(M.compact_height))
+        .gap(ui_px(M.compact))
+        .min_h(ui_px(M.compact_height))
         .child(
             heading(label)
                 .flex()
                 .items_center()
-                .min_h(px(M.compact_height)),
+                .min_h(ui_px(M.compact_height)),
         )
-        .child(div().flex().gap(px(M.compact)).children(actions))
+        .child(selector(actions).max_w_full())
 }
 
 #[derive(Clone, Copy)]
@@ -471,10 +477,10 @@ pub(super) fn track_choice(
     };
     let accessible = format!("{title}, {metadata}");
     let marker = div()
-        .size(px(16.))
+        .size(ui_px(16.))
         .flex_shrink_0()
-        .rounded(px(outer_radius))
-        .border_1()
+        .rounded(ui_px(outer_radius))
+        .border(ui_px(M.rule))
         .border_color(rgba(if selected {
             palette.foreground
         } else {
@@ -486,8 +492,8 @@ pub(super) fn track_choice(
         .when(selected, |marker| {
             marker.child(
                 div()
-                    .size(px(8.))
-                    .rounded(px(inner_radius))
+                    .size(ui_px(8.))
+                    .rounded(ui_px(inner_radius))
                     .bg(rgba(palette.foreground)),
             )
         });
@@ -502,12 +508,12 @@ pub(super) fn track_choice(
         })
         .flex()
         .items_center()
-        .gap(px(M.compact))
+        .gap(ui_px(M.compact))
         .min_w_0()
-        .rounded(px(M.radius))
-        .border_1()
+        .rounded(ui_px(M.radius))
+        .border(ui_px(M.rule))
         .border_color(rgba(0))
-        .p(px(M.compact))
+        .p(ui_px(M.compact))
         .child(marker)
         .child(
             div()
@@ -537,7 +543,7 @@ pub(super) fn track_choice(
 pub fn separator(palette: Palette) -> Div {
     div()
         .w_full()
-        .h(px(M.rule))
+        .h(ui_px(M.rule))
         .flex_shrink_0()
         .bg(rgba(palette.separator()))
 }
@@ -559,14 +565,14 @@ pub fn status(
         .flex()
         .items_center()
         .flex_shrink_0()
-        .gap(px(M.compact))
+        .gap(ui_px(M.compact))
         .whitespace_nowrap()
         .text_color(rgba(palette.foreground))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(M.tight))
+                .gap(ui_px(M.tight))
                 .children(icon.map(|icon| {
                     svg()
                         .path(match icon {
@@ -574,7 +580,7 @@ pub fn status(
                             StatusIcon::Failed => "icons/x.svg",
                             StatusIcon::Cancelled => "icons/minus.svg",
                         })
-                        .size(px(M.icon_size))
+                        .size(ui_px(M.icon_size))
                         .flex_shrink_0()
                         .text_color(rgba(palette.foreground))
                 }))
@@ -599,7 +605,7 @@ fn message_block(title: &str, message: &str, palette: Palette) -> Div {
         .flex_col()
         .w_full()
         .min_w_0()
-        .gap(px(M.related))
+        .gap(ui_px(M.related))
         .child(heading(title.to_owned()).text_color(rgba(palette.foreground)))
         .child(inline_message(message.to_owned(), palette))
 }
@@ -616,7 +622,7 @@ pub fn centered_content(content: impl IntoElement) -> Div {
         .min_w_0()
         .items_center()
         .justify_center()
-        .py(px(M.related))
+        .py(ui_px(M.related))
         .child(content)
 }
 
@@ -646,12 +652,12 @@ pub fn centered_state(
             .items_center()
             .w_full()
             .min_w_0()
-            .max_w(px(M.state_content_max_width))
-            .gap(px(M.compact))
+            .max_w(ui_px(M.state_content_max_width))
+            .gap(ui_px(M.compact))
             .child(
                 svg()
                     .path(path)
-                    .size(px(M.state_icon_size))
+                    .size(ui_px(M.state_icon_size))
                     .text_color(rgba(palette.secondary())),
             )
             .child(
@@ -660,7 +666,7 @@ pub fn centered_state(
                     .text_color(rgba(palette.foreground)),
             )
             .child(inline_message(message, palette).text_center())
-            .children(action.map(|action| div().mt(px(M.tight)).child(action))),
+            .children(action.map(|action| div().mt(ui_px(M.tight)).child(action))),
     )
 }
 
@@ -789,7 +795,7 @@ pub(super) fn spinner_icon(
 ) -> gpui::AnyElement {
     let icon = svg()
         .path(SPINNER_PATH)
-        .size(px(M.spinner_size))
+        .size(ui_px(M.spinner_size))
         .flex_shrink_0()
         .text_color(rgba(color));
     if animate {
@@ -819,8 +825,8 @@ pub fn spinner(
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(M.compact))
-        .min_h(px(M.compact_height))
+        .gap(ui_px(M.compact))
+        .min_h(ui_px(M.compact_height))
         .child(spinner_icon("spin", palette.foreground, animate))
         .child(TextRole::Status.apply(div()).child(label.to_owned()))
 }
@@ -866,7 +872,7 @@ pub(super) fn progress_track(
         .aria_min_numeric_value(0.)
         .aria_max_numeric_value(100.)
         .w_full()
-        .h(px(M.tight))
+        .h(ui_px(M.tight))
         .bg(rgba(palette.separator()))
         .child(
             div()
@@ -888,7 +894,7 @@ pub fn progress(
         .flex_col()
         .w_full()
         .flex_shrink_0()
-        .h(px(M.progress_height))
+        .h(ui_px(M.progress_height))
         .justify_center();
     match state {
         ProgressState::Idle => region,
@@ -904,7 +910,7 @@ pub fn progress(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(M.tight))
+                    .gap(ui_px(M.tight))
                     .w_full()
                     .child(
                         TextRole::Status
@@ -922,7 +928,7 @@ pub fn action_bar(palette: Palette, actions: impl IntoIterator<Item = Stateful<D
     div()
         .flex()
         .flex_col()
-        .gap(px(M.action_inset))
+        .gap(ui_px(M.action_inset))
         .child(separator(palette))
         .child(
             div()
@@ -930,8 +936,8 @@ pub fn action_bar(palette: Palette, actions: impl IntoIterator<Item = Stateful<D
                 .flex_wrap()
                 .items_center()
                 .justify_end()
-                .min_h(px(M.primary_height))
-                .gap(px(M.action_gap))
+                .min_h(ui_px(M.primary_height))
+                .gap(ui_px(M.action_gap))
                 .children(actions),
         )
 }
@@ -956,19 +962,19 @@ pub fn toggle_switch(
         palette.disabled()
     };
     let track = div()
-        .w(px(40.))
-        .h(px(22.))
+        .w(ui_px(40.))
+        .h(ui_px(22.))
         .flex_shrink_0()
         .rounded_full()
-        .border_1()
+        .border(ui_px(M.rule))
         .border_color(rgba(if on { ink } else { off_ink }))
         .bg(rgba(if on { ink } else { palette.control }))
         .flex()
         .items_center()
         .when(on, |track| track.justify_end())
         .when(!on, |track| track.justify_start())
-        .px(px(3.))
-        .child(div().size(px(14.)).rounded_full().bg(rgba(if on {
+        .px(ui_px(3.))
+        .child(div().size(ui_px(14.)).rounded_full().bg(rgba(if on {
             palette.background
         } else {
             off_ink
@@ -978,15 +984,15 @@ pub fn toggle_switch(
         .role(Role::Switch)
         .aria_label(label.to_owned())
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .w(px(48.))
-        .h(px(M.compact_height))
+        .w(ui_px(48.))
+        .h(ui_px(M.compact_height))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(M.radius))
+        .rounded(ui_px(M.radius))
         // Reserve focus geometry so neither the track nor the thumb moves on focus.
-        .border(px(M.focus_width))
+        .border(ui_px(M.focus_width))
         .border_color(rgba(0))
         .child(track);
     if let Some(click) = click {
@@ -1071,11 +1077,11 @@ impl gpui::Render for Tooltip {
     fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let content = self.0.borrow();
         let surface = div()
-            .max_w(px(340.).min(window.viewport_size().width))
-            .p(px(M.compact))
-            .rounded(px(M.radius))
+            .max_w(ui_px(340.).min(window.viewport_size().width))
+            .p(ui_px(M.compact))
+            .rounded(ui_px(M.radius))
             .bg(rgba(content.palette.popover))
-            .border(px(M.rule))
+            .border(ui_px(M.rule))
             .border_color(rgba(content.palette.border()))
             .child(
                 TextRole::Secondary
@@ -1088,7 +1094,7 @@ impl gpui::Render for Tooltip {
             anchored()
                 .anchor(Anchor::TopCenter)
                 .attach(bounds, Anchor::BottomCenter)
-                .offset(point(px(0.), px(M.tight)))
+                .offset(point(ui_px(0.), ui_px(M.tight)))
                 .child(surface)
                 .into_any_element()
         } else {
@@ -1149,7 +1155,7 @@ impl ConfirmationModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(M.focal))
+                .p(ui_px(M.focal))
                 .child(
                     div()
                         .id("confirmation-modal")
@@ -1158,17 +1164,17 @@ impl ConfirmationModal {
                         .aria_description(message.to_owned())
                         .tab_group()
                         .w_full()
-                        .max_w(px(M.state_content_max_width))
+                        .max_w(ui_px(M.state_content_max_width))
                         .max_h_full()
                         .overflow_y_scroll()
-                        .rounded(px(M.radius))
-                        .border(px(M.rule))
+                        .rounded(ui_px(M.radius))
+                        .border(ui_px(M.rule))
                         .border_color(rgba(palette.border()))
                         .bg(rgba(palette.popover))
-                        .p(px(M.focal))
+                        .p(ui_px(M.focal))
                         .flex()
                         .flex_col()
-                        .gap(px(M.focal))
+                        .gap(ui_px(M.focal))
                         .child(message_block(title, message, palette).flex_shrink_0())
                         .child(
                             div()
@@ -1177,7 +1183,7 @@ impl ConfirmationModal {
                                 .justify_end()
                                 .items_center()
                                 .flex_shrink_0()
-                                .gap(px(M.action_gap))
+                                .gap(ui_px(M.action_gap))
                                 .child(
                                     cancel
                                         .render(palette, window)
@@ -1205,7 +1211,7 @@ pub fn confirmation(
     div()
         .flex()
         .flex_col()
-        .gap(px(M.related))
+        .gap(ui_px(M.related))
         .w_full()
         .child(message_block(title, message, palette))
         .child(action_bar(palette, actions))
@@ -1235,19 +1241,19 @@ mod tests {
     #[test]
     fn reserved_width_uses_widest_complete_label_and_rounds_up() {
         let measure = |label: &str| match label {
-            "Open files" => px(61.2),
-            "Change file" => px(89.5),
-            "変更ファイル 🗂" => px(116.1),
+            "Open files" => ui_px(61.2),
+            "Change file" => ui_px(89.5),
+            "変更ファイル 🗂" => ui_px(116.1),
             _ => panic!("unexpected label"),
         };
         let alternatives = ["Open files", "Change file", "変更ファイル 🗂"];
         for label in alternatives {
             let width = reserve_label_width(label, &alternatives, M.related, measure);
-            assert_eq!(width, px(117. + 2. * (M.related + M.rule)));
+            assert_eq!(width, ui_px(117. + 2. * (M.related + M.rule)));
         }
         assert_eq!(
             reserve_label_width("Open files", &[], M.related, measure),
-            px(62. + 2. * (M.related + M.rule))
+            ui_px(62. + 2. * (M.related + M.rule))
         );
     }
 
@@ -1255,10 +1261,10 @@ mod tests {
     fn queue_label_reservation_is_stable_until_the_count_needs_more_space() {
         // Distinct sample widths exercise the reservation policy, not a particular font's metrics.
         let measure = |label: &str| match label {
-            "Queue" => px(40.3),
-            "Queue (1)" => px(60.8),
-            "Queue (99)" => px(69.4),
-            "Queue (1000)" => px(84.1),
+            "Queue" => ui_px(40.3),
+            "Queue (1)" => ui_px(60.8),
+            "Queue (99)" => ui_px(69.4),
+            "Queue (1000)" => ui_px(84.1),
             _ => panic!("unexpected label"),
         };
         let alternatives = ["Queue", "Queue (99)"];
@@ -1300,7 +1306,9 @@ mod tests {
             let mut button = Button::new("test", "Label", tone);
             let height = button.minimum_height();
             assert!(
-                height >= px(TextRole::Control.resolve().line_height + 2. * (M.tight + M.rule))
+                height
+                    >= (px(TextRole::Control.resolve().line_height)
+                        + ui_px(2. * (M.tight + M.rule)))
             );
             for state in [
                 ActionState::Busy,

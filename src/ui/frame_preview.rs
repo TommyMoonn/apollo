@@ -30,9 +30,9 @@ pub(super) mod view {
     use crate::frame_capture::model::FramePosition;
     use crate::ui::{
         components,
-        design::{METRICS as M, Palette, TextRole},
+        design::{METRICS as M, Palette, TextRole, ui_px},
     };
-    use gpui::{RenderImage, Window, div, img, prelude::*, px, rgba};
+    use gpui::{RenderImage, Window, div, img, prelude::*, rgba};
     use std::{collections::VecDeque, sync::Arc};
 
     pub(crate) struct PreviewOverlay<'a> {
@@ -104,15 +104,14 @@ pub(super) mod view {
             palette: Palette,
             animate: bool,
         ) -> gpui::Div {
-            let [minimum_width, minimum_height] = crate::ui::layout::FRAME_PREVIEW_MIN_STAGE_SIZE;
             let mut region = div()
                 .relative()
-                .w(px(bounds[0].max(minimum_width)))
-                .h(px(bounds[1].max(minimum_height)))
+                .w(ui_px(bounds[0]))
+                .h(ui_px(bounds[1]))
                 .flex_shrink_0()
-                .border(px(M.rule))
+                .border(ui_px(M.rule))
                 .border_color(rgba(palette.separator()))
-                .rounded(px(M.radius))
+                .rounded(ui_px(M.radius))
                 .overflow_hidden()
                 .bg(rgba(palette.background))
                 .flex()
@@ -130,11 +129,11 @@ pub(super) mod view {
                         TextRole::Secondary
                             .apply(div())
                             .absolute()
-                            .bottom(px(M.compact))
-                            .left(px(M.compact))
+                            .bottom(ui_px(M.compact))
+                            .left(ui_px(M.compact))
                             .bg(rgba(palette.background))
-                            .rounded(px(M.radius))
-                            .p(px(M.tight))
+                            .rounded(ui_px(M.radius))
+                            .p(ui_px(M.tight))
                             .text_color(rgba(palette.foreground))
                             .child(position.to_string()),
                     );
@@ -144,11 +143,11 @@ pub(super) mod view {
                         TextRole::Secondary
                             .apply(div())
                             .absolute()
-                            .bottom(px(M.compact))
-                            .right(px(M.compact))
+                            .bottom(ui_px(M.compact))
+                            .right(ui_px(M.compact))
                             .bg(rgba(palette.background))
-                            .rounded(px(M.radius))
-                            .p(px(M.tight))
+                            .rounded(ui_px(M.radius))
+                            .p(ui_px(M.tight))
                             .text_color(rgba(palette.foreground))
                             .child(format!("{width}×{height}")),
                     );
@@ -174,7 +173,7 @@ pub(super) mod view {
                     div()
                         .id("frame-work-status")
                         .absolute()
-                        .top(px(M.compact))
+                        .top(ui_px(M.compact))
                         .left_0()
                         .right_0()
                         .flex()
@@ -182,8 +181,8 @@ pub(super) mod view {
                         .child(
                             div()
                                 .bg(rgba(palette.background))
-                                .rounded(px(M.radius))
-                                .p(px(M.tight))
+                                .rounded(ui_px(M.radius))
+                                .p(ui_px(M.tight))
                                 .child(feedback),
                         ),
                 );

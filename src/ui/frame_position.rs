@@ -3,10 +3,10 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, CursorStyle, EventEmitter, FocusHandle, MouseButton, Pixels, Role, Window,
-    div, prelude::*, px, relative, rgba,
+    div, prelude::*, relative, rgba,
 };
 
-use super::design::{METRICS as M, Palette};
+use super::design::{METRICS as M, Palette, ui_px};
 use crate::{app::frame_capture::PositionSettle, frame_capture::model::FrameTimestamp};
 
 pub(super) struct Scrubbed(pub i64, pub PositionSettle);
@@ -97,34 +97,34 @@ impl Render for Scrubber {
             .aria_max_numeric_value(self.maximum as f64)
             .w_full()
             .min_w_0()
-            .h(px(M.compact_height))
+            .h(ui_px(M.compact_height))
             .flex()
             .items_center()
-            .px(px(M.compact))
-            .rounded(px(M.radius))
-            .border(px(M.rule))
+            .px(ui_px(M.compact))
+            .rounded(ui_px(M.radius))
+            .border(ui_px(M.rule))
             .border_color(rgba(0))
             .child(
                 div()
                     .relative()
                     .w_full()
-                    .h(px(M.tight))
-                    .rounded(px(M.tight))
+                    .h(ui_px(M.tight))
+                    .rounded(ui_px(M.tight))
                     .bg(rgba(palette.separator()))
                     .child(
                         div()
                             .h_full()
                             .w(relative(fraction))
-                            .rounded(px(M.tight))
+                            .rounded(ui_px(M.tight))
                             .bg(rgba(palette.secondary())),
                     )
                     .child(
                         div()
                             .absolute()
                             .left(relative(fraction))
-                            .top(px((M.tight - M.icon_size) / 2.))
-                            .ml(px(-M.icon_size / 2.))
-                            .size(px(M.icon_size))
+                            .top(ui_px((M.tight - M.icon_size) / 2.))
+                            .ml(ui_px(-M.icon_size / 2.))
+                            .size(ui_px(M.icon_size))
                             .rounded_full()
                             .bg(rgba(palette.foreground)),
                     ),

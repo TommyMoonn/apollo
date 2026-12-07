@@ -56,7 +56,7 @@ fn thumb_geometry(viewport: f64, max_scroll: f64, offset: f64) -> Option<(f64, f
         return None;
     }
     let height = (viewport * viewport / (viewport + max_scroll))
-        .max(18.)
+        .max(18. * f64::from(super::design::zoom_scale()))
         .min(viewport);
     let top = (-offset / max_scroll).clamp(0., 1.) * (viewport - height);
     Some((top, height))
@@ -70,13 +70,13 @@ mod view {
         Anchor, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
         ListSizingBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
         Render, Role, ScrollStrategy, Subscription, UniformListScrollHandle, Window, anchored,
-        canvas, deferred, div, fill, point, prelude::*, px, rgba, size, uniform_list,
+        canvas, deferred, div, fill, point, prelude::*, rgba, size, uniform_list,
     };
 
     use super::FamilyList;
     use crate::ui::{
         components::{self, ActionIcon, ActionState, Button, Tone},
-        design::{METRICS as M, Palette},
+        design::{METRICS as M, Palette, ui_px},
         dropdown::menu_option,
         text_input::{Changed, TextInput},
     };
@@ -294,8 +294,8 @@ mod view {
                     return;
                 };
                 let thumb = Bounds::new(
-                    point(bounds.right() - px(3.), bounds.top() + Pixels::from(top)),
-                    size(px(3.), Pixels::from(height)),
+                    point(bounds.right() - ui_px(3.), bounds.top() + Pixels::from(top)),
+                    size(ui_px(3.), Pixels::from(height)),
                 );
                 let hovered = bounds.contains(&window.mouse_position());
                 window.paint_quad(fill(
@@ -311,7 +311,7 @@ mod view {
                     let travel = viewport - height;
                     if travel > 0. {
                         let fraction = ((y - bounds.top() - grab).to_f64() / travel).clamp(0., 1.);
-                        handle.set_offset(point(px(0.), Pixels::from(-max_scroll * fraction)));
+                        handle.set_offset(point(ui_px(0.), Pixels::from(-max_scroll * fraction)));
                     }
                 };
                 let down_handle = handle.clone();
@@ -369,7 +369,7 @@ mod view {
         .top_0()
         .bottom_0()
         .right_0()
-        .w(px(8.))
+        .w(ui_px(8.))
     }
 
     impl Render for TypefacePicker {
@@ -392,7 +392,7 @@ mod view {
             let selector = div()
                 .relative()
                 .w_full()
-                .max_w(px(300.))
+                .max_w(ui_px(300.))
                 .min_w_0()
                 .child(trigger)
                 .on_children_prepainted({
@@ -420,7 +420,7 @@ mod view {
                 .aria_label("Available typefaces")
                 .flex()
                 .flex_col()
-                .p(px(M.tight));
+                .p(ui_px(M.tight));
             if !self.matches.is_empty() {
                 let list = uniform_list(
                     "typeface-options",
@@ -450,8 +450,8 @@ mod view {
                 )
                 .with_sizing_behavior(ListSizingBehavior::Infer)
                 .w_full()
-                .max_h(px(160.).min(window.viewport_size().height * 0.45))
-                .pr(px(8.))
+                .max_h(ui_px(160.).min(window.viewport_size().height * 0.45))
+                .pr(ui_px(8.))
                 .track_scroll(&self.scroll);
                 results = results.child(
                     div()
@@ -478,15 +478,15 @@ mod view {
             let search_header = div()
                 .flex()
                 .flex_col()
-                .px(px(M.tight))
+                .px(ui_px(M.tight))
                 .child(self.search.clone());
             let mut menu = div()
                 .id("typeface-menu")
                 .flex()
                 .flex_col()
                 .w(target.size.width)
-                .rounded(px(M.radius))
-                .border(px(M.rule))
+                .rounded(ui_px(M.radius))
+                .border(ui_px(M.rule))
                 .border_color(rgba(palette.border()))
                 .bg(rgba(palette.popover))
                 .occlude()
@@ -522,7 +522,7 @@ mod view {
                 deferred(
                     anchored()
                         .attach(target, Anchor::BottomLeft)
-                        .offset(point(px(0.), px(M.tight)))
+                        .offset(point(ui_px(0.), ui_px(M.tight)))
                         .child(menu),
                 )
                 .priority(1),

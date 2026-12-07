@@ -434,10 +434,10 @@ mod view {
     use super::*;
     use crate::ui::{
         components::{self, ActionIcon, ActionState, Button, StatusIcon, Tone},
-        design::{METRICS as M, Palette, TextRole},
+        design::{METRICS as M, Palette, TextRole, ui_px},
         shell,
     };
-    use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
+    use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, rgba};
 
     pub(crate) fn header(
         queue: &MediaQueue,
@@ -446,6 +446,7 @@ mod view {
         primary: Stateful<Div>,
         controls: Controls,
         palette: Palette,
+        window: &Window,
     ) -> Div {
         shell::header(
             shell::header_row(
@@ -459,18 +460,26 @@ mod view {
             Some(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(M.related))
+                    .gap(ui_px(M.related))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(M.compact))
+                            .gap(ui_px(M.compact))
                             .flex_1()
-                            .min_w_0()
+                            .min_w(
+                                (components::text_width(
+                                    window.text_system(),
+                                    TextRole::Status,
+                                    controls.status.label(),
+                                ) + ui_px(8. + M.compact))
+                                .min(window.viewport_size().width - ui_px(2. * (M.inset + M.rule))),
+                            )
                             .child(
                                 div()
-                                    .size(px(8.))
+                                    .size(ui_px(8.))
                                     .rounded_full()
                                     .flex_shrink_0()
                                     .bg(rgba(controls.status.color(palette))),
@@ -521,7 +530,7 @@ mod view {
                 .flex_auto()
                 .flex_shrink_0()
                 .w_full()
-                .gap(px(M.related))
+                .gap(ui_px(M.related))
                 .children(
                     action_error.map(|error| components::inline_message(error.to_owned(), palette)),
                 )
@@ -534,26 +543,26 @@ mod view {
                 ));
         }
         let measure_actions = |labels: &[&str]| {
-            labels.iter().fold(px(0.), |width, label| {
+            labels.iter().fold(ui_px(0.), |width, label| {
                 width
                     + Button::new("measure-queue-action", label, Tone::Standard)
                         .measured_width(window)
-                    + px(M.compact)
+                    + ui_px(M.compact)
             })
         };
         // Icon-only actions are square and share the standard button height.
         let icon_width = Button::new("measure-queue-icon", "Move up", Tone::Standard)
             .minimum_height()
-            + px(M.compact);
+            + ui_px(M.compact);
         let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
         let active_width = measure_actions(&["Cancel job"]);
         let status_width = ["Completed", "Failed", "Cancelled"]
             .into_iter()
             .map(|label| components::text_width(window.text_system(), TextRole::Status, label))
-            .fold(px(0.), Pixels::max)
-            + px(M.icon_size + M.tight);
+            .fold(ui_px(0.), Pixels::max)
+            + ui_px(M.icon_size + M.tight);
         let finished_width = status_width
-            + px(M.related)
+            + ui_px(M.related)
             + (measure_actions(&["Open"]) + icon_width).max(measure_actions(&[
                 FinishedAction::Details.label(),
                 FinishedAction::Retry.label(),
@@ -564,7 +573,8 @@ mod view {
                 Section::Waiting => waiting_width,
                 Section::Finished => finished_width,
             };
-            window.viewport_size().width < actions + px(2. * (M.inset + M.rule) + M.related + 140.)
+            window.viewport_size().width
+                < actions + ui_px(2. * (M.inset + M.rule) + M.related + 140.)
         };
         let mut active_cancel = active_cancel;
         div()
@@ -572,7 +582,7 @@ mod view {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(M.related))
+            .gap(ui_px(M.related))
             .children(
                 action_error.map(|error| components::inline_message(error.to_owned(), palette)),
             )
@@ -586,7 +596,7 @@ mod view {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(M.related))
+                            .gap(ui_px(M.related))
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
@@ -657,7 +667,7 @@ mod view {
                                             .flex_wrap()
                                             .items_center()
                                             .justify_end()
-                                            .gap(px(M.related))
+                                            .gap(ui_px(M.related))
                                             .child(components::status(
                                                 status_icon,
                                                 status(job, cancelling),
@@ -674,7 +684,7 @@ mod view {
                                 let mut content = div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(M.compact))
+                                    .gap(ui_px(M.compact))
                                     .when(index > 0, |row| {
                                         row.child(components::separator(palette))
                                     })
@@ -836,7 +846,7 @@ mod view {
         div()
             .flex()
             .flex_col()
-            .gap(px(M.tight))
+            .gap(ui_px(M.tight))
             .min_w_0()
             .child(components::inline_message(error.message(), palette))
             .children(
@@ -849,11 +859,11 @@ mod view {
                     .id(("queue-diagnostic", job.id().get()))
                     .w_full()
                     .min_w_0()
-                    .max_h(px(crate::ui::layout::DIAGNOSTIC_MAX_HEIGHT))
+                    .max_h(ui_px(crate::ui::layout::DIAGNOSTIC_MAX_HEIGHT))
                     .overflow_scroll()
-                    .border(px(M.rule))
+                    .border(ui_px(M.rule))
                     .border_color(rgba(palette.border()))
-                    .p(px(M.compact))
+                    .p(ui_px(M.compact))
                     .child(
                         TextRole::Secondary
                             .apply(div())
@@ -889,16 +899,16 @@ mod view {
             .flex()
             .flex_col()
             .w_full()
-            .min_h(px(M.progress_height))
+            .min_h(ui_px(M.progress_height))
             .justify_center();
         if !cancelling && let Some(fraction) = unsettled_fraction(fraction) {
             return region
-                .gap(px(M.tight))
+                .gap(ui_px(M.tight))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(M.compact))
+                        .gap(ui_px(M.compact))
                         .child(
                             TextRole::Secondary
                                 .apply(div())
@@ -932,7 +942,7 @@ mod view {
             div()
                 .flex()
                 .items_center()
-                .gap(px(M.related))
+                .gap(ui_px(M.related))
                 .child(
                     components::spinner("job-progress", label, palette, animate)
                         .justify_start()
@@ -982,7 +992,7 @@ mod view {
             .aria_description(destination_description)
             .flex()
             .items_center()
-            .gap(px(M.related))
+            .gap(ui_px(M.related))
             .min_w_0()
             .when(stacked, |row| row.flex_col().items_start().w_full())
             .child(
@@ -990,7 +1000,7 @@ mod view {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .gap(px(M.tight))
+                    .gap(ui_px(M.tight))
                     .when(stacked, |identity| identity.w_full())
                     .when(!stacked, |identity| identity.flex_1())
                     .child(components::with_tooltip(

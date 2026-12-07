@@ -1,9 +1,9 @@
 //! Source-first GPUI presentation. Actions are supplied by the root.
-use gpui::{Div, Stateful, div, prelude::*, px, rgba};
+use gpui::{Div, Stateful, div, prelude::*, rgba};
 
 use super::{
     components,
-    design::{METRICS as M, Palette, TextRole},
+    design::{METRICS as M, Palette, TextRole, ui_px},
 };
 
 pub fn wordmark() -> Div {
@@ -17,15 +17,15 @@ pub fn landing(open: Stateful<Div>, palette: Palette) -> Div {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .w_full()
-            .max_w(px(M.state_content_max_width))
+            .max_w(ui_px(M.state_content_max_width))
             .child(open)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .min_h(px(TextRole::Status.resolve().line_height))
+                    .min_h(gpui::px(TextRole::Status.resolve().line_height))
                     .text_color(rgba(palette.secondary()))
                     .child(
                         TextRole::Secondary

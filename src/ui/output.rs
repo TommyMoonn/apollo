@@ -1,10 +1,10 @@
 //! Shared filename and destination controls for GPUI operation forms.
 use super::{
     components,
-    design::{METRICS as M, Palette, TextRole},
+    design::{METRICS as M, Palette, TextRole, ui_px},
     text_input::TextInput,
 };
-use gpui::{Div, Entity, Stateful, Window, div, prelude::*, px};
+use gpui::{Div, Entity, Stateful, Window, div, prelude::*};
 use std::path::Path;
 
 pub(super) struct OutputRow<'a> {
@@ -41,12 +41,12 @@ impl OutputRow<'_> {
                     &format!(".{extension}"),
                 )
             })
-            .fold(px(0.), |a, b| a.max(b));
-        let narrow = window.viewport_size().width < px(560.);
+            .fold(ui_px(0.), |a, b| a.max(b));
+        let narrow = window.viewport_size().width < ui_px(560.);
         let filename = div()
             .flex()
             .items_center()
-            .gap(px(M.tight))
+            .gap(ui_px(M.tight))
             .min_w_0()
             .flex_1()
             .when(narrow, |row| row.w_full())
@@ -60,7 +60,7 @@ impl OutputRow<'_> {
             );
         let controls = div()
             .flex()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .w_full()
             .min_w_0()
             .when(narrow, |row| row.flex_col().items_start())
@@ -70,7 +70,7 @@ impl OutputRow<'_> {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(M.compact))
+                    .gap(ui_px(M.compact))
                     .min_w_0()
                     .flex_1()
                     .when(narrow, |row| row.flex_col().items_start().w_full())
@@ -80,7 +80,7 @@ impl OutputRow<'_> {
         div()
             .flex()
             .flex_col()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .w_full()
             .min_w_0()
             .child(components::section_header("Output", []))

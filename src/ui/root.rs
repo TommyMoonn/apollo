@@ -35,7 +35,7 @@ use crate::{
 use super::{
     DEFAULT_WINDOW_DIMENSIONS, MINIMUM_CONTENT_DIMENSIONS, batch,
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
-    design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY},
+    design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, ui_px},
     file_intake,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
     shell, title_bar,
@@ -216,6 +216,8 @@ struct ApolloRoot {
     _typeface_subscription: Subscription,
     font_size_input: gpui::Entity<super::text_input::TextInput>,
     _font_size_subscription: Subscription,
+    ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
+    _ui_zoom_subscription: Subscription,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -248,6 +250,7 @@ impl ApolloRoot {
         };
         super::design::apply_typeface(preferences.typeface(), cx.text_system());
         super::design::apply_font_size(preferences.font_size());
+        super::design::apply_ui_zoom(preferences.ui_zoom());
         let font_size_input = cx.new(|cx| {
             super::text_input::TextInput::new_stepper(
                 i16::from(preferences.font_size()),
@@ -263,6 +266,24 @@ impl ApolloRoot {
             |root, _, changed: &super::text_input::Changed, window, cx| {
                 if let Ok(size) = changed.0.parse::<u8>() {
                     root.set_font_size_preference(size, window, cx);
+                }
+            },
+        );
+        let ui_zoom_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                i16::from(preferences.ui_zoom()),
+                "UI zoom".to_owned(),
+                super::number::UI_ZOOM_SPEC,
+                window,
+                cx,
+            )
+        });
+        let ui_zoom_subscription = cx.subscribe_in(
+            &ui_zoom_input,
+            window,
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(zoom) = changed.0.parse::<u8>() {
+                    root.set_ui_zoom_preference(zoom, window, cx);
                 }
             },
         );
@@ -316,6 +337,8 @@ impl ApolloRoot {
             _typeface_subscription: typeface_subscription,
             font_size_input,
             _font_size_subscription: font_size_subscription,
+            ui_zoom_input,
+            _ui_zoom_subscription: ui_zoom_subscription,
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -1051,7 +1074,7 @@ impl ApolloRoot {
             .items_center()
             .justify_between()
             .flex_wrap()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .child(
                 TextRole::Secondary
                     .apply(div())
@@ -1064,13 +1087,13 @@ impl ApolloRoot {
                 MixerAction::ResetGains,
                 !controls.tracks.is_empty(),
             ));
-        let gain_width = px(super::theme::TRACK_GAIN_CONTROL_WIDTH).max(
+        let gain_width = ui_px(super::theme::TRACK_GAIN_CONTROL_WIDTH).max(
             components::text_width(window.text_system(), TextRole::Control, "-60.0")
                 + components::text_width(window.text_system(), TextRole::Secondary, "dB")
-                + px(2. * (M.compact + M.rule) + M.tight),
+                + ui_px(2. * (M.compact + M.rule) + M.tight),
         );
         let narrow = window.viewport_size().width
-            < (px(480.) + gain_width - px(super::theme::TRACK_GAIN_CONTROL_WIDTH));
+            < (ui_px(480.) + gain_width - ui_px(super::theme::TRACK_GAIN_CONTROL_WIDTH));
         let rows = controls
             .tracks
             .iter()
@@ -1110,7 +1133,7 @@ impl ApolloRoot {
                 let gain = div()
                     .flex()
                     .items_center()
-                    .gap(px(M.tight))
+                    .gap(ui_px(M.tight))
                     .w(gain_width)
                     .flex_shrink_0()
                     .child(div().flex_1().min_w_0().child(track.gain.clone()))
@@ -1118,23 +1141,25 @@ impl ApolloRoot {
                 div()
                     .id(("audio-track", id as usize))
                     .flex()
-                    .gap(px(M.compact))
-                    .pr(px(M.tight))
-                    .rounded(px(M.radius))
+                    .gap(ui_px(M.compact))
+                    .pr(ui_px(M.tight))
+                    .rounded(ui_px(M.radius))
                     .when(selected, |row| row.bg(rgba(palette.hover())))
                     .when(enabled, |row| {
                         row.hover(move |style| style.bg(rgba(palette.hover())))
                     })
-                    .when(narrow, |row| row.flex_col().items_start().pb(px(M.tight)))
+                    .when(narrow, |row| {
+                        row.flex_col().items_start().pb(ui_px(M.tight))
+                    })
                     .when(!narrow, |row| row.items_center())
                     .child(identity)
-                    .child(gain.when(narrow, |gain| gain.ml(px(M.compact))))
+                    .child(gain.when(narrow, |gain| gain.ml(ui_px(M.compact))))
             })
             .collect::<Vec<_>>();
         div()
             .flex()
             .flex_col()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .w_full()
             .min_w_0()
             .child(header)
@@ -1157,7 +1182,7 @@ impl ApolloRoot {
         div()
             .flex()
             .flex_col()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .w_full()
             .min_w_0()
             .child(components::section_header("Audio track", []))
@@ -1253,16 +1278,15 @@ impl ApolloRoot {
                 }
             })));
         }
-        let mut body =
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(M.compact))
-                .w_full()
-                .child(components::section_header(
-                    "Loudness normalization",
-                    [toggle],
-                ));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(ui_px(M.compact))
+            .w_full()
+            .child(components::section_header(
+                "Loudness normalization",
+                [toggle],
+            ));
         let controls = self
             .mixer_controls
             .as_ref()
@@ -1282,28 +1306,28 @@ impl ApolloRoot {
                         .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap(px(M.compact))
+                        .gap(ui_px(M.compact))
                         .child(TextRole::Control.apply(div()).child(field.label))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(M.tight))
+                                .gap(ui_px(M.tight))
                                 .child(
                                     div()
-                                        .w(px(70.).max(
+                                        .w(ui_px(70.).max(
                                             components::text_width(
                                                 window.text_system(),
                                                 TextRole::Control,
                                                 "-70.0",
-                                            ) + px(2. * (M.compact + M.rule)),
+                                            ) + ui_px(2. * (M.compact + M.rule)),
                                         ))
                                         .child(input.clone()),
                                 )
                                 .child(
                                     TextRole::Control
                                         .apply(div())
-                                        .w(px(38.).max(
+                                        .w(ui_px(38.).max(
                                             ["LUFS", "dBTP", "LU"]
                                                 .into_iter()
                                                 .map(|unit| {
@@ -1313,7 +1337,7 @@ impl ApolloRoot {
                                                         unit,
                                                     )
                                                 })
-                                                .fold(px(0.), |a, b| a.max(b)),
+                                                .fold(ui_px(0.), |a, b| a.max(b)),
                                         ))
                                         .child(field.spec.unit),
                                 ),
@@ -1359,7 +1383,7 @@ impl ApolloRoot {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(M.related))
+            .gap(ui_px(M.related))
             .w_full()
             .child(components::section_header("Resolution", []))
             .child(components::selector(
@@ -1395,7 +1419,7 @@ impl ApolloRoot {
                     }
                 }),
             ));
-        let narrow = window.viewport_size().width < px(480.);
+        let narrow = window.viewport_size().width < ui_px(480.);
         let mut text_error = None;
         if target.is_custom() {
             if self
@@ -1451,7 +1475,7 @@ impl ApolloRoot {
             body = body.child(
                 div()
                     .flex()
-                    .gap(px(M.related))
+                    .gap(ui_px(M.related))
                     .when(narrow, |row| row.flex_col())
                     .children(
                         ["Maximum width (px)", "Maximum height (px)"]
@@ -1465,7 +1489,7 @@ impl ApolloRoot {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(M.tight))
+                                    .gap(ui_px(M.tight))
                                     .flex_1()
                                     .min_w_0()
                                     .child(TextRole::Control.apply(div()).child(label))
@@ -1497,7 +1521,7 @@ impl ApolloRoot {
             .child(
                 div()
                     .flex()
-                    .gap(px(M.related))
+                    .gap(ui_px(M.related))
                     .when(narrow, |row| row.flex_col())
                     .children(
                         [
@@ -1513,7 +1537,7 @@ impl ApolloRoot {
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(M.tight))
+                                .gap(ui_px(M.tight))
                                 .child(
                                     TextRole::Secondary
                                         .apply(div())
@@ -1640,13 +1664,13 @@ impl ApolloRoot {
         let mut quality = div()
             .flex()
             .items_center()
-            .gap(px(M.compact))
-            .min_h(px(M.compact_height));
+            .gap(ui_px(M.compact))
+            .min_h(ui_px(M.compact_height));
         let mut quality_error = None;
         let mut quality_label = div()
             .flex()
             .items_center()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .child(TextRole::Control.apply(div()).child("Quality"));
         if let EncodingState::Ready(encoder) = &state {
             let backend = encoder.backend;
@@ -1714,11 +1738,11 @@ impl ApolloRoot {
                 palette,
             ));
             quality = quality
-                .child(div().w(px(70.)).child(field.input.clone()))
+                .child(div().w(ui_px(70.)).child(field.input.clone()))
                 .child(
                     TextRole::Control
                         .apply(div())
-                        .w(px(30.).max(components::text_width(
+                        .w(ui_px(30.).max(components::text_width(
                             window.text_system(),
                             TextRole::Control,
                             unit,
@@ -1738,7 +1762,7 @@ impl ApolloRoot {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .min_w_0()
             .child(TextRole::Control.apply(div()).child("Encoder"))
             .children(recommendation.map(|backend| {
@@ -1763,15 +1787,15 @@ impl ApolloRoot {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(M.compact))
-                .min_h(px(M.compact_height))
+                .gap(ui_px(M.compact))
+                .min_h(ui_px(M.compact_height))
                 .flex_wrap()
         };
         let ready = domain_ready && quality_error.is_none();
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .w_full()
             .min_w_0()
             .child(components::section_header("Encoding", []))
@@ -2210,8 +2234,10 @@ impl ApolloRoot {
             scrubber.sync(value, maximum, enabled, palette)
         });
         // Reserve source geometry independently of the accepted image dimensions.
-        let preview_width =
-            (f32::from(window.viewport_size().width) - M.inset * 2. - M.related).max(1.);
+        let preview_width = (f32::from(window.viewport_size().width) / super::design::zoom_scale()
+            - M.inset * 2.
+            - M.related)
+            .max(1.);
         let preview_size =
             super::layout::live_preview_size(preview_width, [width as usize, height as usize]);
         let busy = if self.core.frame_work.copy_active() {
@@ -2231,10 +2257,14 @@ impl ApolloRoot {
         } else {
             None
         };
+        let [minimum_width, minimum_height] = super::layout::FRAME_PREVIEW_MIN_STAGE_SIZE;
         let preview = self.frame_preview.render(
             &editor.preview,
             editor.valid_position(media),
-            [preview_size.x, preview_size.y],
+            [
+                preview_size.x.max(minimum_width).min(preview_width),
+                preview_size.y.max(minimum_height),
+            ],
             super::frame_preview::view::PreviewOverlay {
                 dimensions: video.width.zip(video.height),
                 busy,
@@ -2245,20 +2275,18 @@ impl ApolloRoot {
         // Equal flexible side columns center transport controls at wide widths. At narrow
         // widths the three groups reflow as separate rows instead of clipping the timestamp.
         let transport_width = preview_width.min(super::layout::FRAME_TRANSPORT_MAX_WIDTH);
-        let timestamp_width = px(super::layout::FRAME_POSITION_EDITOR_WIDTH).max(
+        let timestamp_width = ui_px(super::layout::FRAME_POSITION_EDITOR_WIDTH).max(
             components::text_width(window.text_system(), TextRole::Control, "00:00:00.000")
-                + px(2. * (M.compact + M.rule)),
+                + ui_px(2. * (M.compact + M.rule)),
         );
         let duration_label = duration.map_or_else(
             || "Duration unknown".to_owned(),
             |duration| format!("/ {}", format_duration(duration)),
         );
         let time_width = timestamp_width
-            + px(M.compact)
+            + ui_px(M.compact)
             + components::text_width(window.text_system(), TextRole::Control, &duration_label);
-        let control_height = px(M
-            .compact_height
-            .max(TextRole::Control.resolve().line_height + 2. * (M.tight + M.rule)));
+        let control_height = components::control_height();
         let mut step_button = Button::new(
             "measure-frame-step",
             STEP_LABELS[step_index],
@@ -2266,22 +2294,22 @@ impl ApolloRoot {
         );
         step_button.alternate_labels = &STEP_LABELS;
         let step_width = step_button.measured_width(window)
-            + px(M.icon_size + M.tight)
+            + ui_px(M.icon_size + M.tight)
             + components::text_width(window.text_system(), TextRole::Secondary, "Step")
-            + px(M.compact)
+            + ui_px(M.compact)
             + if custom_selected {
-                px(64. + M.compact)
+                ui_px(64. + M.compact)
             } else {
-                px(0.)
+                ui_px(0.)
             };
         let wide = transport_width >= super::layout::FRAME_TRANSPORT_INLINE_MIN_WIDTH
-            && px(transport_width)
-                >= 2. * time_width.max(step_width) + 5. * control_height + px(6. * M.compact);
+            && ui_px(transport_width)
+                >= 2. * time_width.max(step_width) + 5. * control_height + ui_px(6. * M.compact);
         let time = div()
             .flex()
             .when(!wide, |row| row.flex_wrap().justify_center().max_w_full())
             .items_center()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .flex_shrink_0()
             .when(wide, |row| row.flex_1().min_w_0())
             .child(
@@ -2299,9 +2327,10 @@ impl ApolloRoot {
             );
         let transport = div()
             .flex()
+            .when(!wide, |row| row.flex_wrap().max_w_full())
             .items_center()
             .justify_center()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .flex_shrink_0()
             .child(previous_quick)
             .child(previous)
@@ -2312,8 +2341,9 @@ impl ApolloRoot {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(M.compact))
+            .gap(ui_px(M.compact))
             .flex_shrink_0()
+            .when(!wide, |row| row.flex_wrap().justify_center().max_w_full())
             .when(wide, |row| row.flex_1().min_w_0())
             .child(
                 TextRole::Secondary
@@ -2324,7 +2354,7 @@ impl ApolloRoot {
             .child(controls.step.clone())
             .children(custom_selected.then(|| {
                 div()
-                    .w(px(64.))
+                    .w(ui_px(64.))
                     .flex_shrink_0()
                     .child(controls.custom_step.clone())
             }));
@@ -2333,16 +2363,16 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(M.related))
+            .gap(ui_px(M.related))
             .child(preview)
             .child(
                 div().flex().justify_center().w_full().child(
                     div()
                         .w_full()
-                        .max_w(px(super::layout::FRAME_TRANSPORT_MAX_WIDTH))
+                        .max_w(ui_px(super::layout::FRAME_TRANSPORT_MAX_WIDTH))
                         .flex()
                         .flex_col()
-                        .gap(px(M.compact))
+                        .gap(ui_px(M.compact))
                         .children((maximum > 0).then(|| controls.scrubber.clone()))
                         .child(
                             div()
@@ -2350,7 +2380,7 @@ impl ApolloRoot {
                                 .items_center()
                                 .justify_between()
                                 .when(!wide, |row| row.flex_col().justify_center())
-                                .gap(px(M.compact))
+                                .gap(ui_px(M.compact))
                                 .child(time)
                                 .child(transport)
                                 .child(selector),
@@ -2571,7 +2601,7 @@ impl ApolloRoot {
             Operation::VideoUpscale => 0,
         };
         let timestamp = edit.frame_capture.timestamp_text().to_owned();
-        let mut body = div().flex().flex_col().gap(px(M.related)).w_full();
+        let mut body = div().flex().flex_col().gap(ui_px(M.related)).w_full();
         let mut ready = true;
         match operation {
             Operation::AudioMix => {
@@ -2995,7 +3025,7 @@ impl ApolloRoot {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(M.related))
+            .gap(ui_px(M.related))
             .w_full()
             .min_w_0()
             .children(mixer_sections.into_iter().flatten())
@@ -3392,12 +3422,25 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn set_ui_zoom_preference(&mut self, zoom: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_ui_zoom(zoom);
+        if self.core.settings == before {
+            return;
+        }
+        super::design::apply_ui_zoom(self.core.settings.ui_zoom());
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
     fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.settings.appearance_is_default() {
             return;
         }
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
+        super::design::apply_ui_zoom(self.core.settings.ui_zoom());
         super::design::apply_font_size(self.core.settings.font_size());
         super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
         cx.set_window_appearance(native_window_appearance(ThemePreference::Dark));
@@ -3443,29 +3486,45 @@ impl ApolloRoot {
             })));
         }
 
-        self.font_size_input.update(cx, |input, _| {
-            input.sync_number(
-                i16::from(self.core.settings.font_size()),
-                true,
-                palette,
-                window,
-            )
-        });
-        let font_size_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(M.related))
-            .child(TextRole::Body.apply(div()).child("Font size"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(M.tight))
-                    .child(self.font_size_input.clone())
-                    .child(TextRole::Control.apply(div()).child("px")),
-            );
+        let numeric_row = |label: &'static str,
+                           value: u8,
+                           unit: &'static str,
+                           input: &gpui::Entity<super::text_input::TextInput>,
+                           cx: &mut Context<Self>| {
+            input.update(cx, |input, _| {
+                input.sync_number(i16::from(value), true, palette, window);
+            });
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(ui_px(M.related))
+                .child(TextRole::Body.apply(div()).child(label))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(ui_px(M.tight))
+                        .child(input.clone())
+                        .child(TextRole::Control.apply(div()).child(unit)),
+                )
+        };
+        let font_size_row = numeric_row(
+            "Font size",
+            self.core.settings.font_size(),
+            "px",
+            &self.font_size_input,
+            cx,
+        );
+        let ui_zoom_row = numeric_row(
+            "UI zoom",
+            self.core.settings.ui_zoom(),
+            "%",
+            &self.ui_zoom_input,
+            cx,
+        );
         let requested = self.core.settings.typeface();
         let effective = super::design::effective_typeface();
         self.typeface_picker
@@ -3476,7 +3535,7 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(M.section))
+            .gap(ui_px(M.section))
             .child(components::heading("Appearance"))
             .child(
                 div()
@@ -3485,7 +3544,7 @@ impl ApolloRoot {
                     .min_w_0()
                     .items_center()
                     .justify_between()
-                    .gap(px(M.related))
+                    .gap(ui_px(M.related))
                     .flex_wrap()
                     .child(TextRole::Body.apply(div()).child("Theme"))
                     .child(components::selector(choices)),
@@ -3497,7 +3556,8 @@ impl ApolloRoot {
                     .min_w_0()
                     .items_center()
                     .justify_between()
-                    .gap(px(M.related))
+                    .gap(ui_px(M.related))
+                    .flex_wrap()
                     .child(TextRole::Body.apply(div()).child("Typeface"))
                     .child(self.typeface_picker.clone()),
             )
@@ -3505,7 +3565,8 @@ impl ApolloRoot {
                 components::inline_message(format!("Using Geist because {requested} or one of its required weights is unavailable."), palette)
             }))
             .child(font_size_row)
-            .child(div().h(px(M.rule)).bg(rgba(palette.separator())))
+            .child(ui_zoom_row)
+            .child(div().h(ui_px(M.rule)).bg(rgba(palette.separator())))
             .child(reset.render(palette, window))
     }
 
@@ -3715,7 +3776,7 @@ impl ApolloRoot {
     }
 
     fn exit_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        let content = div().flex().flex_col().gap(px(M.related)).w_full();
+        let content = div().flex().flex_col().gap(ui_px(M.related)).w_full();
         match self.exit {
             ExitState::Confirming => {
                 let mut keep = Button::new("keep-working", "Keep working", Tone::Standard);
@@ -3981,7 +4042,7 @@ impl Render for ApolloRoot {
                                 .flex()
                                 .flex_wrap()
                                 .justify_end()
-                                .gap(px(M.action_gap))
+                                .gap(ui_px(M.action_gap))
                                 .child(open)
                                 .child(shell::navigation_actions(queue, settings, palette, window)),
                             palette,
@@ -4025,7 +4086,7 @@ impl Render for ApolloRoot {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(M.action_gap))
+                        .gap(ui_px(M.action_gap))
                         .child(add)
                         .child(shell::navigation_actions(queue, settings, palette, window)),
                     palette,
@@ -4088,7 +4149,7 @@ impl Render for ApolloRoot {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(M.related))
+                        .gap(ui_px(M.related))
                         .child(selector)
                         .child(defaults.ml_auto());
                     let enqueue_state = if interactive && batch.can_enqueue() {
@@ -4295,6 +4356,7 @@ impl Render for ApolloRoot {
                         primary.render(palette, window),
                         controls,
                         palette,
+                        window,
                     ),
                     queue::body(
                         scheduler,
@@ -4474,7 +4536,7 @@ impl Render for ApolloRoot {
         let footer = div()
             .flex()
             .flex_col()
-            .gap(px(M.tight))
+            .gap(ui_px(M.tight))
             .when(!matches!(route, NavigationState::Queue { .. }), |footer| {
                 footer.child(work)
             })
@@ -4485,7 +4547,7 @@ impl Render for ApolloRoot {
                 .flex_col()
                 .w_full()
                 .min_w_0()
-                .gap(px(M.related))
+                .gap(ui_px(M.related))
                 // Centered states grow to fill the body; ready forms and inline
                 // feedback retain their intrinsic height in the scroll region.
                 .child(surface)
@@ -4508,7 +4570,7 @@ impl Render for ApolloRoot {
                     let mut feedback = div()
                         .flex()
                         .flex_col()
-                        .gap(px(M.related))
+                        .gap(ui_px(M.related))
                         .child(components::inline_message(error.clone(), palette));
                     if self.settings_dirty && !self.file_dialog.is_pending() {
                         let mut retry = Button::new(
@@ -4543,7 +4605,7 @@ impl Render for ApolloRoot {
                     .flex_col()
                     .min_h_full()
                     .justify_center()
-                    .p(px(M.inset))
+                    .p(ui_px(M.inset))
                     .child(if self.queue_cancel_confirming {
                         self.cancel_queue_view(palette, window, cx)
                     } else {

@@ -38,7 +38,7 @@ mod view {
         queue::QueuedOperation,
         ui::{
             components::{self, ActionState, Button, Tone},
-            design::{METRICS as M, Palette, TextRole},
+            design::{METRICS as M, Palette, TextRole, ui_px},
         },
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Window, div, prelude::*, px, rgba, svg};
@@ -79,19 +79,22 @@ mod view {
                     let text =
                         components::text_width(window.text_system(), TextRole::Status, label);
                     if *label == "Checking" {
-                        text + px(M.spinner_size + M.compact)
+                        text + ui_px(M.spinner_size + M.compact)
                     } else {
-                        text + px(M.tight + REASON_ICON_SIZE)
+                        text + ui_px(M.tight + REASON_ICON_SIZE)
                     }
                 })
-                .fold(px(0.), |a, b| a.max(b));
+                .fold(ui_px(0.), |a, b| a.max(b));
             let edit = Button::new("measure-edit", EDIT, Tone::Standard).measured_width(window);
             let mut toggle = Button::new("measure-toggle", TOGGLES[0], Tone::Standard);
             toggle.alternate_labels = TOGGLES;
             let toggle = toggle.measured_width(window);
-            let content_width = window.viewport_size().width - px(2. * (M.inset + M.rule));
+            let content_width = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
             let stacked = content_width
-                < status + edit + toggle + px(IDENTITY_MIN_WIDTH + 2. * M.related + M.action_gap);
+                < status
+                    + edit
+                    + toggle
+                    + ui_px(IDENTITY_MIN_WIDTH + 2. * M.related + M.action_gap);
             Self {
                 status,
                 edit,
@@ -101,7 +104,7 @@ mod view {
         }
 
         fn actions(self) -> Pixels {
-            self.edit + self.toggle + px(M.action_gap)
+            self.edit + self.toggle + ui_px(M.action_gap)
         }
     }
 
@@ -116,9 +119,9 @@ mod view {
         row.flex()
             .w_full()
             .min_w_0()
-            .gap(px(M.related))
+            .gap(ui_px(M.related))
             .when(plan.stacked, |row| {
-                row.flex_col().items_start().gap(px(M.compact))
+                row.flex_col().items_start().gap(ui_px(M.compact))
             })
             .when(!plan.stacked, |row| row.items_center())
             .child(
@@ -130,13 +133,14 @@ mod view {
                 status
                     .flex()
                     .items_center()
-                    .min_h(px(M.compact_height))
+                    .min_h(ui_px(M.compact_height))
                     .w(plan.status)
                     .flex_shrink_0(),
             )
             .child(
                 actions
                     .w(plan.actions())
+                    .max_w_full()
                     .flex_shrink_0()
                     .when(plan.stacked, |cell| cell.ml_auto()),
             )
@@ -182,7 +186,7 @@ mod view {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(M.compact));
+            .gap(ui_px(M.compact));
         if !plan.stacked {
             content = content.child(column_guide(plan, palette));
         }
@@ -198,7 +202,7 @@ mod view {
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .gap(px(M.tight))
+                .gap(ui_px(M.tight))
                 .child(components::with_tooltip(
                     TextRole::Body
                         .apply(div())
@@ -253,16 +257,17 @@ mod view {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(REASON_ICON_SIZE))
+                        .size(ui_px(REASON_ICON_SIZE))
                         .flex_shrink_0()
                         .child(
                             svg()
                                 .path("icons/alert-circle.svg")
-                                .size(px(REASON_ICON_SIZE))
+                                .size(ui_px(REASON_ICON_SIZE))
                                 .text_color(rgba(palette.foreground)),
                         )
                 });
-                let group = components::status(None, status(item), palette, icon).gap(px(M.tight));
+                let group =
+                    components::status(None, status(item), palette, icon).gap(ui_px(M.tight));
                 match reason {
                     Some(reason) => div().child(components::with_tooltip(
                         group.id("review-reason"),
@@ -274,9 +279,10 @@ mod view {
             };
             let mut actions = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_end()
-                .gap(px(M.action_gap));
+                .gap(ui_px(M.action_gap));
             let mut edit = Button::new("edit-settings", EDIT, Tone::Standard);
             let focus = if state.interactive && item.can_edit() {
                 let (action, focus) = edit_state(id);
@@ -336,14 +342,16 @@ mod view {
                         .aria_description(description)
                         .flex()
                         .flex_col()
-                        .gap(px(M.compact))
+                        .gap(ui_px(M.compact))
                         .child(columns(
-                            div().min_h(px(TextRole::Body.resolve().line_height
-                                + M.tight
-                                + TextRole::Secondary.resolve().line_height)),
+                            div().min_h(
+                                px(TextRole::Body.resolve().line_height
+                                    + TextRole::Secondary.resolve().line_height)
+                                    + ui_px(M.tight),
+                            ),
                             identity,
                             status,
-                            actions.min_h(px(M.compact_height)),
+                            actions.min_h(ui_px(M.compact_height)),
                             plan,
                         )),
                 );
@@ -396,14 +404,14 @@ mod view {
         div()
             .flex()
             .flex_col()
-            .gap(px(M.action_inset))
+            .gap(ui_px(M.action_inset))
             .child(components::separator(palette))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(M.action_gap))
+                    .gap(ui_px(M.action_gap))
                     .child(
                         TextRole::Secondary
                             .apply(div())

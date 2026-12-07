@@ -62,13 +62,37 @@ pub(super) const FONT_SIZE_SPEC: NumberSpec = NumberSpec {
     unit: "px",
     whole_units: true,
 };
+#[cfg(any(windows, test))]
+pub(super) const UI_ZOOM_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::MIN_UI_ZOOM as i16,
+    maximum: crate::settings::MAX_UI_ZOOM as i16,
+    step: crate::settings::UI_ZOOM_STEP as i16,
+    unit: "%",
+    whole_units: true,
+};
 pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) -> i16 {
     ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FONT_SIZE_SPEC;
+    use super::{FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+
+    #[test]
+    fn zoom_edits_snap_to_supported_steps_and_clamp() {
+        for (text, value) in [
+            ("80%", 80),
+            ("102", 100),
+            ("103", 105),
+            ("0", 80),
+            ("999", 150),
+        ] {
+            assert_eq!(UI_ZOOM_SPEC.parse_committed(text), Some(value));
+        }
+        assert_eq!(UI_ZOOM_SPEC.parse("103"), None);
+        assert_eq!(UI_ZOOM_SPEC.parse("125%"), Some(125));
+        assert_eq!(UI_ZOOM_SPEC.parse_committed("abc"), None);
+    }
     #[test]
     fn font_size_numeric_input_rejects_partial_and_out_of_range_values() {
         for text in ["", "1", "5", "73", "14.5", "20.0", "NaN"] {
