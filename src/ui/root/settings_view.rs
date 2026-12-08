@@ -252,11 +252,30 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
 // The desktop and both material samples use the same coordinate space. Only
 // Acrylic includes the rear window; Mica samples the wallpaper on its own.
 fn preview_wallpaper() -> Div {
-    div().relative().w_full().h_full().bg(linear_gradient(
-        135.,
-        linear_color_stop(rgba(0x303030ff), 0.),
-        linear_color_stop(rgba(0xc0c0c0ff), 1.),
-    ))
+    // Two broad, intersecting gradients give the desktop a soft tonal sweep
+    // without hard edges or a different scene for each material.
+    div()
+        .relative()
+        .w_full()
+        .h_full()
+        .bg(linear_gradient(
+            135.,
+            linear_color_stop(rgba(0x242424ff), 0.),
+            linear_color_stop(rgba(0x888888ff), 1.),
+        ))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h_full()
+                .bg(linear_gradient(
+                    35.,
+                    linear_color_stop(rgba(0xc8c8c800), 0.),
+                    linear_color_stop(rgba(0xc8c8c880), 1.),
+                )),
+        )
 }
 
 fn preview_rear_window(softened: bool) -> Div {
@@ -264,23 +283,31 @@ fn preview_rear_window(softened: bool) -> Div {
         .absolute()
         .left(relative(0.025))
         .top(relative(0.035))
-        .w(relative(0.55))
-        .h(relative(0.72))
-        .rounded(ui_px(5.));
+        .w(relative(0.52))
+        .h(relative(0.66))
+        .rounded(ui_px(10.));
     if softened {
-        // A shadow-only quad is a soft-edged silhouette, not a blur pass over
-        // the live UI. GPUI's existing shadow shader filters the rectangle.
+        // Match the rear window's geometry and approximate its average tone,
+        // using the shadow shader for a diffuse silhouette rather than a live blur pass.
         window.shadow(vec![
-            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0xe0e0e0ff).into())
-                .blur_radius(ui_px(12.)),
+            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0xb0b0b0ff).into())
+                .blur_radius(ui_px(18.)),
         ])
     } else {
         window
+            .shadow(vec![
+                BoxShadow::new(gpui::px(0.), ui_px(3.), rgba(0x00000060).into())
+                    .blur_radius(ui_px(12.)),
+            ])
             .overflow_hidden()
-            .bg(rgba(0xe0e0e0ff))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba(0xb8b8b8ff), 0.),
+                linear_color_stop(rgba(0xa0a0a0ff), 1.),
+            ))
             .border(ui_px(M.rule))
-            .border_color(rgba(0x969696ff))
-            .child(div().h(ui_px(13.)).bg(rgba(0xbcbcbcff)))
+            .border_color(rgba(0xffffff30))
+            .child(div().h(ui_px(13.)).bg(rgba(0xffffff16)))
     }
 }
 
@@ -412,7 +439,9 @@ fn window_preview(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(radius_px())
+        // The desktop canvas is illustration chrome, not the app window.
+        // Keep its corners soft even when the selected app radius is square.
+        .rounded(radius_px().max(ui_px(8.)))
         .p(inset)
         .child(
             div()
