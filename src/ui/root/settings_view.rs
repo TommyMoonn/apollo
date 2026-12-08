@@ -185,14 +185,18 @@ fn percentage_slider(
 const GEOMETRY_CARD_MIN_WIDTH: f32 = 148.;
 const GEOMETRY_SAMPLE_HEIGHT: f32 = 108.;
 
-fn preview_stage(palette: Palette) -> Div {
+fn preview_canvas(palette: Palette) -> Div {
     div()
-        .w_full()
-        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
         .relative()
         .overflow_hidden()
         .rounded(radius_px())
         .bg(rgba(palette.control_hover()))
+}
+
+fn preview_stage(palette: Palette) -> Div {
+    preview_canvas(palette)
+        .w_full()
+        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
 }
 
 fn corner_sample(radius: u8, palette: Palette) -> Div {
@@ -249,69 +253,56 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
-// The desktop and both material samples use the same coordinate space. Only
-// Acrylic includes the rear window; Mica samples the wallpaper on its own.
-fn preview_wallpaper() -> Div {
-    // Two broad, intersecting gradients give the desktop a soft tonal sweep
-    // without hard edges or a different scene for each material.
+// One abstract desktop scene. The wallpaper is shared by both materials;
+// only Acrylic includes the soft foreground content. No literal rear window
+// or hard-edged geometry is needed to communicate that distinction.
+fn preview_scene(include_content: bool, softened: bool) -> Div {
     div()
         .relative()
         .w_full()
         .h_full()
         .bg(linear_gradient(
             135.,
-            linear_color_stop(rgba(0x242424ff), 0.),
-            linear_color_stop(rgba(0x888888ff), 1.),
+            linear_color_stop(rgba(0x303030ff), 0.),
+            linear_color_stop(rgba(0x777777ff), 1.),
         ))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h_full()
-                .bg(linear_gradient(
-                    35.,
-                    linear_color_stop(rgba(0xc8c8c800), 0.),
-                    linear_color_stop(rgba(0xc8c8c880), 1.),
-                )),
-        )
-}
-
-fn preview_rear_window(softened: bool) -> Div {
-    // Keep the rear panel inside the sample's horizontal bounds. Only a small
-    // rounded lip is exposed above it, rather than a bright L-shaped slab.
-    let panel = div()
-        .absolute()
-        .left(relative(0.18))
-        .top(ui_px(8.))
-        .w(relative(0.34))
-        .h(relative(0.42))
-        .rounded(ui_px(12.));
-    if softened {
-        // The same panel becomes a diffuse silhouette inside Acrylic.
-        panel.shadow(vec![
-            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0x969696ff).into())
-                .blur_radius(ui_px(18.)),
-        ])
-    } else {
-        panel
-            .shadow(vec![
-                BoxShadow::new(gpui::px(0.), ui_px(2.), rgba(0x00000040).into())
-                    .blur_radius(ui_px(10.)),
-            ])
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(rgba(0xa4a4a4ff), 0.),
-                linear_color_stop(rgba(0x888888ff), 1.),
-            ))
-    }
+        .when(include_content, |scene| {
+            let blur = ui_px(if softened { 38. } else { 22. });
+            // Shadow-only circular accents feather into the wallpaper without
+            // any filled shape, sharp edge or bright exposed rectangle.
+            scene
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(0.16))
+                        .top(relative(0.18))
+                        .size(ui_px(100.))
+                        .rounded_full()
+                        .shadow(vec![
+                            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0xb0b0b0d0).into())
+                                .blur_radius(blur),
+                        ]),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(relative(0.12))
+                        .bottom(relative(0.12))
+                        .size(ui_px(88.))
+                        .rounded_full()
+                        .shadow(vec![
+                            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0x181818b0).into())
+                                .blur_radius(blur),
+                        ]),
+                )
+        })
 }
 
 fn window_preview(
     palette: Palette,
     background: settings::WindowBackground,
     contrast: u8,
+    height: gpui::Pixels,
 ) -> Stateful<Div> {
     use settings::BackgroundMode;
 
@@ -330,27 +321,32 @@ fn window_preview(
     let inset = ui_px(M.focal);
     let control_height = ui_px(M.compact_height)
         .max(gpui::px(TextRole::Control.resolve().line_height) + ui_px(2. * M.tight));
-    let sample_control = |value: &'static str, dropdown: bool| {
+    // Match the abstract line-and-control vocabulary of the density and
+    // geometry previews instead of showing a miniature form with real text.
+    let sample_control = |dropdown: bool| {
         div()
             .flex()
             .items_center()
             .justify_between()
             .gap(ui_px(M.compact))
+            .w(relative(0.82))
             .min_h(control_height)
             .px(ui_px(M.compact))
             .rounded(radius_px())
             .border(ui_px(M.rule))
             .border_color(rgba(palette.border()))
             .bg(rgba(palette.control))
-            .child(if dropdown {
-                TextRole::Control.apply(div()).truncate().child(value)
-            } else {
-                TextRole::Secondary
-                    .apply(div())
-                    .text_color(rgba(palette.secondary()))
-                    .truncate()
-                    .child(value)
-            })
+            .child(
+                div()
+                    .w(relative(if dropdown { 0.36 } else { 0.58 }))
+                    .h(ui_px(4.))
+                    .rounded(radius_px())
+                    .bg(rgba(if dropdown {
+                        palette.foreground
+                    } else {
+                        palette.secondary()
+                    })),
+            )
             .when(dropdown, |row| {
                 row.child(
                     svg()
@@ -367,6 +363,7 @@ fn window_preview(
         .flex_auto()
         .min_w_0()
         .justify_center()
+        .items_center()
         .gap(ui_px(M.compact))
         .p(ui_px(M.related))
         .overflow_hidden()
@@ -374,22 +371,17 @@ fn window_preview(
         .border(ui_px(M.rule))
         .border_color(rgba(palette.border()))
         .bg(rgba(palette.workspace_background(background.opacity)))
-        .text_color(rgba(palette.foreground))
-        .child(sample_control("clip.mkv", false))
-        .child(sample_control("MP4", true));
-    div()
+        .child(sample_control(false))
+        .child(sample_control(true));
+    preview_canvas(palette)
         .id("window-preview")
         .role(gpui::Role::Image)
         .aria_label(description)
-        .relative()
         .min_w_0()
-        .min_h(ui_px(220.))
+        .h(height)
+        .flex_shrink_0()
         .flex()
         .flex_col()
-        .overflow_hidden()
-        // The desktop canvas is illustration chrome, not the app window.
-        // Keep its corners soft even when the selected app radius is square.
-        .rounded(radius_px().max(ui_px(8.)))
         .p(inset)
         .child(
             div()
@@ -398,7 +390,7 @@ fn window_preview(
                 .left_0()
                 .w_full()
                 .h_full()
-                .child(preview_wallpaper().child(preview_rear_window(false))),
+                .child(preview_scene(true, false)),
         )
         .child(
             div()
@@ -413,32 +405,19 @@ fn window_preview(
                 .when(background.mode != BackgroundMode::Opaque, |surface| {
                     surface.child(
                         // Extend back to the desktop bounds before clipping to
-                        // the sample window, so the rear silhouette stays aligned.
+                        // the sample window, so the tonal accents stay aligned.
+                        // Mica uses only wallpaper; the sample backing supplies
+                        // its theme tint once, rather than tinting it twice.
                         div()
                             .absolute()
                             .top(-inset)
                             .bottom(-inset)
                             .left(-inset)
                             .right(-inset)
-                            .child(
-                                preview_wallpaper().when(
-                                    background.mode == BackgroundMode::Blurred,
-                                    |wallpaper| wallpaper.child(preview_rear_window(true)),
-                                ),
-                            ),
-                    )
-                })
-                .when(background.mode == BackgroundMode::Mica, |surface| {
-                    // Mica is a subdued wallpaper-derived material, not a
-                    // more heavily blurred image of other windows.
-                    surface.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h_full()
-                            .bg(rgba((palette.background & 0xffffff00) | 0xb8)),
+                            .child(preview_scene(
+                                background.mode == BackgroundMode::Blurred,
+                                true,
+                            )),
                     )
                 })
                 .child(sample),
@@ -662,19 +641,41 @@ impl ApolloRoot {
         // switching to a single column at an arbitrary viewport width.
         let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
         let preview_width = available * 0.4;
-        let readout_width = components::text_width(window.text_system(), TextRole::Control, "100%");
-        let controls_width =
-            ui_px(M.header_identity_min_width + 148. + 2. * M.related) + readout_width;
+        let text = window.text_system();
+        let readout_width = components::text_width(text, TextRole::Control, "100%");
+        let label_width = [
+            "Translucent window",
+            "Opacity",
+            "Backdrop",
+            "Increase contrast",
+        ]
+        .into_iter()
+        .map(|label| components::text_width(text, TextRole::Body, label))
+        .fold(ui_px(M.header_identity_min_width), |width, label| {
+            width.max(label)
+        });
+        let slider_width = ui_px(148. + M.related) + readout_width;
+        let backdrop_width = Button::new("measure-blur", "Blur", Tone::Quiet)
+            .measured_width(window)
+            + Button::new("measure-mica", "Mica", Tone::Quiet).measured_width(window)
+            + ui_px(2. * (components::SEGMENTED_PADDING + M.rule) + 1.);
+        let controls_width = label_width + ui_px(M.related) + slider_width.max(backdrop_width);
         let wide = preview_width >= ui_px(260.)
             && available - preview_width - ui_px(M.focal) >= controls_width;
-        let preview = window_preview(palette, background, contrast);
-        // Neither column requests the entire row width in the side-by-side
-        // layout. Both stretch to the taller content, without a fixed height.
+
+        // Size for all four unwrapped rows even when the dependent rows are
+        // hidden. Only font size and zoom may change this reserved height.
+        let row_height = ui_px(M.row_height).max(gpui::px(TextRole::Body.resolve().line_height));
+        let backdrop_height = row_height.max(
+            components::control_height() + ui_px(2. * (components::SEGMENTED_PADDING + M.rule)),
+        );
+        let preview_height = row_height * 3. + backdrop_height + ui_px(3. * M.related);
+        let preview = window_preview(palette, background, contrast, preview_height);
         let layout = div().flex().w_full().min_w_0().gap(ui_px(M.focal));
         section("Window").child(if wide {
             layout
                 .flex_row()
-                .items_stretch()
+                .items_start()
                 .child(preview.w(preview_width).flex_shrink_0())
                 .child(controls.flex_1())
         } else {

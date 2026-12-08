@@ -421,6 +421,8 @@ pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
         .children(items)
 }
 
+pub(super) const SEGMENTED_PADDING: f32 = 2.;
+
 /// Joined settings choices, with the same button focus and interaction contract.
 pub(super) fn segmented_selector(
     items: impl IntoIterator<Item = Stateful<Div>>,
@@ -432,7 +434,7 @@ pub(super) fn segmented_selector(
         .items_center()
         .max_w_full()
         .gap(ui_px(1.))
-        .p(ui_px(2.))
+        .p(ui_px(SEGMENTED_PADDING))
         .rounded(radius_px())
         .border(ui_px(M.rule))
         .border_color(rgba(palette.border()))
