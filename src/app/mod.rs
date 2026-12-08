@@ -99,10 +99,14 @@ impl Application {
 
     #[cfg(any(windows, test))]
     pub(crate) fn with_settings(settings: crate::settings::AppSettings) -> Self {
-        Self {
+        let mut app = Self {
             settings,
             ..Self::default()
+        };
+        if app.settings.interface.startup_view == crate::settings::StartupView::Queue {
+            app.enter_queue();
         }
+        app
     }
 
     pub(crate) fn queue_start_allowed(&self) -> bool {

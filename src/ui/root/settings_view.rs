@@ -1,7 +1,10 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
 use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba, svg};
 
-use crate::settings::{self, InterfaceDensity, ReduceMotion, SurfaceTreatment};
+use crate::settings::{
+    self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, ReduceMotion,
+    StartupView, SurfaceTreatment,
+};
 use crate::ui::{
     self,
     components::{self, ActionState, Button, IconRole, Tone},
@@ -13,6 +16,43 @@ use crate::ui::{
 };
 
 use super::ApolloRoot;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsPage {
+    Appearance,
+    Interface,
+}
+
+impl SettingsPage {
+    const ALL: [Self; 2] = [Self::Appearance, Self::Interface];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Interface => "Interface",
+        }
+    }
+
+    fn icon(self) -> IconRole {
+        match self {
+            Self::Appearance => IconRole::Appearance,
+            Self::Interface => IconRole::Interface,
+        }
+    }
+}
+
+fn preference_row(label: &'static str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap(ui_px(M.related))
+        .child(TextRole::Body.apply(div()).child(label))
+        .child(control)
+}
 
 fn section(label: &'static str) -> Div {
     div()
@@ -377,29 +417,57 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Div, gpui::Pixels) {
-        let mut appearance = Button::new("settings-tab-appearance", "Appearance", Tone::Quiet);
-        appearance.state = ActionState::Selected(Box::new(cx.listener(|root, _, window, cx| {
-            if root.can_navigate() {
-                root.typeface_picker
-                    .update(cx, |picker, cx| picker.close(cx));
-                root.settings_scroll.jump(0.);
-                window.refresh();
-                cx.notify();
-            }
-        })));
         let padding = ui_px(2. * M.rule);
         let border = ui_px(M.rule);
         let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
-        let named_width =
-            appearance.measured_width_with(window.text_system(), Some(IconRole::Appearance));
-        let clearance = appearance.minimum_height() + 2. * (padding + border) + ui_px(M.tight);
-        let tab = if named_width + 2. * (padding + border) <= available {
-            appearance.render_leading_icon(IconRole::Appearance, palette, window)
-        } else {
-            appearance.render_icon(IconRole::Appearance, palette, window)
-        }
-        .role(gpui::Role::Tab)
-        .aria_selected(true);
+        let named_width = SettingsPage::ALL
+            .iter()
+            .map(|page| {
+                Button::new(page.label(), page.label(), Tone::Quiet)
+                    .measured_width_with(window.text_system(), Some(page.icon()))
+            })
+            .fold(gpui::px(0.), |sum, width| sum + width);
+        let clearance = Button::new("settings-tab", "Appearance", Tone::Quiet).minimum_height()
+            + 2. * (padding + border)
+            + ui_px(M.tight);
+        let show_names = named_width + ui_px(M.tight) + 2. * (padding + border) <= available;
+        let tabs = SettingsPage::ALL.map(|page| {
+            let selected = self.settings_page == page;
+            let mut button = Button::new(page.label(), page.label(), Tone::Quiet);
+            if self.can_navigate() {
+                let click = Box::new(cx.listener(move |root, _, window, cx| {
+                    if root.can_navigate() {
+                        root.typeface_picker
+                            .update(cx, |picker, cx| picker.close(cx));
+                        if root.settings_page == SettingsPage::Appearance
+                            && page != root.settings_page
+                        {
+                            root.window_opacity_slider
+                                .update(cx, |slider, _| slider.cancel_drag());
+                            root.persist_settings();
+                            for scroll in &root.theme_scroll {
+                                scroll.stop();
+                            }
+                        }
+                        root.settings_page = page;
+                        root.settings_scroll.jump(0.);
+                        window.refresh();
+                        cx.notify();
+                    }
+                }));
+                button.state = if selected {
+                    ActionState::Selected(click)
+                } else {
+                    ActionState::Enabled(click)
+                };
+            }
+            let tab = if show_names {
+                button.render_leading_icon(page.icon(), palette, window)
+            } else {
+                button.render_icon(page.icon(), palette, window)
+            };
+            tab.role(gpui::Role::Tab).aria_selected(selected)
+        });
         let strip = div()
             .id("settings-tabs")
             .role(gpui::Role::TabList)
@@ -415,7 +483,7 @@ impl ApolloRoot {
             .bg(rgba(palette.popover))
             .shadow_md()
             .occlude()
-            .child(tab);
+            .children(tabs);
         (
             div()
                 .absolute()
@@ -427,6 +495,137 @@ impl ApolloRoot {
                 .child(strip),
             clearance,
         )
+    }
+
+    fn interface_choices<T: Copy + PartialEq + 'static, const N: usize>(
+        &self,
+        id: &'static str,
+        options: [(T, &'static str); N],
+        current: T,
+        change: fn(&mut InterfaceSettings, T),
+        (palette, window): (Palette, &Window),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        components::segmented_selector(
+            options
+                .into_iter()
+                .enumerate()
+                .map(|(index, (value, label))| {
+                    let selected = value == current;
+                    let mut button = Button::new((id, index as u64), label, Tone::Quiet);
+                    if self.can_navigate() {
+                        let click = Box::new(cx.listener(move |root, _, _, cx| {
+                            root.change_interface(|preferences| change(preferences, value), cx);
+                        }));
+                        button.state = if selected {
+                            ActionState::Selected(click)
+                        } else {
+                            ActionState::Enabled(click)
+                        };
+                    }
+                    button
+                        .render(palette, window)
+                        .role(gpui::Role::RadioButton)
+                        .aria_toggled(if selected {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                }),
+            palette,
+        )
+    }
+
+    pub(super) fn interface_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let preferences = self.core.settings.interface;
+        let mut reset = Button::new("reset-interface", "Reset interface", Tone::Standard);
+        if self.can_navigate() && preferences != InterfaceSettings::default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+                root.change_interface(
+                    |preferences| *preferences = InterfaceSettings::default(),
+                    cx,
+                );
+            })));
+        }
+        let startup = self.interface_choices(
+            "startup-view",
+            [(StartupView::Home, "Home"), (StartupView::Queue, "Queue")],
+            preferences.startup_view,
+            |p, value| p.startup_view = value,
+            (palette, window),
+            cx,
+        );
+        let operation = self.interface_choices(
+            "default-operation",
+            [
+                (DefaultOperation::AudioMix, "Audio Mix"),
+                (DefaultOperation::VideoUpscale, "Upscale"),
+                (DefaultOperation::Remux, "Remux"),
+                (DefaultOperation::AudioExtract, "Audio Extract"),
+                (DefaultOperation::FrameCapture, "Frame Capture"),
+                (DefaultOperation::LastUsed, "Last used"),
+            ],
+            preferences.default_operation,
+            |p, value| p.default_operation = value,
+            (palette, window),
+            cx,
+        );
+        let tooltips = self.interface_choices(
+            "help-tooltips",
+            [
+                (HelpTooltips::Default, "Default"),
+                (HelpTooltips::Reduced, "Reduced"),
+                (HelpTooltips::Off, "Off"),
+            ],
+            preferences.help_tooltips,
+            |p, value| p.help_tooltips = value,
+            (palette, window),
+            cx,
+        );
+        let icons = components::toggle_switch(
+            "operation-icons",
+            "Show operation icons",
+            preferences.show_operation_icons,
+            if self.can_navigate() {
+                Some(Box::new(cx.listener(|root, _, _, cx| {
+                    root.change_interface(|p| p.show_operation_icons = !p.show_operation_icons, cx);
+                })))
+            } else {
+                None
+            },
+            palette,
+        );
+        let metadata = components::toggle_switch(
+            "source-metadata",
+            "Show source metadata",
+            preferences.show_source_metadata,
+            if self.can_navigate() {
+                Some(Box::new(cx.listener(|root, _, _, cx| {
+                    root.change_interface(|p| p.show_source_metadata = !p.show_source_metadata, cx);
+                })))
+            } else {
+                None
+            },
+            palette,
+        );
+        div().flex().flex_col().w_full().min_w_0().gap(ui_px(M.section))
+            .child(components::section_header("Interface", [reset.render(palette, window)]))
+            .child(section("Navigation")
+                .child(preference_row("Startup view", startup))
+                .child(components::inline_message("Applies on the next launch. No source or queue is restored.", palette))
+                .child(TextRole::Body.apply(div()).child("Default operation"))
+                .child(operation)
+                .child(components::inline_message("Applies when starting a source workspace or batch. Replacing a source in an open workspace keeps its operation.", palette))
+                .child(preference_row("Show operation icons", icons)))
+            .child(section("Presentation")
+                .child(preference_row("Help tooltips", tooltips))
+                .child(components::inline_message("Reduced hides redundant help. Off also hides optional hints; errors, full paths and icon labels remain available.", palette))
+                .child(preference_row("Show source metadata", metadata)))
     }
 
     pub(super) fn settings_surface(

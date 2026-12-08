@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn startup_view_opens_an_empty_queue_with_home_as_the_return_destination() {
+    use crate::settings::{AppSettings, StartupView};
+    let mut settings = AppSettings::default();
+    assert_eq!(
+        Application::with_settings(settings.clone()).navigation(),
+        NavigationState::NoSource
+    );
+    settings.interface.startup_view = StartupView::Queue;
+    let mut app = Application::with_settings(settings);
+    assert_eq!(app.queue_origin(), Some(ShellOrigin::NoSource));
+    assert!(app.source.current().is_none());
+    assert!(app.queue.scheduler().jobs().is_empty());
+    app.return_from_queue();
+    assert_eq!(app.navigation(), NavigationState::NoSource);
+}
+
+#[test]
 fn queue_round_trip_preserves_the_origin_including_reentry() {
     let mut app = Application::default();
     app.enter_queue();

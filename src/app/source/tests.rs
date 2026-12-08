@@ -348,6 +348,30 @@ fn empty_or_invalid_external_selection_does_not_start_inspection() {
 }
 
 #[test]
+fn new_source_uses_default_or_last_used_operation_without_replacing_retained_selection() {
+    use crate::{app::Operation, settings::DefaultOperation};
+    let fixture = Fixture::new();
+    let first = fixture.file("first.mkv");
+    let second = fixture.file("second.mkv");
+    let mut app = ready_application(&fixture);
+    app.settings.interface.default_operation = DefaultOperation::FrameCapture;
+    accept(&mut app.source, &first);
+    app.source_published();
+    assert_eq!(app.active_operation(), Some(Operation::FrameCapture));
+    assert!(app.select_operation(Operation::Remux));
+    assert_eq!(app.settings.last_operation(), Operation::Remux);
+    app.settings.interface.default_operation = DefaultOperation::AudioExtract;
+    accept(&mut app.source, &second);
+    app.source_published();
+    assert_eq!(app.active_operation(), Some(Operation::Remux));
+    app.close_source();
+    app.settings.interface.default_operation = DefaultOperation::LastUsed;
+    accept(&mut app.source, &first);
+    app.source_published();
+    assert_eq!(app.active_operation(), Some(Operation::Remux));
+}
+
+#[test]
 fn source_completion_updates_the_return_origin_without_leaving_temporary_routes() {
     use crate::app::{NavigationState, Operation, SettingsOrigin, ShellOrigin};
     let fixture = Fixture::new();
@@ -356,12 +380,14 @@ fn source_completion_updates_the_return_origin_without_leaving_temporary_routes(
     for (queue, settings) in [(false, true), (true, false), (true, true)] {
         for replacement in [false, true] {
             let mut app = ready_application(&fixture);
+            app.settings.interface.default_operation =
+                crate::settings::DefaultOperation::AudioExtract;
             let expected = if replacement {
                 accept(&mut app.source, &first);
                 app.enter_workspace(Operation::Remux);
                 Operation::Remux
             } else {
-                Operation::AudioMix
+                Operation::AudioExtract
             };
             let pending = request(&mut app.source, &second);
             let (sender, receiver) = mpsc::channel();

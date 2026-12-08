@@ -411,6 +411,105 @@ where
     })
 }
 
+// Treat malformed individual preferences as defaults without losing other settings.
+fn deserialize_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StartupView {
+    #[default]
+    Home,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DefaultOperation {
+    #[default]
+    AudioMix,
+    VideoUpscale,
+    Remux,
+    AudioExtract,
+    FrameCapture,
+    LastUsed,
+}
+
+impl DefaultOperation {
+    pub(crate) fn resolve(self, last: crate::app::Operation) -> crate::app::Operation {
+        use crate::app::Operation;
+        match self {
+            Self::AudioMix => Operation::AudioMix,
+            Self::VideoUpscale => Operation::VideoUpscale,
+            Self::Remux => Operation::Remux,
+            Self::AudioExtract => Operation::AudioExtract,
+            Self::FrameCapture => Operation::FrameCapture,
+            Self::LastUsed => last,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HelpTooltips {
+    #[default]
+    Default,
+    Reduced,
+    Off,
+}
+
+impl HelpTooltips {
+    #[cfg(any(windows, test))]
+    pub(crate) fn show(self, redundant: bool) -> bool {
+        match self {
+            Self::Default => true,
+            Self::Reduced => !redundant,
+            Self::Off => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct InterfaceSettings {
+    #[serde(deserialize_with = "deserialize_default")]
+    pub(crate) startup_view: StartupView,
+    #[serde(deserialize_with = "deserialize_default")]
+    pub(crate) default_operation: DefaultOperation,
+    #[serde(deserialize_with = "deserialize_default")]
+    pub(crate) show_operation_icons: bool,
+    #[serde(deserialize_with = "deserialize_default")]
+    pub(crate) help_tooltips: HelpTooltips,
+    #[serde(deserialize_with = "deserialize_source_metadata")]
+    pub(crate) show_source_metadata: bool,
+}
+
+fn deserialize_source_metadata<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
+
+impl Default for InterfaceSettings {
+    fn default() -> Self {
+        Self {
+            startup_view: StartupView::Home,
+            default_operation: DefaultOperation::AudioMix,
+            show_operation_icons: false,
+            help_tooltips: HelpTooltips::Default,
+            show_source_metadata: true,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
@@ -439,11 +538,30 @@ pub(crate) struct AppSettings {
     window_opacity: WindowOpacity,
     #[serde(default, deserialize_with = "deserialize_surface_treatment")]
     surface_treatment: SurfaceTreatment,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub(crate) interface: InterfaceSettings,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    last_operation: crate::app::Operation,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
 
 impl AppSettings {
+    pub(crate) fn initial_operation(&self) -> crate::app::Operation {
+        self.interface
+            .default_operation
+            .resolve(self.last_operation)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn last_operation(&self) -> crate::app::Operation {
+        self.last_operation
+    }
+
+    pub(crate) fn remember_operation(&mut self, operation: crate::app::Operation) {
+        self.last_operation = operation;
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn theme(&self) -> ThemePreference {
         self.theme
@@ -728,6 +846,82 @@ mod tests {
         WindowBackground,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn interface_preferences_round_trip_without_resetting_other_categories() {
+        use super::{DefaultOperation, HelpTooltips, InterfaceSettings, StartupView};
+        use crate::app::Operation;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.set_theme(ThemePreference::Light);
+        settings.remember_source(&dir.path().join("clip.mp4"));
+        settings.interface = InterfaceSettings {
+            startup_view: StartupView::Queue,
+            default_operation: DefaultOperation::LastUsed,
+            show_operation_icons: true,
+            help_tooltips: HelpTooltips::Off,
+            show_source_metadata: false,
+        };
+        settings.remember_operation(Operation::FrameCapture);
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        assert_eq!(restored.initial_operation(), Operation::FrameCapture);
+        restored.reset_appearance();
+        assert_eq!(restored.interface, settings.interface);
+        restored.set_theme(ThemePreference::Light);
+        restored.interface = InterfaceSettings::default();
+        assert_eq!(restored.theme(), ThemePreference::Light);
+        assert_eq!(restored.source_directory().as_deref(), Some(dir.path()));
+        assert_eq!(restored.last_operation(), Operation::FrameCapture);
+        assert_eq!(restored.initial_operation(), Operation::AudioMix);
+    }
+
+    #[test]
+    fn interface_preferences_migrate_and_recover_individually() {
+        use super::{DefaultOperation, HelpTooltips, InterfaceSettings, StartupView};
+        use crate::app::Operation;
+        let old: AppSettings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(old.interface, InterfaceSettings::default());
+        assert_eq!(old.initial_operation(), Operation::AudioMix);
+        let invalid: AppSettings = serde_json::from_str(
+            r#"{
+            "theme":"light", "last_operation":"unknown", "interface":{
+                "startup_view":"queue", "default_operation":"last_used",
+                "show_operation_icons":true, "help_tooltips":null, "show_source_metadata":"bad"
+            }
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(invalid.theme(), ThemePreference::Light);
+        assert_eq!(invalid.interface.startup_view, StartupView::Queue);
+        assert_eq!(
+            invalid.interface.default_operation,
+            DefaultOperation::LastUsed
+        );
+        assert!(invalid.interface.show_operation_icons);
+        assert_eq!(invalid.interface.help_tooltips, HelpTooltips::Default);
+        assert!(invalid.interface.show_source_metadata);
+        assert_eq!(invalid.initial_operation(), Operation::AudioMix);
+        let malformed: AppSettings = serde_json::from_str(r#"{"interface": false}"#).unwrap();
+        assert_eq!(malformed.interface, InterfaceSettings::default());
+    }
+
+    #[test]
+    fn optional_help_policy_distinguishes_redundant_and_explanatory_hints() {
+        use super::HelpTooltips::*;
+        for (policy, redundant, explanatory) in [
+            (Default, true, true),
+            (Reduced, false, true),
+            (Off, false, false),
+        ] {
+            assert_eq!(policy.show(true), redundant);
+            assert_eq!(policy.show(false), explanatory);
+        }
+    }
 
     #[test]
     fn surface_treatment_persists_independently_of_native_composition() {
@@ -1161,6 +1355,14 @@ mod tests {
                 "reduce_motion": "system",
                 "window_opacity": 100,
                 "surface_treatment": "tinted",
+                "interface": {
+                    "startup_view": "home",
+                    "default_operation": "audio_mix",
+                    "show_operation_icons": false,
+                    "help_tooltips": "default",
+                    "show_source_metadata": true,
+                },
+                "last_operation": "audio_mix",
                 "last_source_directory": source,
                 "last_output_directory": output,
             })

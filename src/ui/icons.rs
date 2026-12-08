@@ -35,7 +35,7 @@ macro_rules! lucide_icons {
 
 lucide_icons! {
     "arrow-left.svg" => [Back],
-    "settings.svg" => [Settings],
+    "settings.svg" => [Settings, Interface],
     "palette.svg" => [Appearance],
     "chevron-down.svg" => [Expand],
     "arrow-up.svg" => [MoveEarlier],
@@ -57,6 +57,23 @@ lucide_icons! {
     "list.svg" => [Queue],
     "info.svg" => [Unavailable],
     "alert-circle.svg" => [Warning, Error],
+    "operation-mix.svg" => [AudioMix],
+    "operation-upscale.svg" => [VideoUpscale],
+    "operation-remux.svg" => [Remux],
+    "operation-extract.svg" => [AudioExtract],
+    "operation-frame.svg" => [FrameCapture],
+}
+
+#[cfg(windows)]
+pub(super) fn operation_icon(operation: crate::app::Operation) -> IconRole {
+    use crate::app::Operation;
+    match operation {
+        Operation::AudioMix => IconRole::AudioMix,
+        Operation::VideoUpscale => IconRole::VideoUpscale,
+        Operation::Remux => IconRole::Remux,
+        Operation::AudioExtract => IconRole::AudioExtract,
+        Operation::FrameCapture => IconRole::FrameCapture,
+    }
 }
 
 pub(super) const SPINNER_PATH: &str = "icons/spinner.svg";
@@ -110,6 +127,16 @@ macro_rules! pack_assets {
     };
 }
 
+// These Apollo-authored operation symbols have no pinned family-specific artwork.
+// Keep the fallback explicit and restricted to the new navigation roles.
+const OPERATION_FALLBACKS: &[(IconRole, &str)] = &[
+    (IconRole::AudioMix, "Shared Apollo operation glyph"),
+    (IconRole::VideoUpscale, "Shared Apollo operation glyph"),
+    (IconRole::Remux, "Shared Apollo operation glyph"),
+    (IconRole::AudioExtract, "Shared Apollo operation glyph"),
+    (IconRole::FrameCapture, "Shared Apollo operation glyph"),
+];
+
 static TABLER: IconPack = IconPack {
     id: IconPackPreference::Tabler,
     #[cfg(windows)]
@@ -121,7 +148,7 @@ static TABLER: IconPack = IconPack {
     notice: "Tabler in THIRD_PARTY_NOTICES.md",
     assets: pack_assets!("tabler",
         "arrow-left" => [Back],
-        "settings" => [Settings],
+        "settings" => [Settings, Interface],
         "palette" => [Appearance],
         "chevron-down" => [Expand],
         "arrow-up" => [MoveEarlier],
@@ -144,7 +171,7 @@ static TABLER: IconPack = IconPack {
         "info-circle" => [Unavailable],
         "alert-circle" => [Warning, Error],
     ),
-    fallbacks: &[],
+    fallbacks: OPERATION_FALLBACKS,
 };
 
 static PHOSPHOR: IconPack = IconPack {
@@ -158,7 +185,7 @@ static PHOSPHOR: IconPack = IconPack {
     notice: "Phosphor in THIRD_PARTY_NOTICES.md",
     assets: pack_assets!("phosphor",
         "arrow-left" => [Back],
-        "gear-six" => [Settings],
+        "gear-six" => [Settings, Interface],
         "palette" => [Appearance],
         "caret-down" => [Expand],
         "arrow-up" => [MoveEarlier],
@@ -181,7 +208,7 @@ static PHOSPHOR: IconPack = IconPack {
         "info" => [Unavailable],
         "warning-circle" => [Warning, Error],
     ),
-    fallbacks: &[],
+    fallbacks: OPERATION_FALLBACKS,
 };
 
 static ICONOIR: IconPack = IconPack {
@@ -195,7 +222,7 @@ static ICONOIR: IconPack = IconPack {
     notice: "Iconoir in THIRD_PARTY_NOTICES.md",
     assets: pack_assets!("iconoir",
         "arrow-left" => [Back],
-        "settings" => [Settings],
+        "settings" => [Settings, Interface],
         "palette" => [Appearance],
         "nav-arrow-down" => [Expand],
         "arrow-up" => [MoveEarlier],
@@ -218,7 +245,7 @@ static ICONOIR: IconPack = IconPack {
         "info-circle" => [Unavailable],
         "warning-circle" => [Warning, Error],
     ),
-    fallbacks: &[],
+    fallbacks: OPERATION_FALLBACKS,
 };
 
 static REICON: IconPack = IconPack {
@@ -232,7 +259,7 @@ static REICON: IconPack = IconPack {
     notice: "Reicon in THIRD_PARTY_NOTICES.md",
     assets: pack_assets!("reicon",
         "arrow-left" => [Back],
-        "setting" => [Settings],
+        "setting" => [Settings, Interface],
         "paintbrush" => [Appearance],
         "chevron-down" => [Expand],
         "arrow-up" => [MoveEarlier],
@@ -255,7 +282,7 @@ static REICON: IconPack = IconPack {
         "info-circle" => [Unavailable],
         "alert-circle" => [Warning, Error],
     ),
-    fallbacks: &[],
+    fallbacks: OPERATION_FALLBACKS,
 };
 
 const PACKS: &[&IconPack] = &[&LUCIDE, &TABLER, &PHOSPHOR, &ICONOIR, &REICON];
@@ -469,10 +496,17 @@ mod tests {
             assert_eq!(pack.id, preference);
             apply_pack(preference);
             for &role in IconRole::ALL {
-                let asset = pack.asset(role).expect("all shipped roles map directly");
+                let asset = pack.resolve(role).expect("all shipped roles resolve");
                 assert_eq!(role.path(), asset.path);
-                if preference != IconPackPreference::Lucide {
+                if preference != IconPackPreference::Lucide && pack.asset(role).is_some() {
                     assert_ne!(role.path(), LUCIDE.asset(role).unwrap().path);
+                } else if preference != IconPackPreference::Lucide {
+                    assert!(
+                        OPERATION_FALLBACKS
+                            .iter()
+                            .any(|(mapped, _)| *mapped == role)
+                    );
+                    assert_eq!(role.path(), LUCIDE.asset(role).unwrap().path);
                 }
             }
             assert_eq!(asset_bytes(SPINNER_PATH), Some(FIXED_ASSETS[1].1));

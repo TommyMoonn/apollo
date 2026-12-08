@@ -12,9 +12,17 @@ pub struct WorkspacePresentation {
 
 impl WorkspacePresentation {
     pub fn new(media: &MediaFile) -> Self {
+        Self::with_metadata(media, true)
+    }
+
+    pub(crate) fn with_metadata(media: &MediaFile, show_metadata: bool) -> Self {
         Self {
             file_name: source_file_name(&media.path),
-            metadata: source_metadata(media),
+            metadata: if show_metadata {
+                source_metadata(media)
+            } else {
+                None
+            },
         }
     }
 }
@@ -171,6 +179,16 @@ mod tests {
                 language: None,
             }],
         }
+    }
+
+    #[test]
+    fn hiding_secondary_metadata_preserves_source_identity() {
+        let media = media();
+        let visible = WorkspacePresentation::new(&media);
+        let hidden = WorkspacePresentation::with_metadata(&media, false);
+        assert!(visible.metadata.is_some());
+        assert_eq!(hidden.metadata, None);
+        assert_eq!(hidden.file_name, visible.file_name);
     }
 
     #[test]

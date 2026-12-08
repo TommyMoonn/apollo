@@ -1,7 +1,9 @@
 use super::Application;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Operation {
+    #[default]
     AudioMix,
     VideoUpscale,
     Remux,
@@ -258,6 +260,7 @@ impl Application {
         self.queue_confirmation = None;
         self.operation_action_error = None;
         self.show_workspace(operation);
+        self.settings.remember_operation(operation);
         true
     }
 
@@ -265,10 +268,15 @@ impl Application {
     /// return origin instead of taking the user away from that route.
     #[cfg(any(windows, test))]
     pub(crate) fn source_published(&mut self) {
-        let workspace = |origin| match origin {
-            ShellOrigin::NoSource => ShellOrigin::SourceWorkspace {
-                active_operation: Operation::AudioMix,
-            },
+        let initial = self.settings.initial_operation();
+        let mut published_operation = None;
+        let mut workspace = |origin| match origin {
+            ShellOrigin::NoSource => {
+                published_operation = Some(initial);
+                ShellOrigin::SourceWorkspace {
+                    active_operation: initial,
+                }
+            }
             other => other,
         };
         match self.navigation {
@@ -282,9 +290,16 @@ impl Application {
                 })
             }
             NavigationState::NoSource | NavigationState::SourceWorkspace { .. } => {
-                self.enter_workspace(self.active_operation().unwrap_or(Operation::AudioMix));
+                let operation = self.active_operation().unwrap_or_else(|| {
+                    published_operation = Some(initial);
+                    initial
+                });
+                self.enter_workspace(operation);
             }
             _ => {}
+        }
+        if let Some(operation) = published_operation {
+            self.settings.remember_operation(operation);
         }
     }
 

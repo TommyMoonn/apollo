@@ -1,5 +1,9 @@
 //! Shared stateless GPUI controls. Callbacks belong to the consuming view.
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{
     Anchor, Animation, AnimationExt, App, Bounds, ClickEvent, Div, ElementId, FocusHandle, Pixels,
@@ -993,9 +997,10 @@ pub fn toggle_switch(
             .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
             .on_click(click);
     }
-    with_tooltip(
+    with_help_tooltip(
         control,
         format!("{}: {}", label, if on { "On" } else { "Off" }),
+        true,
         palette,
     )
 }
@@ -1032,6 +1037,29 @@ struct TooltipContent {
 }
 
 type TooltipState = Rc<RefCell<TooltipContent>>;
+
+thread_local! {
+    static HELP_TOOLTIPS: Cell<crate::settings::HelpTooltips> = const { Cell::new(crate::settings::HelpTooltips::Default) };
+}
+
+pub(super) fn apply_help_tooltips(preference: crate::settings::HelpTooltips) {
+    HELP_TOOLTIPS.set(preference);
+}
+
+/// Opt in only for nonessential help. The ordinary tooltip path is unaffected
+/// so errors, full paths, truncated text and icon-only action names remain available.
+pub(super) fn with_help_tooltip(
+    trigger: Stateful<Div>,
+    text: impl Into<String>,
+    redundant: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    if HELP_TOOLTIPS.get().show(redundant) {
+        with_tooltip(trigger, text, palette)
+    } else {
+        trigger
+    }
+}
 
 pub(super) fn with_tooltip(
     trigger: Stateful<Div>,

@@ -313,9 +313,11 @@ impl Application {
             }
         };
         self.batch_edit = None;
+        let operation = self.settings.initial_operation();
+        self.settings.remember_operation(operation);
         self.batch_setup = Some(BatchSetupState {
             origin,
-            operation: Operation::AudioMix,
+            operation,
             defaults: None,
             items,
             error: None,
@@ -772,6 +774,7 @@ impl Application {
             && batch.operation != operation
         {
             batch.operation = operation;
+            self.settings.remember_operation(operation);
             batch.defaults = None;
             batch.error = None;
             for item in &mut batch.items {

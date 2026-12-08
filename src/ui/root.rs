@@ -3,6 +3,8 @@
 mod settings_view;
 mod theme_gallery;
 
+use settings_view::SettingsPage;
+
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -237,6 +239,7 @@ struct ApolloRoot {
     page_scroll: SmoothScroll,
     scroll_surface: Option<SurfaceKey>,
     settings_scroll: SmoothScroll,
+    settings_page: SettingsPage,
     theme_scroll: [SmoothScroll; 2],
     settings_whole_page_scroll: Rc<Cell<bool>>,
     batch_scroll: SmoothScroll,
@@ -311,6 +314,7 @@ impl ApolloRoot {
         super::design::apply_corner_radius(preferences.corner_radius());
         super::design::apply_density(preferences.interface_density());
         super::icons::apply_pack(preferences.icon_pack());
+        components::apply_help_tooltips(preferences.interface.help_tooltips);
         let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
         cx.set_reduce_motion(reduced);
         super::design::apply_motion(preferences.animation_speed(), reduced);
@@ -422,6 +426,7 @@ impl ApolloRoot {
             page_scroll: SmoothScroll::vertical(cx.entity_id()),
             scroll_surface: None,
             settings_scroll: SmoothScroll::vertical(cx.entity_id()),
+            settings_page: SettingsPage::Appearance,
             theme_scroll: std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id())),
             settings_whole_page_scroll: Rc::new(Cell::new(false)),
             batch_scroll: SmoothScroll::vertical(cx.entity_id()),
@@ -917,6 +922,7 @@ impl ApolloRoot {
         if enter(&mut self.core) {
             if matches!(self.core.navigation(), NavigationState::Settings { .. }) {
                 self.reload_themes();
+                self.settings_page = SettingsPage::Appearance;
                 self.theme_message = None;
                 self.settings_scroll = SmoothScroll::vertical(cx.entity_id());
                 self.theme_scroll =
@@ -981,7 +987,9 @@ impl ApolloRoot {
             self.pending_batch_operation = Some(operation);
             self.confirmation_modal.focus_cancel(window, cx);
         } else {
+            let before = self.core.settings.clone();
             self.core.select_batch_operation(operation);
+            self.persist_changed_settings(&before);
         }
         cx.notify();
     }
@@ -997,7 +1005,9 @@ impl ApolloRoot {
         };
         if self.can_navigate() && self.core.navigation() == NavigationState::BatchSetup {
             if confirmed {
+                let before = self.core.settings.clone();
                 self.core.select_batch_operation(operation);
+                self.persist_changed_settings(&before);
             }
             if let Some(index) = Operation::ALL.iter().position(|item| *item == operation) {
                 window.focus(&self.batch_operation_focus[index], cx);
@@ -1055,7 +1065,9 @@ impl ApolloRoot {
     }
 
     fn select_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
+        let before = self.core.settings.clone();
         if self.can_navigate() && self.core.select_operation(operation) {
+            self.persist_changed_settings(&before);
             self.invalidate_drag();
             self.resume_frame_position(cx);
             // The selector keeps its stable element ID and focus across operation switches.
@@ -1557,8 +1569,10 @@ impl ApolloRoot {
                         if let Some(error) = error {
                             detail.push_str(". ");
                             detail.push_str(&error);
+                            components::with_tooltip(button, detail, palette)
+                        } else {
+                            components::with_help_tooltip(button, detail, false, palette)
                         }
-                        components::with_tooltip(button, detail, palette)
                     }
                 }),
             ));
@@ -1870,7 +1884,7 @@ impl ApolloRoot {
             field
                 .input
                 .update(cx, |input, _| input.sync(&field.value, enabled, palette));
-            quality_label = quality_label.child(components::with_tooltip(
+            quality_label = quality_label.child(components::with_help_tooltip(
                 div().id("upscale-quality-range").child(
                     TextRole::Secondary
                         .apply(div())
@@ -1878,6 +1892,7 @@ impl ApolloRoot {
                         .child(format!("({min}–{max})")),
                 ),
                 "Lower values favor quality and generally produce larger files.",
+                false,
                 palette,
             ));
             quality = quality
@@ -3282,7 +3297,7 @@ impl ApolloRoot {
                             }
                         })));
                 }
-                actions.push(components::with_tooltip(reset.render(palette, window), "Discard individual settings and use the current shared settings for this file.", palette));
+                actions.push(components::with_help_tooltip(reset.render(palette, window), "Discard individual settings and use the current shared settings for this file.", false, palette));
             }
             actions.extend([cancel.render(palette, window), save.render(palette, window)]);
         } else {
@@ -3761,6 +3776,40 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn change_interface(
+        &mut self,
+        change: impl FnOnce(&mut settings::InterfaceSettings),
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate()
+            || !matches!(self.core.navigation(), NavigationState::Settings { .. })
+            || self.settings_page != SettingsPage::Interface
+        {
+            return;
+        }
+        let before = self.core.settings.clone();
+        change(&mut self.core.settings.interface);
+        if self.core.settings != before {
+            components::apply_help_tooltips(self.core.settings.interface.help_tooltips);
+            self.persist_changed_settings(&before);
+            cx.notify();
+        }
+    }
+
+    fn render_operation_button(
+        &self,
+        button: Button<'_>,
+        operation: Operation,
+        palette: Palette,
+        window: &Window,
+    ) -> gpui::Stateful<gpui::Div> {
+        if self.core.settings.interface.show_operation_icons {
+            button.render_leading_icon(super::icons::operation_icon(operation), palette, window)
+        } else {
+            button.render(palette, window)
+        }
+    }
+
     fn persist_changed_settings(&mut self, before: &AppSettings) {
         if &self.core.settings != before {
             self.settings_dirty = true;
@@ -3845,7 +3894,12 @@ impl ApolloRoot {
                 }
             }
         } else {
+            let last_operation = self.core.settings.last_operation();
             let changed = self.core.poll_background(|| progress.begin());
+            if self.core.settings.last_operation() != last_operation {
+                self.settings_dirty = true;
+                self.persist_settings();
+            }
             self.resume_frame_position(cx);
             let wake = self.wake.clone();
             let frame_changed = self
@@ -4231,14 +4285,17 @@ impl Render for ApolloRoot {
                             ActionState::Enabled(select)
                         };
                     }
-                    button.render(palette, window)
+                    self.render_operation_button(button, operation, palette, window)
                 }));
                 let identity = self
                     .core
                     .source
                     .current()
                     .map(|media| {
-                        let presentation = super::workspace::WorkspacePresentation::new(media);
+                        let presentation = super::workspace::WorkspacePresentation::with_metadata(
+                            media,
+                            self.core.settings.interface.show_source_metadata,
+                        );
                         shell::header_row(
                             Some(close),
                             presentation.file_name,
@@ -4326,9 +4383,10 @@ impl Render for ApolloRoot {
                                         ActionState::Enabled(select)
                                     };
                                 }
-                                button.render(palette, window).when(interactive, |button| {
-                                    button.track_focus(&self.batch_operation_focus[index])
-                                })
+                                self.render_operation_button(button, operation, palette, window)
+                                    .when(interactive, |button| {
+                                        button.track_focus(&self.batch_operation_focus[index])
+                                    })
                             },
                         ));
                     let mut defaults =
@@ -4659,13 +4717,19 @@ impl Render for ApolloRoot {
                     back.render_icon(components::IconRole::Back, palette, window),
                     palette,
                 ),
-                self.settings_surface(palette, window, cx),
+                match self.settings_page {
+                    SettingsPage::Appearance => self.settings_surface(palette, window, cx),
+                    SettingsPage::Interface => self.interface_surface(palette, window, cx),
+                },
                 div(),
             ),
             NavigationState::QueueEdit { .. } => {
                 let edit = self.core.queue_edit();
                 let subtitle = edit.map(|edit| {
-                    let presentation = super::workspace::WorkspacePresentation::new(&edit.media);
+                    let presentation = super::workspace::WorkspacePresentation::with_metadata(
+                        &edit.media,
+                        self.core.settings.interface.show_source_metadata,
+                    );
                     match presentation.metadata {
                         Some(metadata) => format!("{} · {metadata}", presentation.file_name),
                         None => presentation.file_name,
@@ -4722,7 +4786,10 @@ impl Render for ApolloRoot {
                 let shared = self.core.shared_defaults_editor().is_some();
                 let operation = edit.map(|edit| edit.active_operation);
                 let subtitle = edit.filter(|_| !shared).map(|edit| {
-                    let presentation = super::workspace::WorkspacePresentation::new(&edit.media);
+                    let presentation = super::workspace::WorkspacePresentation::with_metadata(
+                        &edit.media,
+                        self.core.settings.interface.show_source_metadata,
+                    );
                     match presentation.metadata {
                         Some(metadata) => format!("{} · {metadata}", presentation.file_name),
                         None => presentation.file_name,

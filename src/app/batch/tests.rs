@@ -437,6 +437,8 @@ fn queue_round_trip_preserves_batch_inspection_and_return_origin() {
     let (second_dir, second) = temp_file("queue-batch-second");
     let mut app = app();
     app.enter_workspace(Operation::Remux);
+    app.settings.interface.default_operation = crate::settings::DefaultOperation::LastUsed;
+    app.settings.remember_operation(Operation::AudioExtract);
     let (wake_tx, wake_rx) = mpsc::channel();
     assert!(
         app.start_batch_paths_with(vec![first.clone(), second.clone()], |paths| {
@@ -449,9 +451,14 @@ fn queue_round_trip_preserves_batch_inspection_and_return_origin() {
             )
         })
     );
+    assert_eq!(
+        app.batch_setup.as_ref().unwrap().operation,
+        Operation::AudioExtract
+    );
     let before_settings = app.batch_setup.clone();
     assert!(app.enter_settings());
     assert!(app.batch_inspecting());
+    app.settings.interface.default_operation = crate::settings::DefaultOperation::VideoUpscale;
     assert_eq!(app.batch_setup, before_settings);
     app.return_from_settings();
     assert_eq!(app.navigation(), crate::app::NavigationState::BatchSetup);
@@ -486,6 +493,8 @@ fn queue_round_trip_preserves_batch_inspection_and_return_origin() {
     app.return_from_queue();
     assert_eq!(app.navigation(), crate::app::NavigationState::BatchSetup);
     assert_eq!(app.batch_setup.as_ref(), Some(&retained));
+    app.select_batch_operation(Operation::FrameCapture);
+    assert_eq!(app.settings.last_operation(), Operation::FrameCapture);
     assert!(app.finish_batch_setup());
     assert_eq!(app.active_operation(), Some(Operation::Remux));
     assert!(app.batch_setup.is_none());
