@@ -179,10 +179,15 @@ impl<'a> Button<'a> {
         } else {
             palette.foreground
         };
-        let selected_fill = if quiet {
+        let pressed_fill = if quiet {
             palette.pressed()
         } else {
             palette.control_pressed()
+        };
+        let selected_fill = if selected {
+            palette.choice_fill(quiet)
+        } else {
+            pressed_fill
         };
         let background = if selected {
             selected_fill
@@ -218,7 +223,11 @@ impl<'a> Button<'a> {
                 .rounded(radius_px())
                 // The focused border replaces the idle border; compensate padding to preserve size.
                 .border(ui_px(M.rule))
-                .border_color(rgba(if quiet { 0 } else { border }))
+                .border_color(rgba(if quiet {
+                    if selected { palette.border() } else { 0 }
+                } else {
+                    border
+                }))
                 .bg(rgba(background))
                 .text_color(rgba(foreground))
                 .whitespace_nowrap(),

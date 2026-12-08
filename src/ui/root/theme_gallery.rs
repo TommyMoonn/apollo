@@ -128,7 +128,7 @@ fn miniature(palette: Palette) -> Div {
                             gpui::fill(
                                 tab,
                                 rgba(if selected {
-                                    palette.control_pressed()
+                                    palette.choice_fill(false)
                                 } else {
                                     palette.control
                                 }),

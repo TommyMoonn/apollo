@@ -33,8 +33,13 @@ pub(super) fn menu_option(
     text_offset: Pixels,
 ) -> Stateful<Div> {
     let label = label.into();
-    let hover = if selected {
+    let selected_fill = if selected {
+        palette.choice_fill(true)
+    } else {
         palette.pressed()
+    };
+    let hover = if selected {
+        selected_fill
     } else {
         palette.hover()
     };
@@ -50,10 +55,10 @@ pub(super) fn menu_option(
             .px(ui_px(M.compact - M.rule))
             .py(ui_px(M.tight - M.rule))
             .border(ui_px(M.rule))
-            .border_color(rgba(0))
+            .border_color(rgba(if selected { palette.border() } else { 0 }))
             .rounded(radius_px())
             .bg(rgba(if selected || highlighted {
-                palette.pressed()
+                selected_fill
             } else {
                 0
             }))
@@ -61,7 +66,7 @@ pub(super) fn menu_option(
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |style| style.bg(rgba(hover)))
-            .active(move |style| style.bg(rgba(palette.pressed())))
+            .active(move |style| style.bg(rgba(selected_fill)))
             .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
             .child(
                 div()

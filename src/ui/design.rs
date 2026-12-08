@@ -361,6 +361,40 @@ impl Palette {
         self.pressed
     }
 
+    /// Persistent choice feedback is stronger than a momentary press, without
+    /// changing the pressed token, control alpha, or a custom theme's ink.
+    #[cfg(any(windows, test))]
+    pub(super) fn choice_fill(self, quiet: bool) -> u32 {
+        let pressed = if quiet {
+            self.pressed()
+        } else {
+            self.control_pressed()
+        };
+        let candidate = if quiet || (pressed & 255) < (self.control & 255) {
+            // The built-in dark opaque theme also represents filled pressed
+            // states as foreground overlays, rather than complete surfaces.
+            (pressed & 0xffffff00) | ((pressed & 255) + 16).min(255)
+        } else {
+            mix_rgb(pressed, self.foreground, 0.065)
+        };
+        // Keep the stronger fill only where it preserves readable labels, and
+        // do not reduce an existing 7:1 ratio below that threshold.
+        let surfaces = [
+            self.background,
+            composite(self.control, self.background),
+            self.popover,
+        ];
+        if surfaces.into_iter().all(|surface| {
+            let before = contrast(self.foreground, composite(pressed, surface));
+            let after = contrast(self.foreground, composite(candidate, surface));
+            after >= before.clamp(4.5, 7.)
+        }) {
+            candidate
+        } else {
+            pressed
+        }
+    }
+
     pub const fn disabled(self) -> u32 {
         self.disabled
     }
@@ -1525,6 +1559,44 @@ mod tests {
                     palette.primary_pressed(),
                 ] {
                     assert!(contrast(palette.primary_foreground, composite(fill, surface)) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn persistent_choices_are_distinct_and_keep_readable_labels() {
+        use crate::settings::{BackgroundMode, ContrastLevel, WindowBackground};
+        for base in [Palette::DARK, Palette::LIGHT] {
+            for (mode, opacity) in [
+                (BackgroundMode::Opaque, 100),
+                (BackgroundMode::Blurred, 85),
+                (BackgroundMode::Mica, 85),
+            ] {
+                for level in [0, 50, 100] {
+                    let palette = base.for_window(
+                        WindowBackground { mode, opacity },
+                        ContrastLevel::new(level),
+                    );
+                    for quiet in [true, false] {
+                        let pressed = if quiet {
+                            palette.pressed()
+                        } else {
+                            palette.control_pressed()
+                        };
+                        let selected = palette.choice_fill(quiet);
+                        let local = composite(palette.control, palette.background);
+                        assert_ne!(
+                            composite(selected, local),
+                            composite(pressed, local),
+                            "{mode:?}, {opacity}%, contrast {level}, quiet {quiet}, polarity {:?}",
+                            base.polarity
+                        );
+                        assert!(contrast(palette.foreground, composite(selected, local)) >= 4.5);
+                        if !quiet && (pressed & 255) == (palette.control & 255) {
+                            assert_eq!(selected & 255, pressed & 255);
+                        }
+                    }
                 }
             }
         }

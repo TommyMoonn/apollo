@@ -249,24 +249,35 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
-fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> {
-    let control_height = ui_px(M.compact_height)
-        .max(gpui::px(TextRole::Control.resolve().line_height) + ui_px(2. * M.tight));
-    let opacity_label = if opacity == 100 {
-        "Opaque".to_owned()
-    } else {
-        format!("{opacity}% opacity")
+fn window_preview(
+    palette: Palette,
+    background: settings::WindowBackground,
+    contrast: u8,
+) -> Stateful<Div> {
+    use settings::BackgroundMode;
+
+    // A material swatch, not a screenshot of the native compositor. Blur keeps
+    // a broad luminance transition; Mica uses a quieter wallpaper-derived wash.
+    let (material, dark, light) = match background.mode {
+        BackgroundMode::Opaque => ("Opaque", 0x202020ff, 0xe8e8e8ff),
+        BackgroundMode::Blurred => ("Blur", 0x202020ff, 0xe8e8e8ff),
+        BackgroundMode::Mica => ("Mica", 0x686868ff, 0x969696ff),
     };
-    let description = format!("Preview: {opacity_label}, contrast increased {contrast}%");
-    // Keep a rim of the illustrative desktop visible around the sample window.
-    // This provides an unchanged reference for the actual backing alpha without
-    // pretending to reproduce native Blur or Mica.
+    let label = if background.mode == BackgroundMode::Opaque {
+        material.to_owned()
+    } else {
+        format!("{material} · {}%", background.opacity)
+    };
+    let description =
+        format!("Illustrative material preview: {label}, contrast increased {contrast}%");
     let desktop = linear_gradient(
         135.,
-        linear_color_stop(rgba(0x202020ff), 0.),
-        linear_color_stop(rgba(0xe8e8e8ff), 1.),
+        linear_color_stop(rgba(dark), 0.),
+        linear_color_stop(rgba(light), 1.),
     );
-    let sample_control = |label: &'static str, value: &'static str, dropdown: bool| {
+    let control_height = ui_px(M.compact_height)
+        .max(gpui::px(TextRole::Control.resolve().line_height) + ui_px(2. * M.tight));
+    let sample_control = |value: &'static str, dropdown: bool| {
         div()
             .flex()
             .items_center()
@@ -278,30 +289,24 @@ fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> 
             .border(ui_px(M.rule))
             .border_color(rgba(palette.border()))
             .bg(rgba(palette.control))
-            .child(TextRole::Control.apply(div()).truncate().child(label))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .gap(ui_px(M.tight))
-                    .child(
-                        TextRole::Secondary
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .truncate()
-                            .child(value),
-                    )
-                    .when(dropdown, |row| {
-                        row.child(
-                            svg()
-                                .path(IconRole::Expand.path())
-                                .size(ui_px(M.icon_size))
-                                .flex_shrink_0()
-                                .text_color(rgba(palette.foreground)),
-                        )
-                    }),
-            )
+            .child(if dropdown {
+                TextRole::Control.apply(div()).truncate().child(value)
+            } else {
+                TextRole::Secondary
+                    .apply(div())
+                    .text_color(rgba(palette.secondary()))
+                    .truncate()
+                    .child(value)
+            })
+            .when(dropdown, |row| {
+                row.child(
+                    svg()
+                        .path(IconRole::Expand.path())
+                        .size(ui_px(M.icon_size))
+                        .flex_shrink_0()
+                        .text_color(rgba(palette.foreground)),
+                )
+            })
     };
     div()
         .id("window-preview")
@@ -325,7 +330,7 @@ fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> 
                 .rounded(radius_px())
                 .border(ui_px(M.rule))
                 .border_color(rgba(palette.border()))
-                .bg(rgba(palette.workspace_background(opacity)))
+                .bg(rgba(palette.workspace_background(background.opacity)))
                 .text_color(rgba(palette.foreground))
                 .child(
                     div()
@@ -342,7 +347,8 @@ fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> 
                             TextRole::Secondary
                                 .apply(div())
                                 .text_color(rgba(palette.secondary()))
-                                .child(opacity_label),
+                                .truncate()
+                                .child(label),
                         ),
                 )
                 .child(
@@ -353,9 +359,8 @@ fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> 
                         .justify_center()
                         .gap(ui_px(M.compact))
                         .p(ui_px(M.related))
-                        .child(TextRole::Body.apply(div()).child("Remux"))
-                        .child(sample_control("Source", "clip.mkv", false))
-                        .child(sample_control("Format", "MP4", true))
+                        .child(sample_control("clip.mkv", false))
+                        .child(sample_control("MP4", true))
                         .child(
                             div()
                                 .flex()
@@ -363,11 +368,11 @@ fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> 
                                 .justify_between()
                                 .gap(ui_px(M.compact))
                                 .child(
-                                    TextRole::Secondary
-                                        .apply(div())
-                                        .text_color(rgba(palette.secondary()))
-                                        .truncate()
-                                        .child("Ready"),
+                                    div()
+                                        .w(relative(0.34))
+                                        .h(ui_px(4.))
+                                        .rounded(radius_px())
+                                        .bg(rgba(palette.track())),
                                 )
                                 .child(
                                     TextRole::Control
@@ -377,7 +382,7 @@ fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> 
                                         .rounded(radius_px())
                                         .bg(rgba(palette.primary))
                                         .text_color(rgba(palette.primary_foreground))
-                                        .child("Add to queue"),
+                                        .child("Queue"),
                                 ),
                         ),
                 ),
@@ -606,7 +611,7 @@ impl ApolloRoot {
             ui_px(M.header_identity_min_width + 148. + 2. * M.related) + readout_width;
         let wide = preview_width >= ui_px(260.)
             && available - preview_width - ui_px(M.focal) >= controls_width;
-        let preview = window_preview(palette, background.opacity, contrast);
+        let preview = window_preview(palette, background, contrast);
         // Neither column requests the entire row width in the side-by-side
         // layout. Both stretch to the taller content, without a fixed height.
         let layout = div().flex().w_full().min_w_0().gap(ui_px(M.focal));
