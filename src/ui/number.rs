@@ -22,6 +22,28 @@ impl NumberSpec {
             format!("{:.1}", f64::from(value) / 10.)
         }
     }
+    /// Compact range text for settings labels, using the same bounds as validation.
+    pub fn range_hint(self) -> String {
+        let bound = |value: i16| {
+            let text = if self.whole_units {
+                value.to_string()
+            } else if value % 10 == 0 {
+                (value / 10).to_string()
+            } else {
+                format!("{:.1}", f64::from(value) / 10.)
+            };
+            text.replace('-', "−")
+        };
+        let gap = if self.unit == "%" { "" } else { " " };
+        format!(
+            "({}–{}{}{})",
+            bound(self.minimum),
+            bound(self.maximum),
+            gap,
+            self.unit
+        )
+    }
+
     /// Clamp a complete whole-unit edit at commit, not while the user types.
     pub fn parse_committed(self, text: &str) -> Option<i16> {
         if !self.whole_units {
@@ -129,6 +151,21 @@ mod tests {
     use super::{
         CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC,
     };
+
+    #[test]
+    fn range_hints_use_display_units_not_internal_tenths() {
+        assert_eq!(FONT_SIZE_SPEC.range_hint(), "(6–72 px)");
+        assert_eq!(UI_ZOOM_SPEC.range_hint(), "(80–150%)");
+        assert_eq!(crate::ui::audio_mix::GAIN_SPEC.range_hint(), "(−60–12 dB)");
+        let fractional = super::NumberSpec {
+            minimum: -15,
+            maximum: 5,
+            step: 1,
+            unit: "dB",
+            whole_units: false,
+        };
+        assert_eq!(fractional.range_hint(), "(−1.5–0.5 dB)");
+    }
 
     #[test]
     fn dimension_steps_preserve_positive_even_bounds_without_overflow() {

@@ -150,7 +150,7 @@ impl ApolloRoot {
                                 }),
                         );
                         (index != 0)
-                            .then(|| components::separator(palette))
+                            .then(|| components::section_separator(palette))
                             .into_iter()
                             .chain([group])
                     }),

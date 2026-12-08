@@ -12,10 +12,15 @@ use crate::ui::{
     self,
     components::{self, ActionState, Button, IconRole, Tone},
     design::{
-        DensityMetrics, METRICS as M, Palette, TextRole, inset_radius_px, preview_radius_px,
-        radius_px, ui_px,
+        DensityMetrics, METRICS as M, Palette, TextRole, inset_radius_px,
+        material_preview_colors as scene_colors, preview_radius_px, radius_px, ui_px,
     },
-    icons, shell,
+    icons,
+    number::{
+        CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, NumberSpec, UI_ZOOM_SPEC,
+        WINDOW_HEIGHT_SPEC, WINDOW_OPACITY_SPEC, WINDOW_WIDTH_SPEC,
+    },
+    shell,
 };
 
 use super::ApolloRoot;
@@ -70,6 +75,31 @@ fn preference_label(label: impl IntoElement, description: Option<&str>, palette:
                 .whitespace_normal()
                 .child(text.to_owned())
         }))
+}
+
+/// Keep bounds adjacent to the primary label, with the same supporting text
+/// role used for other settings hints. Wrap as a unit at narrow widths.
+pub(super) fn preference_hint_label(label: &'static str, hint: String, palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_px(M.tight))
+        .child(label)
+        .child(
+            TextRole::Secondary
+                .apply(div())
+                .text_color(rgba(palette.secondary()))
+                .child(hint),
+        )
+}
+
+pub(super) fn preference_range_label(
+    label: &'static str,
+    spec: NumberSpec,
+    palette: Palette,
+) -> Div {
+    preference_hint_label(label, spec.range_hint(), palette)
 }
 
 pub(super) fn preference_row(
@@ -247,8 +277,8 @@ fn preview_scene(include_content: bool, softened: bool) -> Div {
         .h_full()
         .bg(linear_gradient(
             135.,
-            linear_color_stop(rgba(0x303030ff), 0.),
-            linear_color_stop(rgba(0x777777ff), 1.),
+            linear_color_stop(rgba(scene_colors::WALLPAPER_START), 0.),
+            linear_color_stop(rgba(scene_colors::WALLPAPER_END), 1.),
         ))
         .when(include_content, |scene| {
             let blur = ui_px(if softened { 38. } else { 22. });
@@ -263,8 +293,12 @@ fn preview_scene(include_content: bool, softened: bool) -> Div {
                         .size(ui_px(100.))
                         .rounded_full()
                         .shadow(vec![
-                            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0xb0b0b0d0).into())
-                                .blur_radius(blur),
+                            BoxShadow::new(
+                                gpui::px(0.),
+                                gpui::px(0.),
+                                rgba(scene_colors::CONTENT_LIGHT).into(),
+                            )
+                            .blur_radius(blur),
                         ]),
                 )
                 .child(
@@ -275,8 +309,12 @@ fn preview_scene(include_content: bool, softened: bool) -> Div {
                         .size(ui_px(88.))
                         .rounded_full()
                         .shadow(vec![
-                            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0x181818b0).into())
-                                .blur_radius(blur),
+                            BoxShadow::new(
+                                gpui::px(0.),
+                                gpui::px(0.),
+                                rgba(scene_colors::CONTENT_DARK).into(),
+                            )
+                            .blur_radius(blur),
                         ]),
                 )
         })
@@ -591,7 +629,7 @@ impl ApolloRoot {
                     .w_full()
                     .min_w_0()
                     .child(preference_row(
-                        "Opacity",
+                        preference_range_label("Opacity", WINDOW_OPACITY_SPEC, palette),
                         None,
                         self.window_opacity_slider.clone(),
                         palette,
@@ -612,7 +650,7 @@ impl ApolloRoot {
             )
         });
         controls = controls.child(preference_row(
-            "Increase contrast",
+            preference_range_label("Increase contrast", CONTRAST_SPEC, palette),
             caps.high_contrast
                 .then_some("Maximum while Windows High Contrast is on."),
             self.contrast_slider.clone(),
@@ -626,13 +664,20 @@ impl ApolloRoot {
         let preview_width = available * 0.4;
         let text = window.text_system();
         let label_width = [
-            "Translucent window",
-            "Opacity",
-            "Backdrop",
-            "Increase contrast",
+            ("Translucent window", None),
+            ("Opacity", Some(WINDOW_OPACITY_SPEC)),
+            ("Backdrop", None),
+            ("Increase contrast", Some(CONTRAST_SPEC)),
         ]
         .into_iter()
-        .map(|label| components::text_width(text, TextRole::Body, label))
+        .map(|(label, spec)| {
+            let width = components::text_width(text, TextRole::Body, label);
+            width
+                + spec.map_or(gpui::px(0.), |spec| {
+                    ui_px(M.tight)
+                        + components::text_width(text, TextRole::Secondary, &spec.range_hint())
+                })
+        })
         .fold(ui_px(M.header_identity_min_width), |width, label| {
             width.max(label)
         });
@@ -970,7 +1015,7 @@ impl ApolloRoot {
             ))
             .children(custom.then(|| {
                 preference_row(
-                    "Custom width (px)",
+                    preference_range_label("Custom width", WINDOW_WIDTH_SPEC, palette),
                     None,
                     self.window_width_input.clone(),
                     palette,
@@ -978,7 +1023,7 @@ impl ApolloRoot {
             }))
             .children(custom.then(|| {
                 preference_row(
-                    "Custom height (px)",
+                    preference_range_label("Custom height", WINDOW_HEIGHT_SPEC, palette),
                     None,
                     self.window_height_input.clone(),
                     palette,
@@ -1082,7 +1127,7 @@ impl ApolloRoot {
                         palette,
                     )),
             )
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(
                 section("Presentation")
                     .child(preference_row("Show operation icons", None, icons, palette))
@@ -1099,7 +1144,7 @@ impl ApolloRoot {
                         palette,
                     )),
             )
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.window_preferences_section(palette, window, cx))
     }
 
@@ -1110,28 +1155,34 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> Div {
         let slider_row = |label: &'static str,
+                          spec: NumberSpec,
                           value: u8,
                           slider: &gpui::Entity<ui::slider::Slider>,
                           cx: &mut Context<Self>| {
             slider.update(cx, |slider, _| {
                 slider.sync(value, self.can_navigate(), palette)
             });
-            preference_row(label, None, slider.clone(), palette)
+            preference_row(
+                preference_range_label(label, spec, palette),
+                None,
+                slider.clone(),
+                palette,
+            )
         };
         let stepper_row = |label: &'static str,
+                           spec: NumberSpec,
                            value: u8,
                            input: &gpui::Entity<ui::text_input::TextInput>,
-                           unit: &'static str,
                            cx: &mut Context<Self>| {
             input.update(cx, |input, _| {
                 input.sync_number(i16::from(value), self.can_navigate(), palette, window);
             });
             preference_row(
-                label,
+                preference_range_label(label, spec, palette),
                 None,
                 components::number_with_unit(
                     input.clone(),
-                    unit,
+                    spec.unit,
                     components::number_unit_width(window, &["px", "%"]),
                     palette,
                     window,
@@ -1141,20 +1192,21 @@ impl ApolloRoot {
         };
         let font_size_row = stepper_row(
             "Font size",
+            FONT_SIZE_SPEC,
             self.core.settings.font_size(),
             &self.font_size_input,
-            "px",
             cx,
         );
         let ui_zoom_row = stepper_row(
             "UI zoom",
+            UI_ZOOM_SPEC,
             self.core.settings.ui_zoom(),
             &self.ui_zoom_input,
-            "%",
             cx,
         );
         let corner_radius_row = slider_row(
             "Corner radius",
+            CORNER_RADIUS_SPEC,
             self.core.settings.corner_radius(),
             &self.corner_radius_slider,
             cx,
@@ -1205,18 +1257,6 @@ impl ApolloRoot {
                     gpui::Toggled::False
                 })
         });
-        let motion_row = |label: &'static str, choices: gpui::Div| {
-            div()
-                .flex()
-                .flex_wrap()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(M.related))
-                .child(TextRole::Body.apply(div()).child(label))
-                .child(choices)
-        };
         let requested = self.core.settings.typeface();
         let effective = ui::design::effective_typeface();
         let warning_slot_size = components::warning_slot_size(window);
@@ -1264,15 +1304,15 @@ impl ApolloRoot {
             .min_w_0()
             .gap(ui_px(M.section / 2.))
             .child(self.theme_gallery(palette, window, cx))
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.icon_pack_choices(palette, window, cx))
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(
                 section("Typography")
                     .child(typeface_row)
                     .child(font_size_row),
             )
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(
                 section("Geometry")
                     .child(ui_zoom_row)
@@ -1290,19 +1330,23 @@ impl ApolloRoot {
                         palette,
                     )),
             )
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(
                 section("Motion")
-                    .child(motion_row(
+                    .child(preference_row(
                         "Reduce motion",
+                        Some("System follows the operating system preference."),
                         components::segmented_selector(motion_choices, palette),
+                        palette,
                     ))
-                    .child(motion_row(
+                    .child(preference_row(
                         "Animation speed",
+                        None,
                         components::segmented_selector(speed_choices, palette),
+                        palette,
                     )),
             )
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.window_appearance_section(palette, window, cx))
     }
 }

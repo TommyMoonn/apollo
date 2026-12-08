@@ -421,7 +421,8 @@ pub(super) fn number_editor_width(window: &Window) -> Pixels {
 }
 
 /// Shared numeric unit column. Reserve the widest unit in the group so the
-/// control bodies line up, and align the unit text to the trailing edge.
+/// control bodies line up. Units start at the same compact gap after the editor;
+/// any unused column space stays after the unit, not between it and the editor.
 pub(super) fn number_unit_width(window: &Window, units: &[&str]) -> Pixels {
     units.iter().fold(px(0.), |width, unit| {
         width.max(text_width(window.text_system(), TextRole::Control, unit))
@@ -444,7 +445,7 @@ pub(super) fn number_with_unit(
             TextRole::Control
                 .apply(div())
                 .w(unit_width)
-                .text_right()
+                .text_left()
                 .relative()
                 .top(control_text_offset(window))
                 .text_color(rgba(palette.secondary()))
@@ -726,12 +727,21 @@ pub(super) fn preview_choice(
     with_tooltip(card, label.to_owned(), palette)
 }
 
-pub fn separator(palette: Palette) -> Div {
+fn separator_line(color: u32) -> Div {
     div()
         .w_full()
         .h(ui_px(M.rule))
         .flex_shrink_0()
-        .bg(rgba(palette.separator()))
+        .bg(rgba(color))
+}
+
+pub fn separator(palette: Palette) -> Div {
+    separator_line(palette.separator())
+}
+
+/// Settings section boundaries are decorative, not control outlines.
+pub(super) fn section_separator(palette: Palette) -> Div {
+    separator_line(palette.section_separator())
 }
 
 #[derive(Clone, Copy)]

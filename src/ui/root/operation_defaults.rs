@@ -32,7 +32,9 @@ use crate::{
 
 use super::{
     ApolloRoot,
-    settings_view::{SettingsPage, preference_row, section},
+    settings_view::{
+        SettingsPage, preference_hint_label, preference_range_label, preference_row, section,
+    },
 };
 
 pub(super) struct OperationDefaultsControls {
@@ -405,7 +407,7 @@ impl ApolloRoot {
             .child(components::heading("Audio Mix"))
             .child(preference_row("Track selection", None, tracks, palette))
             .child(preference_row(
-                fields[0].0,
+                preference_range_label(fields[0].0, fields[0].1, palette),
                 None,
                 numeric_control(
                     controls.numbers[0].0.clone(),
@@ -418,15 +420,20 @@ impl ApolloRoot {
             .child(preference_row("Output container", None, container, palette))
             .child(preference_row(
                 "Loudness normalization",
-                None,
+                Some("Adjusts the mix to the specified loudness targets."),
                 toggle,
                 palette,
             ));
         if prefs.normalization_enabled {
             for (index, (label, spec, _)) in fields.into_iter().enumerate().skip(1) {
                 body = body.child(preference_row(
-                    label,
-                    None,
+                    preference_range_label(label, spec, palette),
+                    match index {
+                        1 => Some("Target perceived loudness of the mix."),
+                        2 => Some("Caps peaks between samples to reduce clipping."),
+                        3 => Some("Target dynamic range of the mix."),
+                        _ => None,
+                    },
                     numeric_control(
                         controls.numbers[index].0.clone(),
                         spec.unit,
@@ -444,15 +451,15 @@ impl ApolloRoot {
             .min_w_0()
             .gap(ui_px(M.section / 2.))
             .child(self.common_output_surface(palette, window, cx))
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(body)
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.upscale_defaults_surface(palette, window, cx))
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.remux_defaults_surface(palette, window, cx))
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.extract_defaults_surface(palette, window, cx))
-            .child(components::separator(palette))
+            .child(components::section_separator(palette))
             .child(self.frame_capture_defaults_surface(palette, window, cx))
     }
 
@@ -489,11 +496,14 @@ impl ApolloRoot {
             cx,
         );
         let effective = self.resolved_output_folder.as_ref();
-        let hint = (prefs.destination != OutputDestination::Source && effective.is_none())
-            .then_some("Folder unavailable. New files use their source folder.");
+        let hint = if prefs.destination != OutputDestination::Source && effective.is_none() {
+            "Folder unavailable. New files use their source folder."
+        } else {
+            "Used for new sources and batches."
+        };
         let mut body = section("Common output").child(preference_row(
             "Destination",
-            hint,
+            Some(hint),
             destinations,
             palette,
         ));
@@ -684,7 +694,7 @@ impl ApolloRoot {
             .settled_capabilities()
             .and_then(|caps| capability_for_codec(caps, prefs.codec).unavailable_reason());
         let encoder_hint = match selection {
-            VideoEncoderSelection::Auto if reason.is_some() => {
+            VideoEncoderSelection::Auto => {
                 Some("Auto uses CPU when NVENC is unavailable.".to_owned())
             }
             VideoEncoderSelection::NvidiaNvenc => {
@@ -704,7 +714,12 @@ impl ApolloRoot {
             .min_w_0()
             .gap(ui_px(M.related))
             .child(components::heading("Upscale"))
-            .child(preference_row("Target resolution", None, targets, palette));
+            .child(preference_row(
+                "Target resolution",
+                Some("Sets the maximum dimensions while preserving aspect ratio."),
+                targets,
+                palette,
+            ));
         for (index, (input, _)) in controls.upscale_dimensions.iter().enumerate() {
             let custom = prefs.target.is_custom();
             input.update(cx, |field, _| {
@@ -751,7 +766,11 @@ impl ApolloRoot {
                     window,
                 );
                 body = body.child(preference_row(
-                    DIMENSION_LABELS[index],
+                    preference_hint_label(
+                        DIMENSION_LABELS[index],
+                        "(positive even px)".to_owned(),
+                        palette,
+                    ),
                     hint,
                     numeric_control(stepper, "px", palette, window),
                     palette,
@@ -783,12 +802,16 @@ impl ApolloRoot {
             });
             if visible {
                 body = body.child(preference_row(
-                    if nvenc {
-                        "NVENC quality"
-                    } else {
-                        "CPU quality"
-                    },
-                    None,
+                    preference_range_label(
+                        if nvenc {
+                            "NVENC quality"
+                        } else {
+                            "CPU quality"
+                        },
+                        quality_spec(nvenc),
+                        palette,
+                    ),
+                    Some("Lower values favor quality, usually increasing file size."),
                     numeric_control(input.clone(), quality_spec(nvenc).unit, palette, window),
                     palette,
                 ));
@@ -867,10 +890,15 @@ impl ApolloRoot {
             .min_w_0()
             .gap(ui_px(M.related))
             .child(components::heading("Audio Extract"))
-            .child(preference_row("Output format", None, formats, palette))
+            .child(preference_row(
+                "Output format",
+                Some("Original copies the audio without re-encoding."),
+                formats,
+                palette,
+            ))
             .child(preference_row(
                 "Batch track selection",
-                Some("Single files select the first track."),
+                Some("Applies to batches; single files always use the first track."),
                 tracks,
                 palette,
             ))
@@ -918,8 +946,8 @@ impl ApolloRoot {
             .child(components::heading("Frame Capture"))
             .child(preference_row("Output format", None, formats, palette))
             .child(preference_row(
-                "Default frame step",
-                None,
+                preference_range_label("Default frame step", FRAME_STEP_SPEC, palette),
+                Some("Navigation only; does not change captured frames."),
                 numeric_control(input, FRAME_STEP_SPEC.unit, palette, window),
                 palette,
             ))

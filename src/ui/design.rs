@@ -5,6 +5,16 @@ use crate::settings::ThemePolarity;
 #[cfg(any(windows, test))]
 pub(super) mod themes;
 
+/// Theme-independent reference scene: the same desktop must be visible behind
+/// each material preview, regardless of the active application palette.
+#[cfg(windows)]
+pub(super) mod material_preview_colors {
+    pub const WALLPAPER_START: u32 = 0x303030ff;
+    pub const WALLPAPER_END: u32 = 0x777777ff;
+    pub const CONTENT_LIGHT: u32 = 0xb0b0b0d0;
+    pub const CONTENT_DARK: u32 = 0x181818b0;
+}
+
 /// Semantic colors are resolved once for each surface. Light is not an inversion
 /// of dark: controls, popovers and interaction states have their own neutral fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,6 +357,14 @@ impl Palette {
 
     pub const fn separator(self) -> u32 {
         self.separator
+    }
+
+    /// Decorative section boundaries are quieter than ordinary separators.
+    /// Preserve the resolved hue and converge on the full separator at maximum contrast.
+    #[cfg(any(windows, test))]
+    pub(crate) const fn section_separator(self) -> u32 {
+        let alpha = self.separator & 255;
+        (self.separator & !255) | (alpha * (255 + alpha) / 510)
     }
 
     pub const fn border(self) -> u32 {
@@ -1476,6 +1494,28 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn section_separators_are_muted_and_preserve_increased_contrast() {
+        use crate::settings::ContrastLevel;
+        for base in [Palette::DARK, Palette::LIGHT] {
+            let mut previous_alpha = 0;
+            for level in 0..=100 {
+                let palette = base.with_contrast(ContrastLevel::new(level));
+                let separator = palette.separator();
+                let section = palette.section_separator();
+                assert_eq!(section & !255, separator & !255);
+                assert!((section & 255) >= previous_alpha);
+                assert!((section & 255) <= (separator & 255));
+                if level == 0 {
+                    assert!((section & 255) < (separator & 255));
+                } else if level == 100 {
+                    assert_eq!(section, separator);
+                }
+                previous_alpha = section & 255;
             }
         }
     }
