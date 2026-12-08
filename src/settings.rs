@@ -630,6 +630,12 @@ pub(crate) struct AppSettings {
         skip_serializing_if = "operations::OperationDefaults::is_default"
     )]
     pub(crate) operations: operations::OperationDefaults,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "operations::OutputDefaults::is_default"
+    )]
+    pub(crate) output_defaults: operations::OutputDefaults,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -915,6 +921,33 @@ impl AppSettings {
     pub(crate) fn output_directory(&self, source_fallback: &Path) -> Option<PathBuf> {
         existing_directory(self.last_output_directory.as_deref())
             .or_else(|| existing_directory(Some(source_fallback)))
+    }
+
+    /// Capture the selected existing directory, or fall back to each source folder.
+    pub(crate) fn output_seed(&self) -> Option<PathBuf> {
+        use operations::OutputDestination;
+        let selected = match self.output_defaults.destination {
+            OutputDestination::Source => None,
+            OutputDestination::LastOutput => self.last_output_directory.as_deref(),
+            OutputDestination::Custom => self.output_defaults.custom_directory.as_deref(),
+        };
+        existing_directory(selected.filter(|path| path.is_absolute()))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn choose_output_directory(&mut self, path: PathBuf) -> bool {
+        if !path.is_absolute() || !path.is_dir() {
+            return false;
+        }
+        self.output_defaults.custom_directory = Some(path);
+        self.output_defaults.destination = operations::OutputDestination::Custom;
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn reset_operation_defaults(&mut self) {
+        self.operations = Default::default();
+        self.output_defaults = Default::default();
     }
 
     pub(crate) fn remember_source(&mut self, selected_path: &Path) {

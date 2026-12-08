@@ -277,6 +277,9 @@ struct ApolloRoot {
     theme_message: Option<String>,
     theme_export_id: Option<String>,
     theme_remove_id: Option<String>,
+    reset_operations_confirming: bool,
+    output_folder_error: Option<String>,
+    resolved_output_folder: Option<PathBuf>,
     settings_error: Option<String>,
     settings_dirty: bool,
     typeface_picker: gpui::Entity<TypefacePicker>,
@@ -588,6 +591,9 @@ impl ApolloRoot {
             theme_message: None,
             theme_export_id: None,
             theme_remove_id: None,
+            reset_operations_confirming: false,
+            output_folder_error: None,
+            resolved_output_folder: None,
             settings_error,
             settings_dirty: false,
             typeface_picker,
@@ -1135,6 +1141,7 @@ impl ApolloRoot {
         self.exit == ExitState::Open
             && self.pending_batch_operation.is_none()
             && self.theme_remove_id.is_none()
+            && !self.reset_operations_confirming
             && self.shortcut_edit.is_none()
             && !self.queue_cancel_confirming
             && !self.file_dialog.is_pending()
@@ -3816,6 +3823,10 @@ impl ApolloRoot {
     }
 
     fn apply_dialog(&mut self, origin: InputDialogOrigin, completion: FileDialogCompletion) {
+        if completion.target == DialogTarget::OutputFolder {
+            self.settle_output_folder(completion.outcome);
+            return;
+        }
         if matches!(
             completion.target,
             DialogTarget::ThemeImport | DialogTarget::ThemeExport
@@ -4433,6 +4444,9 @@ impl ApolloRoot {
         }
         if self.shortcut_edit.is_some() {
             self.dismiss_shortcut_edit(window, cx);
+        }
+        if self.reset_operations_confirming {
+            self.resolve_operation_reset(false, window, cx);
         }
         if self.theme_remove_id.is_some() {
             self.resolve_theme_removal(false, window, cx);
@@ -5551,12 +5565,15 @@ impl Render for ApolloRoot {
                     || root.exit == ExitState::Confirming
                     || root.queue_cancel_confirming
                     || root.theme_remove_id.is_some()
+                    || root.reset_operations_confirming
                 {
                     if event.keystroke.key == "escape" {
                         if root.pending_batch_operation.is_some() {
                             root.resolve_batch_operation(false, window, cx);
                         } else if root.exit == ExitState::Confirming {
                             root.dismiss_close(window, cx);
+                        } else if root.reset_operations_confirming {
+                            root.resolve_operation_reset(false, window, cx);
                         } else if root.theme_remove_id.is_some() {
                             root.resolve_theme_removal(false, window, cx);
                         } else {
@@ -5602,6 +5619,8 @@ impl Render for ApolloRoot {
                         Some(self.exit_confirmation_view(palette, window, cx))
                     } else if self.queue_cancel_confirming {
                         Some(self.cancel_queue_view(palette, window, cx))
+                    } else if self.reset_operations_confirming {
+                        Some(self.operation_reset_view(palette, window, cx))
                     } else if let Some(id) = &self.theme_remove_id {
                         Some(self.theme_removal_view(id, palette, window, cx))
                     } else if self.shortcut_edit.is_some() {
@@ -5868,9 +5887,11 @@ mod tests {
             "ffmpeg", "ffprobe",
         )));
         for outcome in ["failure", "cancel", "success"] {
-            let Some(MediaLoadStart::Probe(request)) =
-                core.source.begin_load(&path, core.settings.operations)
-            else {
+            let Some(MediaLoadStart::Probe(request)) = core.source.begin_load(
+                &path,
+                core.settings.operations,
+                core.settings.output_seed(),
+            ) else {
                 panic!("expected a fresh probe")
             };
             let (sender, receiver) = mpsc::sync_channel(1);

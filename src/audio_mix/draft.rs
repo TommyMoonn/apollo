@@ -293,6 +293,11 @@ impl AudioMixDraft {
         self.invalidate_ready_validation();
     }
 
+    pub(crate) fn seed_output_directory(&mut self, directory: &std::path::Path) {
+        self.output_name.seed_directory(directory);
+        self.invalidate_ready_validation();
+    }
+
     pub fn set_custom_output_path(&mut self, output: PathBuf) {
         self.output_name.set_custom_path(output);
         self.invalidate_ready_validation();

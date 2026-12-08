@@ -23,6 +23,8 @@ pub(crate) enum DialogTarget {
     ThemeImport,
     #[cfg(any(windows, test))]
     ThemeExport,
+    #[cfg(any(windows, test))]
+    OutputFolder,
     AudioMixOutput {
         session_id: u64,
     },
@@ -68,6 +70,8 @@ pub(crate) enum FileDialogRequest {
     },
     #[cfg(any(windows, test))]
     OpenTheme,
+    #[cfg(any(windows, test))]
+    ChooseOutputFolder { initial_directory: Option<PathBuf> },
     SaveOutput {
         target: DialogTarget,
         options: SaveDialogOptions,
@@ -80,6 +84,8 @@ impl FileDialogRequest {
             Self::OpenSources { target, .. } => *target,
             #[cfg(any(windows, test))]
             Self::OpenTheme => DialogTarget::ThemeImport,
+            #[cfg(any(windows, test))]
+            Self::ChooseOutputFolder { .. } => DialogTarget::OutputFolder,
             Self::SaveOutput { target, .. } => *target,
         }
     }
@@ -133,7 +139,7 @@ impl DialogTarget {
             Self::FrameCaptureOutput { session_id } => (Operation::FrameCapture, session_id),
             Self::BatchInput | Self::BatchAppend => return None,
             #[cfg(any(windows, test))]
-            Self::ThemeImport | Self::ThemeExport => return None,
+            Self::ThemeImport | Self::ThemeExport | Self::OutputFolder => return None,
         })
     }
 }
@@ -146,13 +152,15 @@ impl Application {
         #[cfg(any(windows, test))]
         if matches!(
             request.target(),
-            DialogTarget::ThemeImport | DialogTarget::ThemeExport
+            DialogTarget::ThemeImport | DialogTarget::ThemeExport | DialogTarget::OutputFolder
         ) {
             return request;
         }
         let initial_directory = match &mut request {
             #[cfg(any(windows, test))]
-            FileDialogRequest::OpenTheme => return request,
+            FileDialogRequest::OpenTheme | FileDialogRequest::ChooseOutputFolder { .. } => {
+                return request;
+            }
             FileDialogRequest::OpenSources {
                 initial_directory, ..
             } => initial_directory,
@@ -161,7 +169,12 @@ impl Application {
                     .initial_directory
                     .as_deref()
                     .unwrap_or(Path::new("."));
-                options.initial_directory = self.settings.output_directory(fallback);
+                // The draft owns its destination, including an explicit per-item override.
+                options.initial_directory = if fallback.is_dir() {
+                    Some(fallback.to_path_buf())
+                } else {
+                    self.settings.output_directory(fallback)
+                };
                 return request;
             }
         };
@@ -274,7 +287,7 @@ impl Application {
         let FileDialogCompletion { target, outcome } = completion;
         if matches!(
             target,
-            DialogTarget::ThemeImport | DialogTarget::ThemeExport
+            DialogTarget::ThemeImport | DialogTarget::ThemeExport | DialogTarget::OutputFolder
         ) {
             return;
         }

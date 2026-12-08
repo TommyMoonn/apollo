@@ -4,7 +4,7 @@ use crate::app::dialogs::OutputDraft;
 use crate::file_dialog::FileDialogStartError;
 
 #[test]
-fn dialog_requests_prefer_independent_remembered_directories() {
+fn dialog_requests_prefer_remembered_input_and_draft_output_directory() {
     let (source_directory, source_path) = temp_file("remember-source");
     let output_directory = source_directory.join("remembered-output");
     fs::create_dir_all(&output_directory).unwrap();
@@ -38,7 +38,7 @@ fn dialog_requests_prefer_independent_remembered_directories() {
     let FileDialogRequest::SaveOutput { options, .. } = save else {
         unreachable!();
     };
-    assert_eq!(options.initial_directory, Some(output_directory));
+    assert_eq!(options.initial_directory, Some(source_directory.clone()));
     fs::remove_dir_all(source_directory).unwrap();
 }
 
@@ -475,6 +475,7 @@ fn batch_append_picker_failure_is_visible_and_never_leaks_to_intake() {
     let mut app = app();
     app.core.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: Some(BatchDefaults::Remux {
@@ -523,6 +524,7 @@ fn batch_append_picker_respects_cancellation_and_original_batch_identity() {
     let mut app = app();
     app.core.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: Some(BatchDefaults::Remux {
@@ -675,6 +677,7 @@ fn output_dialogs_are_isolated_between_queue_batch_and_normal_drafts() {
     let source = media(&path);
     app.core.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::SourceWorkspace {
             active_operation: Operation::AudioMix,
         },

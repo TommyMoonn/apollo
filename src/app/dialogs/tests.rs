@@ -339,3 +339,40 @@ fn theme_dialogs_do_not_use_media_directory_preferences() {
     assert_eq!(app.settings, before);
     assert!(app.source.current().is_none());
 }
+
+#[test]
+fn output_folder_picker_and_save_dialog_keep_their_own_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let chosen = root.path().join("chosen");
+    let history = root.path().join("history");
+    std::fs::create_dir(&chosen).unwrap();
+    std::fs::create_dir(&history).unwrap();
+    let mut app = Application::default();
+    app.settings.remember_output(&history.join("last.mkv"));
+    let folder = FileDialogRequest::ChooseOutputFolder {
+        initial_directory: Some(chosen.clone()),
+    };
+    assert_eq!(folder.target(), DialogTarget::OutputFolder);
+    assert_eq!(app.prepare_file_dialog_request(folder.clone()), folder);
+    let request = FileDialogRequest::SaveOutput {
+        target: DialogTarget::RemuxOutput { session_id: 1 },
+        options: SaveDialogOptions {
+            initial_directory: Some(chosen.clone()),
+            file_name: "clip.mkv".into(),
+            format: OutputFormat::Mkv,
+        },
+    };
+    assert_eq!(app.prepare_file_dialog_request(request.clone()), request);
+    let before = app.settings.clone();
+    let origin = InputDialogOrigin::capture(&app);
+    app.settle_native_dialog(
+        origin,
+        FileDialogCompletion {
+            target: DialogTarget::OutputFolder,
+            outcome: DialogOutcome::Selected(chosen),
+        },
+        || {},
+    );
+    assert_eq!(app.settings, before);
+    assert!(app.source.current().is_none());
+}

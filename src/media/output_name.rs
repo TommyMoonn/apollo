@@ -55,6 +55,11 @@ impl OutputNameState {
         }
     }
 
+    /// Seed only the directory; generated names must remain responsive to draft edits.
+    pub(crate) fn seed_directory(&mut self, directory: &Path) {
+        self.directory = directory.to_path_buf();
+    }
+
     pub(crate) fn set_generated_stem(&mut self, generated_stem: OsString) {
         if !self.customized {
             self.stem = generated_stem;
@@ -90,6 +95,13 @@ fn filename_stem_is_usable(stem: &OsStr) -> bool {
         return false;
     }
 
+    if stem
+        .as_encoded_bytes()
+        .iter()
+        .any(|byte| matches!(byte, b'/' | b'\\' | b':' | 0))
+    {
+        return false;
+    }
     stem.to_str().is_none_or(|text| {
         !text.trim().is_empty()
             && !windows_reserved_device_basename(text)
@@ -122,6 +134,23 @@ mod tests {
     };
 
     use super::OutputNameState;
+
+    #[test]
+    fn seeded_directory_keeps_generated_names_and_rejects_path_escape() {
+        let mut state = OutputNameState::new(Path::new("source/clip.mkv"), OsString::from("clip"));
+        state.seed_directory(Path::new("exports"));
+        state.set_generated_stem(OsString::from("clip-4k"));
+        assert_eq!(state.path("mp4"), PathBuf::from("exports/clip-4k.mp4"));
+        assert!(!state.is_customized());
+        state.set_stem(OsString::from("../escape"));
+        assert!(state.path("mp4").as_os_str().is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            state.set_stem(OsString::from_vec(vec![0xff, b'/', b'x']));
+            assert!(state.path("mp4").as_os_str().is_empty());
+        }
+    }
 
     #[test]
     fn custom_path_keeps_directory_and_discards_non_authoritative_extension() {

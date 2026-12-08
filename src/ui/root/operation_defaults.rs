@@ -2,7 +2,10 @@
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, rgba};
 
 use crate::{
-    app::NavigationState,
+    app::{
+        NavigationState,
+        dialogs::{DialogOutcome, FileDialogRequest},
+    },
     audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy},
     audio_mix::model::{
         AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
@@ -13,6 +16,7 @@ use crate::{
     },
     media::container::MediaContainer,
     remux::model::RemuxDefaults,
+    settings::operations::OutputDestination,
     ui::{
         audio_mix::{GAIN_SPEC, TARGET_FIELDS},
         components::{self, ActionState, Button, Tone},
@@ -456,11 +460,207 @@ impl ApolloRoot {
             .w_full()
             .min_w_0()
             .gap(ui_px(M.section))
+            .child(self.common_output_surface(palette, window, cx))
             .child(body)
             .child(self.upscale_defaults_surface(palette, window, cx))
             .child(self.remux_defaults_surface(palette, window, cx))
             .child(self.extract_defaults_surface(palette, window, cx))
             .child(self.frame_capture_defaults_surface(palette, window, cx))
+            .child(self.operation_reset_action(palette, window, cx))
+    }
+
+    fn common_output_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefs = &self.core.settings.output_defaults;
+        let destinations = self.operation_default_choices(
+            "default-output-destination",
+            [
+                (OutputDestination::Source, "Source folder"),
+                (OutputDestination::LastOutput, "Last output"),
+                (OutputDestination::Custom, "Custom"),
+            ],
+            prefs.destination,
+            |root, destination, cx| {
+                if !root.can_navigate()
+                    || !matches!(root.core.navigation(), NavigationState::Settings { .. })
+                    || root.settings_page != SettingsPage::Operations
+                {
+                    return;
+                }
+                let before = root.core.settings.clone();
+                root.core.settings.output_defaults.destination = destination;
+                root.output_folder_error = None;
+                root.resolved_output_folder = root.core.settings.output_seed();
+                root.persist_changed_settings(&before);
+                cx.notify();
+            },
+            (palette, window),
+            cx,
+        );
+        let effective = self.resolved_output_folder.as_ref();
+        let hint = (prefs.destination != OutputDestination::Source && effective.is_none())
+            .then_some("Folder unavailable. New files use their source folder.");
+        let mut body = section("Common output").child(preference_row(
+            "Destination",
+            hint,
+            destinations,
+            palette,
+        ));
+        if prefs.destination == OutputDestination::Custom {
+            let mut browse = Button::new(
+                "choose-default-output-folder",
+                "Choose folder",
+                Tone::Standard,
+            );
+            if self.can_navigate() {
+                browse.state =
+                    ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                        if !root.can_navigate()
+                            || !matches!(root.core.navigation(), NavigationState::Settings { .. })
+                            || root.settings_page != SettingsPage::Operations
+                            || root.core.settings.output_defaults.destination
+                                != OutputDestination::Custom
+                        {
+                            return;
+                        }
+                        root.start_file_dialog(
+                            FileDialogRequest::ChooseOutputFolder {
+                                initial_directory: root.core.settings.output_seed(),
+                            },
+                            window,
+                            cx,
+                        );
+                    })));
+            }
+            let path = prefs
+                .custom_directory
+                .as_ref()
+                .map(|path| path.display().to_string());
+            body = body.child(preference_row(
+                "Folder",
+                path.as_deref(),
+                browse.render(palette, window),
+                palette,
+            ));
+        } else if prefs.destination == OutputDestination::LastOutput
+            && let Some(directory) = effective
+        {
+            body = body.child(preference_row(
+                "Last folder",
+                Some(&directory.display().to_string()),
+                div(),
+                palette,
+            ));
+        }
+        if let Some(error) = &self.output_folder_error {
+            body = body.child(preference_row(
+                "Folder selection failed",
+                Some(error),
+                div(),
+                palette,
+            ));
+        }
+        body
+    }
+
+    pub(super) fn settle_output_folder(&mut self, outcome: DialogOutcome) {
+        if self.core.is_closing()
+            || !matches!(self.core.navigation(), NavigationState::Settings { .. })
+            || self.settings_page != SettingsPage::Operations
+        {
+            return;
+        }
+        match outcome {
+            DialogOutcome::Selected(path) => {
+                let before = self.core.settings.clone();
+                if self.core.settings.choose_output_directory(path) {
+                    self.output_folder_error = None;
+                    self.resolved_output_folder = self.core.settings.output_seed();
+                    self.persist_changed_settings(&before);
+                } else {
+                    self.output_folder_error = Some("Choose an existing absolute folder.".into());
+                }
+            }
+            DialogOutcome::Failed(error) => self.output_folder_error = Some(error),
+            _ => {}
+        }
+    }
+
+    fn operation_reset_action(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> Div {
+        let mut reset = Button::new(
+            "reset-all-operation-defaults",
+            "Reset all operation defaults",
+            Tone::Standard,
+        );
+        if self.can_navigate()
+            && (!self.core.settings.operations.is_default()
+                || !self.core.settings.output_defaults.is_default())
+        {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                if !root.can_navigate()
+                    || !matches!(root.core.navigation(), NavigationState::Settings { .. })
+                    || root.settings_page != SettingsPage::Operations
+                {
+                    return;
+                }
+                root.previous_focus = window.focused(cx);
+                root.reset_operations_confirming = true;
+                root.confirmation_modal.focus_cancel(window, cx);
+                cx.notify();
+            })));
+        }
+        div()
+            .flex()
+            .justify_end()
+            .child(reset.render(palette, window))
+    }
+
+    pub(super) fn resolve_operation_reset(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::mem::take(&mut self.reset_operations_confirming) {
+            return;
+        }
+        if confirmed {
+            let before = self.core.settings.clone();
+            self.core.settings.reset_operation_defaults();
+            self.output_folder_error = None;
+            self.resolved_output_folder = None;
+            self.persist_changed_settings(&before);
+        }
+        let focus = self
+            .previous_focus
+            .take()
+            .filter(|_| !confirmed)
+            .unwrap_or_else(|| self.focus.clone());
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn operation_reset_view(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Deferred {
+        let mut cancel = Button::new("cancel-reset-operations", "Cancel", Tone::Standard);
+        cancel.state =
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.resolve_operation_reset(false, window, cx)
+            })));
+        let mut reset = Button::new("confirm-reset-operations", "Reset defaults", Tone::Primary);
+        reset.state =
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.resolve_operation_reset(true, window, cx)
+            })));
+        self.confirmation_modal.render("Reset operation defaults?", "Restore factory defaults for new files and batches. Existing drafts and queued jobs stay unchanged.", cancel, reset, palette, window)
     }
 
     fn upscale_defaults_surface(

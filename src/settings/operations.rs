@@ -13,6 +13,31 @@ use crate::upscale::model::{
     CpuQuality, NvencQuality, UpscaleDefaults, UpscaleTarget, VideoCodec, VideoEncoderSelection,
 };
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OutputDestination {
+    #[default]
+    Source,
+    LastOutput,
+    Custom,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct OutputDefaults {
+    #[serde(default, deserialize_with = "super::deserialize_default")]
+    pub(crate) destination: OutputDestination,
+    #[serde(default, deserialize_with = "super::deserialize_default")]
+    pub(crate) custom_directory: Option<PathBuf>,
+}
+
+impl OutputDefaults {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -466,5 +491,46 @@ mod tests {
                 .get("frame_capture")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use crate::settings::AppSettings;
+
+    #[test]
+    fn output_preferences_round_trip_fallback_and_reset_preserve_history() {
+        let root = tempfile::tempdir().unwrap();
+        let custom = root.path().join("custom");
+        let last = root.path().join("last");
+        std::fs::create_dir(&custom).unwrap();
+        std::fs::create_dir(&last).unwrap();
+        let mut settings = AppSettings::default();
+        settings.remember_output(&last.join("clip.mkv"));
+        assert_eq!(settings.output_seed(), None);
+        settings.output_defaults.destination = OutputDestination::LastOutput;
+        assert_eq!(settings.output_seed(), Some(last.clone()));
+        assert!(!settings.choose_output_directory(PathBuf::from("relative")));
+        assert!(!settings.choose_output_directory(root.path().join("missing")));
+        assert_eq!(
+            settings.output_defaults.destination,
+            OutputDestination::LastOutput
+        );
+        assert!(settings.choose_output_directory(custom.clone()));
+        let restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored, settings);
+        assert_eq!(restored.output_seed(), Some(custom.clone()));
+        std::fs::remove_dir(&custom).unwrap();
+        assert_eq!(restored.output_seed(), None);
+        settings.operations.remux.container = MediaContainer::Mp4;
+        settings.reset_operation_defaults();
+        assert!(settings.operations.is_default());
+        assert!(settings.output_defaults.is_default());
+        assert_eq!(settings.output_directory(root.path()), Some(last));
+        let malformed: AppSettings = serde_json::from_str(r#"{"output_defaults":{"destination":"custom","custom_directory":12},"operations":{"remux":{"container":"mp4"}}}"#).unwrap();
+        assert_eq!(malformed.output_seed(), None);
+        assert_eq!(malformed.operations.remux.container, MediaContainer::Mp4);
     }
 }

@@ -55,6 +55,14 @@ impl OperationEditorState {
         }
     }
 
+    pub(crate) fn seed_output_directory(&mut self, directory: &std::path::Path) {
+        self.audio_mix.seed_output_directory(directory);
+        self.upscale.seed_output_directory(directory);
+        self.remux.seed_output_directory(directory);
+        self.audio_extract.seed_output_directory(directory);
+        self.frame_capture.seed_output_directory(directory);
+    }
+
     pub(crate) fn hydrate(&mut self, operation: &QueuedOperation) {
         match operation {
             QueuedOperation::AudioMix(request) => {

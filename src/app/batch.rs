@@ -100,6 +100,7 @@ pub(crate) struct BatchSetupState {
     pub(crate) defaults: Option<BatchDefaults>,
     // Capture at batch creation, including before the first probe finishes.
     pub(crate) seed: OperationDefaults,
+    pub(crate) output_seed: Option<PathBuf>,
     pub(crate) items: Vec<BatchItem>,
     pub(crate) error: Option<String>,
     pub(crate) append_error: Option<MediaError>,
@@ -345,6 +346,7 @@ impl Application {
             operation,
             defaults: None,
             seed: self.settings.operations,
+            output_seed: self.settings.output_seed(),
             items,
             error: None,
             append_error: None,
@@ -518,8 +520,13 @@ impl Application {
         let mut editor = OperationEditorState::new(session_id, source_identity, media, operation);
         if let Some(request) = request.as_ref() {
             editor.hydrate(request);
-        } else if let Some(defaults) = defaults.as_ref() {
-            apply_batch_defaults(&mut editor, defaults);
+        } else {
+            if let Some(defaults) = defaults.as_ref() {
+                apply_batch_defaults(&mut editor, defaults);
+            }
+            if let Some(directory) = &batch.output_seed {
+                editor.seed_output_directory(directory);
+            }
         }
         if operation == Operation::FrameCapture {
             editor.frame_capture.set_step(frame_step);
@@ -666,7 +673,13 @@ impl Application {
             return false;
         };
         item.overridden = false;
-        refresh_batch_item(item, batch.operation, batch.defaults.as_ref(), capabilities);
+        refresh_batch_item(
+            item,
+            batch.operation,
+            batch.defaults.as_ref(),
+            batch.output_seed.as_deref(),
+            capabilities,
+        );
         self.finish_batch_edit()
     }
 
@@ -1020,7 +1033,13 @@ pub(crate) fn refresh_batch_items(
 ) {
     batch.initialize_defaults_if_ready();
     for item in &mut batch.items {
-        refresh_batch_item(item, batch.operation, batch.defaults.as_ref(), capabilities);
+        refresh_batch_item(
+            item,
+            batch.operation,
+            batch.defaults.as_ref(),
+            batch.output_seed.as_deref(),
+            capabilities,
+        );
     }
 }
 
@@ -1028,6 +1047,7 @@ fn refresh_batch_item(
     item: &mut BatchItem,
     operation: Operation,
     defaults: Option<&BatchDefaults>,
+    output_seed: Option<&std::path::Path>,
     capabilities: Option<UpscaleEncoderCapabilities<'_>>,
 ) {
     if item.overridden {
@@ -1072,6 +1092,9 @@ fn refresh_batch_item(
         && defaults.operation() == operation
     {
         apply_batch_defaults(&mut editor, defaults);
+    }
+    if let Some(directory) = output_seed {
+        editor.seed_output_directory(directory);
     }
     match editor.validated_request_with_reason(capabilities) {
         Ok(operation) => {

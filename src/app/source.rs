@@ -22,6 +22,7 @@ pub(crate) struct SourceSession {
     error: Option<MediaError>,
     session_id: Option<u64>,
     next_session_id: u64,
+    pending_output: Option<std::path::PathBuf>,
     pending_defaults: crate::settings::operations::OperationDefaults,
     pub(crate) audio_extract: Option<crate::audio_extract::draft::AudioExtractDraft>,
     pub(crate) remux: Option<crate::remux::draft::RemuxDraft>,
@@ -104,15 +105,22 @@ impl SourceSession {
         &mut self,
         path: &Path,
         defaults: crate::settings::operations::OperationDefaults,
+        output: Option<std::path::PathBuf>,
     ) -> Option<MediaLoadStart> {
         self.clear_error();
         self.inspection = None;
         match self.intake.begin_load(path) {
             Ok(start) => {
-                self.pending_defaults = defaults;
+                if matches!(start, MediaLoadStart::Probe(_)) {
+                    self.pending_defaults = defaults;
+                    self.pending_output = output;
+                } else {
+                    self.pending_output = None;
+                }
                 Some(start)
             }
             Err(error) => {
+                self.pending_output = None;
                 self.set_error(MediaError::from_intake_error(&error));
                 None
             }
@@ -191,6 +199,23 @@ impl SourceSession {
         match self.intake.complete_probe(request, result) {
             Ok(MediaProbeDisposition::Published) => {
                 self.publish(self.pending_defaults);
+                if let Some(directory) = self.pending_output.take() {
+                    if let Some(draft) = &mut self.audio_mix {
+                        draft.seed_output_directory(&directory);
+                    }
+                    if let Some(draft) = &mut self.upscale {
+                        draft.seed_output_directory(&directory);
+                    }
+                    if let Some(draft) = &mut self.remux {
+                        draft.seed_output_directory(&directory);
+                    }
+                    if let Some(draft) = &mut self.audio_extract {
+                        draft.seed_output_directory(&directory);
+                    }
+                    if let Some(draft) = &mut self.frame_capture {
+                        draft.seed_output_directory(&directory);
+                    }
+                }
                 SourceSettlement::Published
             }
             Ok(MediaProbeDisposition::Retired) => SourceSettlement::Unchanged,
@@ -228,12 +253,14 @@ impl SourceSession {
 
     pub(crate) fn restore(&mut self, identity: SourceIdentity, media: MediaFile) {
         self.inspection = None;
+        self.pending_output = None;
         self.intake.restore_retained(identity, media);
         self.publish(Default::default());
     }
 
     pub(crate) fn close(&mut self) {
         self.inspection = None;
+        self.pending_output = None;
         self.intake.close_source();
         self.session_id = None;
         self.audio_extract = None;
@@ -296,7 +323,10 @@ impl super::Application {
         }
         self.queue_confirmation = None;
         self.operation_action_error = None;
-        match self.source.begin_load(path, self.settings.operations) {
+        match self
+            .source
+            .begin_load(path, self.settings.operations, self.settings.output_seed())
+        {
             Some(MediaLoadStart::Reused) => self.source_published(),
             Some(MediaLoadStart::Probe(request)) => {
                 self.source.start_inspection(tools, request, wake)

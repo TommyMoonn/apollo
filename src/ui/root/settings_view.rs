@@ -800,6 +800,10 @@ impl ApolloRoot {
                             }
                         }
                         root.settings_page = page;
+                        if page == SettingsPage::Operations {
+                            root.resolved_output_folder = root.core.settings.output_seed();
+                            root.output_folder_error = None;
+                        }
                         root.settings_scroll.jump(0.);
                         window.refresh();
                         cx.notify();

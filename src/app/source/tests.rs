@@ -45,7 +45,7 @@ fn media(path: &Path) -> MediaFile {
     .unwrap()
 }
 fn request(owner: &mut SourceSession, path: &Path) -> MediaIntakeRequest {
-    match owner.begin_load(path, Default::default()) {
+    match owner.begin_load(path, Default::default(), None) {
         Some(MediaLoadStart::Probe(request)) => request,
         other => panic!("expected new inspection, got {other:?}"),
     }
@@ -186,7 +186,7 @@ fn unchanged_source_reuses_session_and_changed_source_requires_new_inspection() 
     accept(&mut owner, &path);
     let original = owner.session_id();
     assert_eq!(
-        owner.begin_load(&path, Default::default()),
+        owner.begin_load(&path, Default::default(), None),
         Some(MediaLoadStart::Reused)
     );
     assert_eq!(owner.session_id(), original);
@@ -494,7 +494,7 @@ fn new_source_seeds_defaults_without_rewriting_retained_drafts_or_queued_request
     app.settings.operations.audio_mix.gain = TrackGain::from_tenths_db(-35);
     app.settings.operations.audio_mix.container = OutputContainer::Mkv;
     let seed = app.settings.operations;
-    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&first, seed) else {
+    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&first, seed, None) else {
         panic!("expected new source")
     };
     app.settings.operations = Default::default();
@@ -527,7 +527,8 @@ fn new_source_seeds_defaults_without_rewriting_retained_drafts_or_queued_request
         || panic!("stopped queue must not launch")
     ));
     assert_eq!(
-        app.source.begin_load(&first, app.settings.operations),
+        app.source
+            .begin_load(&first, app.settings.operations, app.settings.output_seed()),
         Some(MediaLoadStart::Reused)
     );
     assert_eq!(
@@ -539,7 +540,8 @@ fn new_source_seeds_defaults_without_rewriting_retained_drafts_or_queued_request
         original
     );
     let Some(MediaLoadStart::Probe(pending)) =
-        app.source.begin_load(&second, app.settings.operations)
+        app.source
+            .begin_load(&second, app.settings.operations, app.settings.output_seed())
     else {
         panic!("expected replacement source")
     };
@@ -572,7 +574,7 @@ fn upscale_source_snapshots_preferences_and_reuses_existing_draft() {
     seed.upscale
         .encoder_settings
         .set_cpu_quality(VideoCodec::H265, CpuQuality::new(25).unwrap());
-    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&first, seed) else {
+    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&first, seed, None) else {
         panic!("expected new source")
     };
     assert_eq!(
@@ -584,11 +586,12 @@ fn upscale_source_snapshots_preferences_and_reuses_existing_draft() {
     assert_eq!(draft.codec(), seed.upscale.codec);
     assert_eq!(*draft.encoder_settings(), seed.upscale.encoder_settings);
     assert_eq!(
-        app.source.begin_load(&first, Default::default()),
+        app.source.begin_load(&first, Default::default(), None),
         Some(MediaLoadStart::Reused)
     );
     assert_eq!(app.source.upscale.as_ref(), Some(&draft));
-    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&second, Default::default())
+    let Some(MediaLoadStart::Probe(pending)) =
+        app.source.begin_load(&second, Default::default(), None)
     else {
         panic!("expected new source")
     };
@@ -612,7 +615,7 @@ fn remux_and_extract_seed_new_sources_without_reseeding_retained_drafts() {
     let mut seed = crate::settings::operations::OperationDefaults::default();
     seed.remux.container = MediaContainer::Mp4;
     seed.audio_extract.format = AudioExtractFormat::Flac;
-    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&first, seed) else {
+    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&first, seed, None) else {
         panic!("expected new source")
     };
     let first_media = parse_ffprobe_json(
@@ -632,12 +635,13 @@ fn remux_and_extract_seed_new_sources_without_reseeding_retained_drafts() {
     assert_eq!(extract.selected_stream_index(), Some(1));
     assert_eq!(extract.output_path().extension().unwrap(), "flac");
     assert_eq!(
-        owner.begin_load(&first, Default::default()),
+        owner.begin_load(&first, Default::default(), None),
         Some(MediaLoadStart::Reused)
     );
     assert_eq!(owner.remux.as_ref(), Some(&remux));
     assert_eq!(owner.audio_extract.as_ref(), Some(&extract));
-    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&second, Default::default()) else {
+    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&second, Default::default(), None)
+    else {
         panic!("expected replacement")
     };
     let second_media = parse_ffprobe_json(
@@ -680,7 +684,7 @@ fn frame_capture_defaults_seed_new_sources_but_not_retained_drafts() {
     let mut seed = crate::settings::operations::OperationDefaults::default();
     seed.frame_capture.format = FrameCaptureFormat::Jpeg;
     seed.frame_capture.step = FrameStep::Five;
-    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&first, seed) else {
+    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&first, seed, None) else {
         panic!("expected new source")
     };
     assert_eq!(
@@ -703,7 +707,7 @@ fn frame_capture_defaults_seed_new_sources_but_not_retained_drafts() {
         .set_step(FrameStep::Two);
     let retained = owner.frame_capture.as_ref().unwrap().selection.clone();
     assert_eq!(
-        owner.begin_load(&first, Default::default()),
+        owner.begin_load(&first, Default::default(), None),
         Some(MediaLoadStart::Reused)
     );
     assert_eq!(owner.frame_capture.as_ref().unwrap().selection, retained);
@@ -711,4 +715,48 @@ fn frame_capture_defaults_seed_new_sources_but_not_retained_drafts() {
     let draft = &owner.frame_capture.as_ref().unwrap().selection;
     assert_eq!(draft.format(), FrameCaptureFormat::Png);
     assert_eq!(draft.step(), FrameStep::One);
+}
+
+#[test]
+fn output_defaults_seed_all_drafts_without_customizing_names_or_reseeding_retained_work() {
+    let fixture = Fixture::new();
+    let first = fixture.file("first.mkv");
+    let second = fixture.file("second.mkv");
+    let output = fixture.0.join("exports");
+    fs::create_dir(&output).unwrap();
+    let mut app = crate::app::Application::default();
+    assert!(app.settings.choose_output_directory(output.clone()));
+    let Some(MediaLoadStart::Probe(pending)) =
+        app.source
+            .begin_load(&first, app.settings.operations, app.settings.output_seed())
+    else {
+        panic!("expected probe");
+    };
+    app.settings.reset_operation_defaults();
+    assert_eq!(
+        app.source.complete_probe(pending, Ok(media(&first))),
+        SourceSettlement::Published
+    );
+    let owner = &mut app.source;
+    let paths = [
+        owner.audio_mix.as_ref().unwrap().output_path(),
+        owner.upscale.as_ref().unwrap().output_path(),
+        owner.remux.as_ref().unwrap().output_path(),
+        owner.audio_extract.as_ref().unwrap().output_path(),
+        owner.frame_capture.as_ref().unwrap().output_path(),
+    ];
+    assert!(
+        paths
+            .iter()
+            .all(|path| path.parent() == Some(output.as_path()))
+    );
+    assert!(!owner.upscale.as_ref().unwrap().output_is_customized());
+    assert!(!owner.frame_capture.as_ref().unwrap().output_is_customized());
+    assert_eq!(
+        owner.begin_load(&first, Default::default(), None),
+        Some(MediaLoadStart::Reused)
+    );
+    assert_eq!(owner.remux.as_ref().unwrap().output_directory(), output);
+    accept(owner, &second);
+    assert_eq!(owner.remux.as_ref().unwrap().output_directory(), fixture.0);
 }

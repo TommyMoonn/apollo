@@ -344,9 +344,9 @@ mod native_windows {
             },
             UI::Shell::{
                 Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-                FOS_FORCEFILESYSTEM, FOS_NOREADONLYRETURN, FOS_PATHMUSTEXIST, FOS_STRICTFILETYPES,
-                FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem,
-                SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+                FOS_FORCEFILESYSTEM, FOS_NOREADONLYRETURN, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+                FOS_STRICTFILETYPES, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog,
+                IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
             },
         },
         core::{HRESULT, HSTRING, PCWSTR, Result},
@@ -393,6 +393,9 @@ mod native_windows {
                 } => open_sources(initial_directory.as_deref(), self.owner)
                     .map(|paths| paths.and_then(|paths| paths.into_iter().next())),
                 FileDialogRequest::OpenTheme => open_theme(self.owner),
+                FileDialogRequest::ChooseOutputFolder { initial_directory } => {
+                    choose_output_folder(initial_directory.as_deref(), self.owner)
+                }
                 FileDialogRequest::SaveOutput { options, .. } => save_output(options, self.owner),
             }
         }
@@ -446,6 +449,20 @@ mod native_windows {
             paths.push(item_path(&item)?);
         }
         Ok(Some(paths))
+    }
+
+    fn choose_output_folder(
+        initial_directory: Option<&std::path::Path>,
+        owner: WindowOwner,
+    ) -> Result<Option<PathBuf>> {
+        let dialog: IFileDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? };
+        unsafe {
+            dialog.SetTitle(&HSTRING::from("Choose output folder"))?;
+            dialog.SetOptions(FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST)?;
+            set_initial_folder_if_available(&dialog, initial_directory);
+        }
+        show(dialog, owner)
     }
 
     fn open_theme(owner: WindowOwner) -> Result<Option<PathBuf>> {

@@ -69,6 +69,7 @@ fn audio_extract_batch_requires_explicit_selection_for_multi_track_sources() {
     .unwrap();
     let mut batch = BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::AudioExtract,
         defaults: Some(BatchDefaults::AudioExtract {
@@ -128,6 +129,7 @@ fn excluded_video_only_first_source_does_not_block_audio_extract_defaults() {
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::AudioExtract,
         defaults: Some(BatchDefaults::AudioExtract {
@@ -190,6 +192,7 @@ fn operation_switch_protects_only_custom_shared_settings() {
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::AudioMix,
         defaults: None,
@@ -266,6 +269,7 @@ fn batch_override_cancel_is_non_mutating_and_save_updates_only_the_item() {
     let original = QueuedOperation::Remux(selection.request(&source));
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: Some(BatchDefaults::Remux {
@@ -355,6 +359,7 @@ fn frame_capture_defaults_apply_before_per_source_timestamp_validation() {
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::FrameCapture,
         defaults: Some(BatchDefaults::FrameCapture {
@@ -792,6 +797,7 @@ fn stale_batch_admission_marks_only_the_originating_item_and_retains_other_reque
     .collect();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: Some(BatchDefaults::Remux {
@@ -850,6 +856,7 @@ fn enqueue_block_reason_covers_empty_checking_failed_incompatible_and_unconfigur
     };
     let batch_with = |items| BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: None,
@@ -936,6 +943,7 @@ fn batch_submission_maps_failures_after_excluded_rows_and_preserves_queue_origin
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::Queue {
             origin: crate::app::ShellOrigin::SourceWorkspace {
                 active_operation: Operation::AudioMix,
@@ -1039,6 +1047,7 @@ fn batch_readiness_recovers_after_pending_destination_is_removed_in_queue() {
         .unwrap();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: batch_defaults_from_editor(&editor),
@@ -1084,6 +1093,7 @@ fn shared_defaults_can_be_configured_before_inspection_and_cancel_preserves_batc
     let (_dir, path) = temp_file("pending-defaults");
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::FrameCapture,
         defaults: None,
@@ -1157,6 +1167,7 @@ fn shared_upscale_defaults_use_explicit_bounds_and_revalidate_each_source() {
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::VideoUpscale,
         defaults: None,
@@ -1230,6 +1241,7 @@ fn shared_audio_and_container_changes_route_to_the_batch_only() {
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::AudioMix,
         defaults: None,
@@ -1310,6 +1322,7 @@ fn native_item_editors_route_to_the_selected_source_and_preserve_other_rows() {
     let mut app = app();
     app.batch_setup = Some(BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::FrameCapture,
         defaults: None,
@@ -1488,6 +1501,7 @@ fn batch_start_now_admits_then_starts_and_never_restarts_existing_waiting_jobs()
     };
     let setup = |item| BatchSetupState {
         seed: Default::default(),
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: None,
@@ -1710,6 +1724,7 @@ fn remux_and_extract_batch_seed_validate_and_preserve_requests() {
     seed.audio_extract.batch_track_policy = BatchTrackPolicy::First;
     app.batch_setup = Some(BatchSetupState {
         seed,
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: None,
@@ -1812,6 +1827,7 @@ fn frame_capture_batch_uses_snapshot_for_format_and_navigation() {
     seed.frame_capture.step = FrameStep::custom(37).unwrap();
     app.batch_setup = Some(BatchSetupState {
         seed,
+        output_seed: None,
         origin: BatchOrigin::NoSource,
         operation: Operation::FrameCapture,
         defaults: None,
@@ -1862,4 +1878,76 @@ fn frame_capture_batch_uses_snapshot_for_format_and_navigation() {
     assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
     assert!(app.enqueue_batch());
     assert_eq!(app.queue.scheduler().jobs()[0].operation(), &request);
+}
+
+#[test]
+fn batch_output_snapshot_survives_reset_shared_edit_and_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("exports");
+    fs::create_dir(&output).unwrap();
+    let paths = [root.path().join("a.mkv"), root.path().join("b.mkv")];
+    for path in &paths {
+        fs::write(path, b"media").unwrap();
+    }
+    let mut app = app();
+    assert!(app.settings.choose_output_directory(output.clone()));
+    app.batch_setup = Some(BatchSetupState {
+        seed: app.settings.operations,
+        output_seed: app.settings.output_seed(),
+        origin: BatchOrigin::NoSource,
+        operation: Operation::Remux,
+        defaults: None,
+        items: paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| BatchItem {
+                id: BatchItemId(index),
+                path: path.clone(),
+                included: true,
+                source: ready_batch_source(media(path)),
+                operation: None,
+                readiness: BatchReadiness::Inspecting,
+                reason: None,
+                overridden: false,
+            })
+            .collect(),
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    app.settings.reset_operation_defaults();
+    refresh_batch_items(app.batch_setup.as_mut().unwrap(), None);
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert!(
+        batch.items.iter().all(
+            |item| item.operation.as_ref().unwrap().output().parent() == Some(output.as_path())
+        )
+    );
+    assert!(!batch.has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));
+    assert_eq!(
+        app.active_batch_editor().unwrap().remux.output_directory(),
+        output
+    );
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    let requests = app
+        .batch_setup
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| item.operation.clone().unwrap())
+        .collect::<Vec<_>>();
+    assert!(app.enqueue_batch());
+    assert!(
+        app.settings
+            .choose_output_directory(root.path().to_path_buf())
+    );
+    for (job, request) in app.queue.scheduler().jobs().iter().zip(requests) {
+        assert_eq!(job.operation(), &request);
+    }
 }
