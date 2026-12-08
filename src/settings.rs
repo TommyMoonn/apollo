@@ -192,8 +192,41 @@ where
 }
 
 pub(crate) const MIN_CORNER_RADIUS: u8 = 0;
-pub(crate) const MAX_CORNER_RADIUS: u8 = 12;
+pub(crate) const MAX_CORNER_RADIUS: u8 = 24;
+#[cfg(any(windows, test))]
+pub(crate) const ROUNDED_CORNER_RADIUS: u8 = 12;
 pub(crate) const DEFAULT_CORNER_RADIUS: u8 = 4;
+
+/// Selection intent is independent of the numeric radius.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RadiusChoice {
+    Square,
+    Soft,
+    Rounded,
+    Custom,
+}
+
+#[cfg(any(windows, test))]
+impl RadiusChoice {
+    pub(crate) const fn preset(self) -> Option<u8> {
+        match self {
+            Self::Square => Some(MIN_CORNER_RADIUS),
+            Self::Soft => Some(DEFAULT_CORNER_RADIUS),
+            Self::Rounded => Some(ROUNDED_CORNER_RADIUS),
+            Self::Custom => None,
+        }
+    }
+
+    const fn for_radius(radius: u8) -> Self {
+        match radius {
+            MIN_CORNER_RADIUS => Self::Square,
+            DEFAULT_CORNER_RADIUS => Self::Soft,
+            ROUNDED_CORNER_RADIUS => Self::Rounded,
+            _ => Self::Custom,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -552,6 +585,14 @@ pub(crate) struct AppSettings {
     ui_zoom: UiZoom,
     #[serde(default, deserialize_with = "deserialize_corner_radius")]
     corner_radius: CornerRadius,
+    // Disambiguates explicit Custom from a matching preset; older settings
+    // without this flag retain their inferred selection.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    corner_radius_custom: bool,
     #[serde(default, deserialize_with = "deserialize_interface_density")]
     interface_density: InterfaceDensity,
     #[serde(default, deserialize_with = "deserialize_icon_pack")]
@@ -696,6 +737,26 @@ impl AppSettings {
     pub(crate) fn set_corner_radius(&mut self, radius: u8) {
         if let Some(radius) = CornerRadius::parse(radius) {
             self.corner_radius = radius;
+            self.corner_radius_custom = RadiusChoice::for_radius(radius.0) != RadiusChoice::Custom;
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn corner_radius_choice(&self) -> RadiusChoice {
+        if self.corner_radius_custom {
+            RadiusChoice::Custom
+        } else {
+            RadiusChoice::for_radius(self.corner_radius())
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn select_corner_radius(&mut self, choice: RadiusChoice) {
+        if let Some(radius) = choice.preset() {
+            self.corner_radius = CornerRadius(radius);
+            self.corner_radius_custom = false;
+        } else {
+            self.set_corner_radius(self.corner_radius());
         }
     }
 
@@ -805,6 +866,7 @@ impl AppSettings {
             && self.font_size == FontSize::default()
             && self.ui_zoom == UiZoom::default()
             && self.corner_radius == CornerRadius::default()
+            && !self.corner_radius_custom
             && self.interface_density == InterfaceDensity::default()
             && self.icon_pack == IconPackPreference::default()
             && self.animation_speed == AnimationSpeed::default()
@@ -823,6 +885,7 @@ impl AppSettings {
         self.font_size = FontSize::default();
         self.ui_zoom = UiZoom::default();
         self.corner_radius = CornerRadius::default();
+        self.corner_radius_custom = false;
         self.interface_density = InterfaceDensity::default();
         self.icon_pack = IconPackPreference::default();
         self.animation_speed = AnimationSpeed::default();
@@ -921,8 +984,8 @@ fn existing_directory(path: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppSettings, BackgroundMode, IconPackPreference, ReduceMotion, ThemePreference,
-        WindowBackground,
+        AppSettings, BackgroundMode, IconPackPreference, MAX_CORNER_RADIUS, MIN_CORNER_RADIUS,
+        ReduceMotion, ThemePreference, WindowBackground,
     };
     use std::{fs, path::Path};
 
@@ -1315,12 +1378,12 @@ mod tests {
         settings.set_ui_zoom(125);
         settings.set_font_size(18);
         settings.remember_source(&root.path().join("clip.mp4"));
-        for radius in 0..=12 {
+        for radius in MIN_CORNER_RADIUS..=MAX_CORNER_RADIUS {
             settings.set_corner_radius(radius);
             assert_eq!(settings.corner_radius(), radius);
         }
-        settings.set_corner_radius(13);
-        assert_eq!(settings.corner_radius(), 12);
+        settings.set_corner_radius(MAX_CORNER_RADIUS + 1);
+        assert_eq!(settings.corner_radius(), MAX_CORNER_RADIUS);
         assert_eq!(settings.ui_zoom(), 125);
         assert_eq!(settings.font_size(), 18);
         settings.save(&path).unwrap();
@@ -1334,13 +1397,80 @@ mod tests {
     }
 
     #[test]
+    fn corner_radius_selection_follows_user_intent_and_survives_restart() {
+        use super::RadiusChoice::*;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.corner_radius_choice(), Soft);
+        for (choice, radius) in [(Square, 0), (Soft, 4), (Rounded, 12)] {
+            settings.select_corner_radius(choice);
+            assert_eq!(settings.corner_radius(), radius);
+            assert_eq!(settings.corner_radius_choice(), choice);
+            settings.set_corner_radius(radius);
+            assert_eq!(settings.corner_radius_choice(), Custom);
+            settings.save(&path).unwrap();
+            let (restored, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(restored.corner_radius_choice(), Custom);
+            assert_eq!(restored.corner_radius(), radius);
+        }
+        for radius in [7, 0, 24, 4, 12, 18] {
+            settings.set_corner_radius(radius);
+            assert_eq!(settings.corner_radius(), radius);
+            assert_eq!(settings.corner_radius_choice(), Custom);
+        }
+        settings.select_corner_radius(Soft);
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("corner_radius_custom")
+                .is_none()
+        );
+        settings.select_corner_radius(Custom);
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["corner_radius_custom"],
+            true
+        );
+        assert_eq!(settings.corner_radius(), 4);
+        assert_eq!(settings.corner_radius_choice(), Custom);
+        assert!(!settings.appearance_is_default());
+        settings.reset_appearance();
+        assert_eq!(settings.corner_radius_choice(), Soft);
+        assert!(settings.appearance_is_default());
+    }
+
+    #[test]
+    fn legacy_corner_radius_infers_preset_without_explicit_custom_intent() {
+        use super::RadiusChoice::*;
+        for (radius, expected) in [
+            (0, Square),
+            (4, Soft),
+            (12, Rounded),
+            (7, Custom),
+            (24, Custom),
+        ] {
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "corner_radius": radius,
+            }))
+            .unwrap();
+            assert_eq!(settings.corner_radius_choice(), expected);
+        }
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "corner_radius": 4, "corner_radius_custom": "invalid",
+        }))
+        .unwrap();
+        assert_eq!(settings.corner_radius_choice(), Soft);
+    }
+
+    #[test]
     fn missing_or_invalid_corner_radius_preserves_other_preferences() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         for invalid in [
             None,
             Some(serde_json::json!(-1)),
-            Some(serde_json::json!(13)),
+            Some(serde_json::json!(MAX_CORNER_RADIUS + 1)),
             Some(serde_json::json!(256)),
             Some(serde_json::json!(3.5)),
             Some(serde_json::json!("4")),

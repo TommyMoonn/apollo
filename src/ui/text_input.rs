@@ -25,6 +25,7 @@ pub(super) struct TextInput {
     bordered: bool,
     stepper: bool,
     commit_number_on_finish: bool,
+    number_edited: bool,
     number: Option<(i16, NumberSpec)>,
     _blur_subscription: Option<gpui::Subscription>,
     settle_on_commit: bool,
@@ -53,6 +54,7 @@ impl TextInput {
             bordered: true,
             stepper: false,
             commit_number_on_finish: false,
+            number_edited: false,
             number: None,
             _blur_subscription: None,
             settle_on_commit: false,
@@ -172,19 +174,20 @@ impl TextInput {
             self.restore_number();
         }
     }
-    fn change_number(&mut self, value: i16, cx: &mut Context<Self>) {
+    fn change_number(&mut self, value: i16, explicit: bool, cx: &mut Context<Self>) {
         if let Some((previous, spec)) = self.number
-            && value != previous
+            && (value != previous || explicit)
         {
             self.number = Some((value, spec));
             cx.emit(Changed(spec.format(value)));
         }
     }
     fn commit_number(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, spec)) = self.number
+        if self.number_edited
+            && let Some((_, spec)) = self.number
             && let Some(value) = spec.parse_committed(&self.content)
         {
-            self.change_number(value, cx);
+            self.change_number(value, true, cx);
         }
     }
     fn step_number(&mut self, increment: bool, window: &Window, cx: &mut Context<Self>) {
@@ -198,13 +201,18 @@ impl TextInput {
                 value
             };
             let delta = if increment { spec.step } else { -spec.step };
-            self.change_number(spec.step_value(value.saturating_add(delta)), cx);
+            self.change_number(
+                spec.step_value(value.saturating_add(delta)),
+                self.commit_number_on_finish,
+                cx,
+            );
             self.restore_number();
             window.notify_text_input_changed(&self.focus);
             cx.notify();
         }
     }
     fn restore_number(&mut self) {
+        self.number_edited = false;
         if let Some((number, spec)) = self.number {
             let value = spec.format(number);
             if self.content.as_ref() != value || self.marked.is_some() {
@@ -239,16 +247,6 @@ impl TextInput {
             }
         }
     }
-    /// A complete numeric draft uses the same bounds as committing the stepper.
-    pub(super) fn draft_number(&self) -> Option<i16> {
-        let (value, spec) = self.number?;
-        Some(if self.composing() {
-            value
-        } else {
-            spec.parse_committed(&self.content).unwrap_or(value)
-        })
-    }
-
     pub(super) fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }
@@ -312,6 +310,9 @@ impl TextInput {
         cx.notify();
     }
     fn replace(&mut self, range: Range<usize>, text: &str) {
+        if self.commit_number_on_finish && (!range.is_empty() || !text.is_empty()) {
+            self.number_edited = true;
+        }
         let mut value = self.content.to_string();
         value.replace_range(range.clone(), text);
         self.content = value.into();

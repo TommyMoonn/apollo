@@ -132,13 +132,20 @@ mod tests {
 
     #[test]
     fn radius_edits_accept_square_corners_and_clamp_to_supported_bounds() {
-        for (text, value) in [("0", 0), ("4 px", 4), ("12", 12), ("-1", 0), ("99", 12)] {
+        for (text, value) in [
+            ("0", 0),
+            ("4 px", 4),
+            ("12", 12),
+            ("-1", 0),
+            ("24", 24),
+            ("99", 24),
+        ] {
             assert_eq!(CORNER_RADIUS_SPEC.parse_committed(text), Some(value));
         }
         assert_eq!(CORNER_RADIUS_SPEC.parse_committed("3.5"), None);
-        assert_eq!(CORNER_RADIUS_SPEC.parse("13"), None);
+        assert_eq!(CORNER_RADIUS_SPEC.parse("25"), None);
         assert_eq!(CORNER_RADIUS_SPEC.step_value(-1), 0);
-        assert_eq!(CORNER_RADIUS_SPEC.step_value(13), 12);
+        assert_eq!(CORNER_RADIUS_SPEC.step_value(25), 24);
     }
 
     #[test]

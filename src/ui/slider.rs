@@ -139,6 +139,9 @@ mod view {
                 self.value = self.range.clamp(value);
             }
         }
+        pub fn editor_focus(&self, cx: &App) -> FocusHandle {
+            self.input.read(cx).focus_handle()
+        }
         pub fn cancel_drag(&mut self) {
             self.drag.cancel();
         }
@@ -155,11 +158,9 @@ mod view {
                 self.cancel_drag();
             }
             let value = self.range.clamp(value);
-            if value != self.value || settled {
-                self.value = value;
-                cx.emit(SliderChanged { value, settled });
-                cx.notify();
-            }
+            self.value = value;
+            cx.emit(SliderChanged { value, settled });
+            cx.notify();
         }
         fn drag_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
             let Some(fraction) = self.pointer_fraction(x) else {
@@ -170,7 +171,12 @@ mod view {
             }
             // Invalidate once per frame; subsequent samples replace the pending fraction.
             // The authoritative value event consumes that latest sample.
+            let started = !self.drag.active();
             let schedule = self.drag.move_to(fraction);
+            if started {
+                // A deliberate track press is an edit even at the current value.
+                self.edit(self.range.value_at(fraction), false, cx);
+            }
             if schedule {
                 cx.notify();
                 cx.on_next_frame(window, |view, _, cx| {
@@ -414,13 +420,16 @@ pub(super) use view::{Slider, SliderChanged, control_width, slider_track};
 mod tests {
     use super::*;
 
-    use crate::ui::number::{CONTRAST_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC};
+    use crate::ui::number::{
+        CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC,
+    };
 
     #[test]
     fn slider_and_numeric_entry_agree_on_supported_values() {
         for spec in [
             FONT_SIZE_SPEC,
             UI_ZOOM_SPEC,
+            CORNER_RADIUS_SPEC,
             WINDOW_OPACITY_SPEC,
             CONTRAST_SPEC,
         ] {

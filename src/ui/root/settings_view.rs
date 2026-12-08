@@ -5,15 +5,14 @@ use gpui::{
 };
 
 use crate::settings::{
-    self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, ReduceMotion,
-    StartupView, WindowBackdrop, window::WindowSizePreset,
+    self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, RadiusChoice,
+    ReduceMotion, StartupView, WindowBackdrop, window::WindowSizePreset,
 };
 use crate::ui::{
     self,
     components::{self, ActionState, Button, IconRole, Tone},
     design::{
-        DensityMetrics, METRICS as M, Palette, RadiusChoice, TextRole, preview_radius_px,
-        radius_px, ui_px,
+        DensityMetrics, METRICS as M, Palette, TextRole, preview_radius_px, radius_px, ui_px,
     },
     icons, shell,
 };
@@ -666,14 +665,8 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let committed = self.core.settings.corner_radius();
-        let draft = self
-            .corner_radius_input
-            .read(cx)
-            .draft_number()
-            .and_then(|value| u8::try_from(value).ok())
-            .unwrap_or(committed);
-        let selected = RadiusChoice::for_radius(committed);
+        let radius = self.core.settings.corner_radius();
+        let selected = self.core.settings.corner_radius_choice();
         choice_group("Corner radius", 4, window).children(
             [
                 (RadiusChoice::Square, "Square"),
@@ -682,18 +675,22 @@ impl ApolloRoot {
                 (RadiusChoice::Custom, "Custom"),
             ]
             .map(|(choice, label)| {
-                let radius = choice.sample(draft);
+                let sample = choice.preset().unwrap_or(radius);
                 components::preview_choice(
                     format!("corner-choice-{label}"),
                     label,
-                    &format!("{radius} px"),
-                    corner_sample(radius, palette),
+                    &format!("{sample} px"),
+                    corner_sample(sample, palette),
                     selected == choice,
                     Some(Box::new(cx.listener(move |root, _, window, cx| {
-                        if let Some(radius) = choice.preset() {
-                            root.set_corner_radius_preference(radius, window, cx);
-                        } else {
-                            let focus = root.corner_radius_input.read(cx).focus_handle();
+                        root.change_corner_radius(
+                            |settings| settings.select_corner_radius(choice),
+                            true,
+                            window,
+                            cx,
+                        );
+                        if choice == RadiusChoice::Custom {
+                            let focus = root.corner_radius_slider.read(cx).editor_focus(cx);
                             window.focus(&focus, cx);
                         }
                     }))),
@@ -1117,63 +1114,6 @@ impl ApolloRoot {
             })));
         }
 
-        let unit_width = components::text_width(window.text_system(), TextRole::Control, "px").max(
-            components::text_width(window.text_system(), TextRole::Control, "%"),
-        );
-        let numeric_row = |label: &'static str,
-                           value: u8,
-                           spec: ui::number::NumberSpec,
-                           enabled: bool,
-                           input: &gpui::Entity<ui::text_input::TextInput>,
-                           cx: &mut Context<Self>| {
-            input.update(cx, |input, _| {
-                input.sync_number(i16::from(value), enabled, palette, window);
-            });
-            let unit_separator = if spec.unit == "%" { "" } else { " " };
-            div()
-                .flex()
-                .flex_wrap()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(M.related))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui_px(M.compact))
-                        .child(TextRole::Body.apply(div()).child(label))
-                        .child(
-                            TextRole::Body
-                                .apply(div())
-                                .text_color(rgba(palette.secondary()))
-                                .child(format!(
-                                    "({}–{}{unit_separator}{})",
-                                    spec.minimum, spec.maximum, spec.unit
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(ui_px(M.tight))
-                        .child(input.clone())
-                        .child(
-                            TextRole::Control
-                                .apply(div())
-                                .w(unit_width)
-                                .flex_shrink_0()
-                                .relative()
-                                .top(components::control_text_offset(window))
-                                .text_color(rgba(palette.secondary()))
-                                .child(spec.unit),
-                        ),
-                )
-        };
         let slider_row = |label: &'static str,
                           value: u8,
                           slider: &gpui::Entity<ui::slider::Slider>,
@@ -1195,12 +1135,10 @@ impl ApolloRoot {
             &self.ui_zoom_slider,
             cx,
         );
-        let corner_radius_row = numeric_row(
+        let corner_radius_row = slider_row(
             "Corner radius",
             self.core.settings.corner_radius(),
-            ui::number::CORNER_RADIUS_SPEC,
-            true,
-            &self.corner_radius_input,
+            &self.corner_radius_slider,
             cx,
         );
         let motion_choices = [

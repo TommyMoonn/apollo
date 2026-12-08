@@ -589,40 +589,6 @@ pub(super) fn density_metrics() -> DensityMetrics {
 }
 
 #[cfg(any(windows, test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RadiusChoice {
-    Square,
-    Soft,
-    Rounded,
-    Custom,
-}
-
-#[cfg(any(windows, test))]
-impl RadiusChoice {
-    pub(super) const fn preset(self) -> Option<u8> {
-        match self {
-            Self::Square => Some(0),
-            Self::Soft => Some(crate::settings::DEFAULT_CORNER_RADIUS),
-            Self::Rounded => Some(crate::settings::MAX_CORNER_RADIUS),
-            Self::Custom => None,
-        }
-    }
-
-    pub(super) const fn for_radius(radius: u8) -> Self {
-        match radius {
-            0 => Self::Square,
-            crate::settings::DEFAULT_CORNER_RADIUS => Self::Soft,
-            crate::settings::MAX_CORNER_RADIUS => Self::Rounded,
-            _ => Self::Custom,
-        }
-    }
-
-    pub(super) fn sample(self, current: u8) -> u8 {
-        self.preset().unwrap_or(current)
-    }
-}
-
-#[cfg(any(windows, test))]
 fn scaled_corner_radius(radius: u8) -> f32 {
     f32::from(radius) * zoom_scale()
 }
@@ -1341,18 +1307,13 @@ mod tests {
     }
 
     #[test]
-    fn radius_choices_preserve_every_supported_numeric_value() {
-        for value in 0..=crate::settings::MAX_CORNER_RADIUS {
-            let choice = RadiusChoice::for_radius(value);
-            assert_eq!(choice.sample(value), value);
-            assert_eq!(choice == RadiusChoice::Custom, ![0, 4, 12].contains(&value));
-        }
-        assert_eq!(RadiusChoice::Custom.preset(), None);
-        assert_eq!(RadiusChoice::Custom.sample(7), 7);
+    fn corner_radius_scales_independently_of_typography() {
         for zoom in [80, 100, 150] {
             apply_ui_zoom(zoom);
-            apply_corner_radius(7);
-            assert_eq!(scaled_corner_radius(7), effective_corner_radius());
+            for radius in 0..=crate::settings::MAX_CORNER_RADIUS {
+                apply_corner_radius(radius);
+                assert_eq!(scaled_corner_radius(radius), effective_corner_radius());
+            }
         }
         apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
         apply_ui_zoom(crate::settings::DEFAULT_UI_ZOOM);

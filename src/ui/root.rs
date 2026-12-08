@@ -277,9 +277,8 @@ struct ApolloRoot {
     _font_size_subscription: Subscription,
     ui_zoom_slider: gpui::Entity<super::slider::Slider>,
     _ui_zoom_subscription: Subscription,
-    corner_radius_input: gpui::Entity<super::text_input::TextInput>,
+    corner_radius_slider: gpui::Entity<super::slider::Slider>,
     _corner_radius_subscription: Subscription,
-    _corner_radius_observation: Subscription,
     window_opacity_slider: gpui::Entity<super::slider::Slider>,
     _window_opacity_subscription: Subscription,
     contrast_slider: gpui::Entity<super::slider::Slider>,
@@ -369,25 +368,28 @@ impl ApolloRoot {
                 }
             },
         );
-        let corner_radius_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
-                i16::from(preferences.corner_radius()),
-                "Corner radius".to_owned(),
+        let corner_radius_slider = cx.new(|cx| {
+            super::slider::Slider::new(
+                "corner-radius-slider",
+                "Corner radius",
                 super::number::CORNER_RADIUS_SPEC,
+                preferences.corner_radius(),
                 window,
                 cx,
             )
         });
         let corner_radius_subscription = cx.subscribe_in(
-            &corner_radius_input,
+            &corner_radius_slider,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
-                if let Ok(radius) = changed.0.parse::<u8>() {
-                    root.set_corner_radius_preference(radius, window, cx);
-                }
+            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+                root.change_corner_radius(
+                    |settings| settings.set_corner_radius(changed.value),
+                    changed.settled,
+                    window,
+                    cx,
+                );
             },
         );
-        let corner_radius_observation = cx.observe(&corner_radius_input, |_, _, cx| cx.notify());
         let window_opacity_slider = cx.new(|cx| {
             super::slider::Slider::new(
                 "window-opacity-slider",
@@ -581,9 +583,8 @@ impl ApolloRoot {
             _font_size_subscription: font_size_subscription,
             ui_zoom_slider,
             _ui_zoom_subscription: ui_zoom_subscription,
-            corner_radius_input,
+            corner_radius_slider,
             _corner_radius_subscription: corner_radius_subscription,
-            _corner_radius_observation: corner_radius_observation,
             window_opacity_slider,
             _window_opacity_subscription: window_opacity_subscription,
             contrast_slider,
@@ -3747,21 +3748,32 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn set_corner_radius_preference(
+    fn change_corner_radius(
         &mut self,
-        radius: u8,
+        change: impl FnOnce(&mut AppSettings),
+        settled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_corner_radius(radius);
-        if self.core.settings == before {
+        if !self.can_navigate() {
             return;
         }
-        super::design::apply_corner_radius(self.core.settings.corner_radius());
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
+        let before = (
+            self.core.settings.corner_radius(),
+            self.core.settings.corner_radius_choice(),
+        );
+        change(&mut self.core.settings);
+        let radius = self.core.settings.corner_radius();
+        let changed = before != (radius, self.core.settings.corner_radius_choice());
+        self.settings_dirty |= changed;
+        if settled {
+            self.persist_settings();
+        }
+        if changed {
+            super::design::apply_corner_radius(radius);
+            window.refresh();
+            cx.notify();
+        }
     }
 
     fn set_density_preference(
@@ -3802,6 +3814,7 @@ impl ApolloRoot {
         for slider in [
             &self.font_size_slider,
             &self.ui_zoom_slider,
+            &self.corner_radius_slider,
             &self.window_opacity_slider,
             &self.contrast_slider,
         ] {
