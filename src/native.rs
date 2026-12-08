@@ -206,6 +206,64 @@ pub(crate) fn reduce_motion() -> bool {
     ok != 0 && enabled == 0
 }
 
+/// Mica is only implemented by the pinned GPUI backend on build 22621+.
+#[cfg(windows)]
+pub(crate) fn mica_available() -> bool {
+    use windows::{
+        Wdk::System::SystemServices::RtlGetVersion,
+        Win32::System::SystemInformation::OSVERSIONINFOW,
+    };
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    unsafe { RtlGetVersion(&mut version) }.is_ok() && version.dwBuildNumber >= 22621
+}
+
+#[cfg(windows)]
+pub(crate) fn high_contrast_enabled() -> bool {
+    use windows::Win32::UI::{
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+        WindowsAndMessaging::{
+            SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        },
+    };
+    let mut settings = HIGHCONTRASTW {
+        cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            settings.cbSize,
+            Some((&raw mut settings).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    ok && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// GPUI's opaque and acrylic paths do not clear the DWM backdrop attribute.
+/// Clear it before leaving Mica so the two native material requests cannot overlap.
+#[cfg(windows)]
+pub(crate) fn clear_mica(owner: WindowOwner) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute},
+    };
+    let backdrop = DWMSBT_NONE.0;
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(owner.native_handle() as _),
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const backdrop).cast(),
+            std::mem::size_of_val(&backdrop) as u32,
+        )
+    }
+    .map_err(|error| error.to_string())
+}
+
 /// Release builds have no console, so also show recoverable startup errors natively.
 #[cfg(windows)]
 pub(crate) fn report_startup_error(message: &str) {

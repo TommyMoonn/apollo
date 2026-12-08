@@ -114,9 +114,9 @@ impl Palette {
     }
 
     /// Adjust text and status contrast for the workspace's native backing.
-    /// Filled control opacity is resolved only by `for_surface_treatment`.
+    /// Filled control opacity is resolved only by `for_window`.
     #[cfg(any(windows, test))]
-    fn with_window_contrast(mut self, opacity: u8) -> Self {
+    fn with_window_contrast(mut self, theme: Self, opacity: u8, target: f64) -> Self {
         if opacity >= 100 {
             return self;
         }
@@ -126,23 +126,7 @@ impl Palette {
             // it when the brightest possible desktop reduces normal contrast.
             let ink = composite(self.secondary, self.background);
             let backing = composite(self.workspace_background(opacity), 0xffffffff);
-            self.secondary = if contrast(ink, backing) >= 4.5 {
-                ink
-            } else {
-                // Find the smallest readable blend towards the theme's own
-                // foreground, retaining the custom hue where possible.
-                let mut low = 0.;
-                let mut high = 1.;
-                for _ in 0..8 {
-                    let mid = (low + high) / 2.;
-                    if contrast(mix_rgb(ink, self.foreground, mid), backing) >= 4.5 {
-                        high = mid;
-                    } else {
-                        low = mid;
-                    }
-                }
-                mix_rgb(ink, self.foreground, high)
-            };
+            self.secondary = strengthen(ink, self.foreground, &[backing], target);
             return self;
         }
 
@@ -151,83 +135,99 @@ impl Palette {
         // Do not fade foreground text or change the user's actual backing alpha.
         let strength =
             f32::from(100 - opacity) / f32::from(100 - crate::settings::MIN_WINDOW_OPACITY);
-        let darken = |color, builtin, target| {
+        let darken = |color, original, builtin, target| {
             // Preserve the exact built-in glass treatment. Custom colors darken
             // toward black instead of turning into the built-in hue.
-            if color == builtin {
+            if original == builtin {
                 mix_rgb(color, target, strength)
             } else {
                 mix_rgb(color, 0x000000ff, strength * 0.65)
             }
         };
-        self.secondary = darken(self.secondary, Self::LIGHT.secondary, 0x1c1c1cff);
-        self.faint = darken(self.faint, Self::LIGHT.faint, 0x353535ff);
-        self.disabled = darken(self.disabled, Self::LIGHT.disabled, 0x646464ff);
+        self.secondary = darken(
+            self.secondary,
+            theme.secondary,
+            Self::LIGHT.secondary,
+            0x1c1c1cff,
+        );
+        self.faint = darken(self.faint, theme.faint, Self::LIGHT.faint, 0x353535ff);
+        self.disabled = darken(
+            self.disabled,
+            theme.disabled,
+            Self::LIGHT.disabled,
+            0x646464ff,
+        );
         self.status_positive = darken(
             self.status_positive,
+            theme.status_positive,
             Self::LIGHT.status_positive,
             0x114627ff,
         );
         self.status_negative = darken(
             self.status_negative,
+            theme.status_negative,
             Self::LIGHT.status_negative,
             0x781212ff,
         );
-        self.status_pending = darken(self.status_pending, Self::LIGHT.status_pending, 0x5c300cff);
+        self.status_pending = darken(
+            self.status_pending,
+            theme.status_pending,
+            Self::LIGHT.status_pending,
+            0x5c300cff,
+        );
         self
     }
 
-    /// Resolve filled controls separately from native window composition.
-    /// The three treatments differ in how much of the workspace shows through.
+    /// Resolve theme contrast first; workspace alpha is owned solely by the window.
     #[cfg(any(windows, test))]
-    pub(crate) fn for_surface_treatment(
+    pub(crate) fn for_window(
         self,
-        treatment: crate::settings::SurfaceTreatment,
-        opacity: u8,
+        background: crate::settings::WindowBackground,
+        level: crate::settings::ContrastLevel,
     ) -> Self {
-        use crate::settings::SurfaceTreatment;
-
-        let mut palette = self.with_window_contrast(opacity);
-        if opacity >= 100 {
-            return palette;
+        let adjusted = self.with_contrast(level);
+        if background.mode == crate::settings::BackgroundMode::Opaque {
+            return adjusted;
         }
-
-        // Dark built-in interaction fills are overlays. Resolve them against
-        // the ordinary control before applying a common surface alpha, so the
-        // hover and pressed states remain distinct in every treatment.
+        let target = level.target();
+        let opacity = background.opacity;
+        let mut palette = adjusted.with_window_contrast(self, opacity, target);
         let fills = [
             self.control,
             composite(self.control_hover, self.control),
             composite(self.control_pressed, self.control),
         ];
-        // Ease into translucency over the first 10 percentage points. Unlike
-        // the old dark tint, the normal fill must actually let backing through.
         let ramp = (f32::from(100 - opacity) / 10.).min(1.);
-        let target = |strength: f32| (255. * (1. - strength * ramp)).round() as u32;
-        let tinted = target(0.4);
-        let glass = target(0.85);
-        let midpoint = |a, b| (a + b) / 2;
-        // The fallback ladder is shared: Glass can never be more opaque than
-        // Tinted, even when the intended alpha is unsafe for a custom theme.
-        let candidates: &[u32] = match treatment {
-            SurfaceTreatment::Solid => &[255],
-            SurfaceTreatment::Tinted => &[tinted, midpoint(tinted, 255), 255],
-            SurfaceTreatment::Glass => &[
-                glass,
-                midpoint(glass, tinted),
-                tinted,
-                midpoint(tinted, 255),
-                255,
-            ],
-        };
+        let tinted = (255. * (1. - 0.4 * ramp)).round() as u32;
+        let candidates = [tinted, (tinted + 255) / 2, 255];
+        // When the target rises, the normal and interaction surfaces must all
+        // remain readable even at the opaque fallback.
+        if level.value() > 0 {
+            let surfaces = [
+                fills[0],
+                fills[1],
+                fills[2],
+                composite(palette.hover, fills[0]),
+                composite(palette.pressed, fills[0]),
+                composite(palette.selection, fills[0]),
+            ];
+            let pole = if self.polarity == ThemePolarity::Dark {
+                0xffffffff
+            } else {
+                0x000000ff
+            };
+            palette.foreground = strengthen(palette.foreground, pole, &surfaces, target);
+            palette.secondary =
+                strengthen(palette.secondary, palette.foreground, &surfaces, target);
+        }
         let readable = |alpha| {
             [0x000000ff, 0xffffffff].into_iter().all(|desktop| {
                 let backing = composite(self.workspace_background(opacity), desktop);
                 let [normal, hover, pressed] =
                     fills.map(|fill| composite((fill & 0xffffff00) | alpha, backing));
                 let readable = |surface| {
-                    contrast(palette.foreground, surface) >= 4.5
-                        && contrast(palette.secondary, surface) >= 4.5
+                    contrast(palette.foreground, surface) >= target
+                        && contrast(palette.secondary, surface) >= target
                 };
                 // Filled hover/pressed states replace the normal fill.
                 // Quiet children instead overlay the ordinary surface.
@@ -240,7 +240,7 @@ impl Palette {
                 ]
                 .into_iter()
                 .all(readable)
-                    && contrast(palette.foreground, composite(palette.selection, normal)) >= 4.5
+                    && contrast(palette.foreground, composite(palette.selection, normal)) >= target
             })
         };
         let alpha = candidates
@@ -254,16 +254,60 @@ impl Palette {
             palette.control_pressed,
         ] = fills.map(|fill| (fill & 0xffffff00) | alpha);
 
-        if treatment == SurfaceTreatment::Glass {
-            // Retain the theme's border hue and strengthen its visibility as
-            // the control fill clears. Quiet overlay roles stay independent.
-            let border_alpha = (palette.border & 255) + ((255 - alpha) / 3);
-            palette.border = (palette.border & 0xffffff00) | border_alpha.min(255);
-        }
         // Primary action states must not inherit the desktop through glass.
         palette.primary_hover = composite(self.primary_hover, self.background);
         palette.primary_pressed = composite(self.primary_pressed, self.background);
         palette
+    }
+
+    #[cfg(any(windows, test))]
+    fn with_contrast(mut self, level: crate::settings::ContrastLevel) -> Self {
+        if level.value() == 0 {
+            return self;
+        }
+        let t = f32::from(level.value()) / 100.;
+        let target = level.target();
+        let pole = if self.polarity == ThemePolarity::Dark {
+            0xffffffff
+        } else {
+            0x000000ff
+        };
+        let surfaces = [self.background, composite(self.control, self.background)];
+        self.foreground = strengthen(self.foreground, pole, &surfaces, target);
+        self.faint = strengthen(self.faint, self.foreground, &surfaces, target);
+        self.disabled = strengthen(
+            self.disabled,
+            self.foreground,
+            &surfaces,
+            3. + 1.5 * f64::from(t),
+        );
+        // Keep supporting text quieter than secondary ink when the foreground
+        // offers enough headroom. Never darken/lighten the quieter role merely
+        // to create separation at the expense of its readability.
+        let minimum_ratio = |ink| {
+            surfaces
+                .iter()
+                .map(|surface| contrast(ink, *surface))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let secondary_target =
+            target.max(minimum_ratio(self.faint).max(minimum_ratio(self.disabled)) + 0.35);
+        self.secondary = strengthen(self.secondary, self.foreground, &surfaces, secondary_target);
+        let boost = |color: u32| {
+            (color & 0xffffff00)
+                | ((color & 255) as f32 + (255 - (color & 255)) as f32 * t).round() as u32
+        };
+        self.border = boost(self.border);
+        self.separator = boost(self.separator);
+        self.track = boost(self.track);
+        for status in [
+            &mut self.status_positive,
+            &mut self.status_negative,
+            &mut self.status_pending,
+        ] {
+            *status = strengthen(*status, pole, &[self.background], target);
+        }
+        self
     }
 
     /// Light chrome inherits the already-painted workspace backing instead of
@@ -328,6 +372,39 @@ impl Palette {
     pub const fn primary_pressed(self) -> u32 {
         self.primary_pressed
     }
+}
+
+/// Find the least change toward the readable endpoint. Resolve alpha against
+/// the first surface only when the existing ink does not already meet the target.
+#[cfg(any(windows, test))]
+fn strengthen(ink: u32, pole: u32, surfaces: &[u32], target: f64) -> u32 {
+    let readable = |color| {
+        surfaces
+            .iter()
+            .all(|surface| contrast(color, *surface) >= target)
+    };
+    if readable(ink) {
+        return ink;
+    }
+    let ink = composite(ink, surfaces[0]);
+    if readable(ink) {
+        return ink;
+    }
+    let pole = pole | 255;
+    if !readable(pole) {
+        return pole;
+    }
+    let mut low = 0.;
+    let mut high = 1.;
+    for _ in 0..8 {
+        let mid = (low + high) / 2.;
+        if readable(mix_rgb(ink, pole, mid)) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    mix_rgb(ink, pole, high)
 }
 
 #[cfg(any(windows, test))]
@@ -1324,56 +1401,56 @@ mod tests {
     }
 
     #[test]
-    fn surface_treatments_preserve_the_window_and_opaque_content() {
-        use crate::settings::SurfaceTreatment::*;
-
+    fn window_contrast_preserves_opaque_content_and_backing() {
+        use crate::settings::{BackgroundMode, ContrastLevel, WindowBackground};
         for base in [Palette::DARK, Palette::LIGHT] {
-            for opacity in crate::settings::MIN_WINDOW_OPACITY..=100 {
-                let tinted = base.for_surface_treatment(Tinted, opacity);
-                let solid = base.for_surface_treatment(Solid, opacity);
-                let glass = base.for_surface_treatment(Glass, opacity);
-                if opacity == 100 {
-                    assert_eq!(solid, base);
-                    assert_eq!(tinted, base);
-                    assert_eq!(glass, base);
-                    continue;
-                }
-                assert_eq!(solid.control & 255, 255);
-                assert!(glass.control & 255 <= tinted.control & 255);
-                for palette in [solid, tinted, glass] {
+            assert_eq!(
+                base.for_window(
+                    WindowBackground {
+                        opacity: 100,
+                        mode: BackgroundMode::Opaque
+                    },
+                    ContrastLevel::default()
+                ),
+                base
+            );
+            for opacity in crate::settings::MIN_WINDOW_OPACITY..=crate::settings::MAX_WINDOW_OPACITY
+            {
+                let background = WindowBackground {
+                    opacity,
+                    mode: BackgroundMode::Blurred,
+                };
+                let mut previous_alpha = 0;
+                for level in [0, 50, 100] {
+                    let palette = base.for_window(background, ContrastLevel::new(level));
+                    let alpha = palette.control & 255;
+                    assert!(
+                        alpha >= previous_alpha,
+                        "control alpha decreased at {opacity}% opacity and {level}% contrast: {previous_alpha} -> {alpha}"
+                    );
+                    previous_alpha = alpha;
                     assert_eq!(
                         palette.workspace_background(opacity),
                         base.workspace_background(opacity)
                     );
-                    assert_eq!(palette.background, base.background);
-                    assert_eq!(palette.foreground, base.foreground);
                     assert_eq!(palette.popover, base.popover);
                     assert_eq!(palette.primary, base.primary);
                     assert_eq!(palette.primary_foreground, base.primary_foreground);
-                    assert_eq!(palette.primary_hover() & 255, 255);
-                    assert_eq!(palette.primary_pressed() & 255, 255);
-                    assert_eq!(palette.status_positive, tinted.status_positive);
-                    assert_eq!(palette.status_negative, tinted.status_negative);
-                    assert_eq!(palette.status_pending, tinted.status_pending);
-                    assert_eq!(palette.control_hover() & 255, palette.control & 255);
-                    assert_eq!(palette.control_pressed() & 255, palette.control & 255);
-                    for desktop in [0x000000ff, 0x808080ff, 0xffffffff] {
+                    assert_ne!(palette.control_hover(), palette.control_pressed());
+                    for desktop in [0x000000ff, 0xffffffff] {
                         let backing = composite(palette.workspace_background(opacity), desktop);
-                        let normal = composite(palette.control, backing);
-                        let hover = composite(palette.control_hover(), backing);
-                        let pressed = composite(palette.control_pressed(), backing);
-                        assert_ne!(normal, hover);
-                        assert_ne!(hover, pressed);
-                        for surface in [normal, hover, pressed, palette.popover] {
-                            assert!(contrast(palette.foreground, surface) >= 4.5);
-                            assert!(contrast(palette.secondary(), surface) >= 4.5);
-                        }
                         for fill in [
-                            palette.primary,
-                            palette.primary_hover(),
-                            palette.primary_pressed(),
+                            palette.control,
+                            palette.control_hover(),
+                            palette.control_pressed(),
                         ] {
-                            assert!(contrast(palette.primary_foreground, fill) >= 4.5);
+                            let surface = composite(fill, backing);
+                            for ink in [palette.foreground, palette.secondary()] {
+                                assert!(
+                                    contrast(ink, surface) >= ContrastLevel::new(level).target(),
+                                    "{level}% contrast at {opacity}% opacity: {ink:08x} on {surface:08x}"
+                                );
+                            }
                         }
                     }
                 }
@@ -1382,137 +1459,55 @@ mod tests {
     }
 
     #[test]
-    fn surface_treatment_reveals_distinct_amounts_of_backdrop() {
-        use crate::settings::SurfaceTreatment::*;
-
+    fn contrast_increases_readability_without_changing_theme_surfaces() {
+        use crate::settings::{BackgroundMode, ContrastLevel, WindowBackground};
+        let window = WindowBackground {
+            opacity: 100,
+            mode: BackgroundMode::Opaque,
+        };
         for base in [Palette::DARK, Palette::LIGHT] {
-            for opacity in [70, 80] {
-                // Compare normal controls on the same dark and light backdrop,
-                // including the window backing rather than just their raw alpha.
-                let reveal = |treatment| {
-                    let palette = base.for_surface_treatment(treatment, opacity);
-                    let on_desktop = |desktop| {
-                        let backing = composite(palette.workspace_background(opacity), desktop);
-                        composite(palette.control, backing) >> 24
-                    };
-                    on_desktop(0xffffffff) - on_desktop(0x000000ff)
-                };
-                assert_eq!(reveal(Solid), 0);
-                assert!(reveal(Tinted) >= 10, "{:?} at {opacity}%", base.polarity);
-                assert!(
-                    reveal(Glass) >= reveal(Tinted) + 10,
-                    "{:?} at {opacity}%: tinted {}, glass {}",
-                    base.polarity,
-                    reveal(Tinted),
-                    reveal(Glass)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn translucent_workspace_preserves_opaque_surfaces_and_text_contrast() {
-        for base in [Palette::DARK, Palette::LIGHT] {
-            assert_eq!(base.workspace_background(100), base.background);
-            assert_eq!(
-                base.for_surface_treatment(crate::settings::SurfaceTreatment::Tinted, 100),
-                base
-            );
-            let palette = base.for_surface_treatment(crate::settings::SurfaceTreatment::Tinted, 60);
-            assert_eq!(palette.workspace_background(60) & 255, 153);
-            assert_eq!(palette.background, base.background);
-            assert_eq!(palette.popover, base.popover);
-            assert_eq!(palette.foreground, base.foreground);
-            for desktop in [0x000000ff, 0xffffffff] {
-                let backing = composite(palette.workspace_background(60), desktop);
-                assert!(contrast(palette.foreground, backing) >= 4.5);
-                assert!(contrast(palette.secondary(), backing) >= 4.5);
-            }
-        }
-    }
-
-    #[test]
-    fn dark_glass_keeps_secondary_ink_muted_until_backdrop_requires_more_contrast() {
-        let base = Palette::DARK;
-        let opaque_ink = composite(base.secondary(), base.background);
-        for opacity in crate::settings::MIN_WINDOW_OPACITY..100 {
-            let palette =
-                base.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, opacity);
-            assert_ne!(palette.secondary(), palette.foreground);
-            let bright_backing = composite(palette.workspace_background(opacity), 0xffffffff);
-            let dark_backing = composite(palette.workspace_background(opacity), 0x000000ff);
-            assert!(contrast(palette.secondary(), bright_backing) >= 4.5);
-            assert!(contrast(palette.secondary(), dark_backing) >= 4.5);
-            if contrast(opaque_ink, bright_backing) >= 4.5 {
-                assert_eq!(palette.secondary(), opaque_ink);
-            }
-        }
-        // In particular, the common 80% setting no longer promotes helper
-        // text to almost-white even though the base ink is already readable.
-        assert_eq!(
-            base.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, 80)
-                .secondary(),
-            opaque_ink
-        );
-    }
-
-    #[test]
-    fn light_glass_keeps_controls_and_text_distinct_across_the_opacity_range() {
-        let base = Palette::LIGHT;
-        let mut previous_alpha = 0;
-        for opacity in crate::settings::MIN_WINDOW_OPACITY..=100 {
-            let palette =
-                base.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, opacity);
-            let alpha = palette.control & 255;
-            assert!(alpha >= previous_alpha && alpha > 0);
-            previous_alpha = alpha;
-            assert_eq!(palette.chrome_fill(), 0);
-            assert_eq!(palette.popover, base.popover);
-            assert_eq!(palette.foreground, base.foreground);
-            assert_eq!(palette.background, base.background);
-            for desktop in [0x000000ff, 0x808080ff, 0xffffffff] {
-                let backing = composite(palette.workspace_background(opacity), desktop);
-                assert_eq!(palette.control_hover() & 255, alpha);
-                assert_eq!(palette.control_pressed() & 255, alpha);
-                for surface in [
-                    backing,
-                    composite(palette.control, backing),
-                    palette.popover,
-                ] {
-                    for fill in [0, palette.hover(), palette.pressed(), palette.selection] {
-                        let surface = composite(fill, surface);
-                        assert!(
-                            contrast(palette.foreground, surface) >= 4.5,
-                            "foreground at {opacity}% on {surface:08x}"
-                        );
-                        assert!(
-                            contrast(palette.secondary(), surface) >= 4.5,
-                            "secondary at {opacity}% on {surface:08x}"
-                        );
-                    }
-                }
-                for fill in [palette.control_hover(), palette.control_pressed()] {
-                    let surface = composite(fill, backing);
-                    assert!(contrast(palette.foreground, surface) >= 4.5);
-                    assert!(contrast(palette.secondary(), surface) >= 4.5);
-                }
-                for status in [
+            let mut previous = [0.; 10];
+            for level in [0, 50, 100] {
+                let palette = base.for_window(window, ContrastLevel::new(level));
+                let ratios = [
+                    palette.foreground,
+                    palette.secondary(),
+                    palette.faint(),
+                    palette.disabled(),
+                    palette.border(),
+                    palette.separator(),
+                    palette.track(),
                     palette.status_positive,
                     palette.status_negative,
                     palette.status_pending,
-                    palette.faint(),
-                ] {
+                ]
+                .map(|ink| contrast(ink, palette.background));
+                for (now, before) in ratios.into_iter().zip(previous) {
+                    assert!(now >= before);
+                }
+                previous = ratios;
+                assert_eq!(palette.control, base.control);
+                if level == 100 {
+                    for ink in [
+                        palette.foreground,
+                        palette.secondary(),
+                        palette.status_positive,
+                        palette.status_negative,
+                        palette.status_pending,
+                    ] {
+                        assert!(contrast(ink, palette.background) >= 7.);
+                    }
                     assert!(
-                        contrast(status, backing) >= 3.,
-                        "status {status:08x} at {opacity}%"
+                        contrast(palette.disabled(), palette.background)
+                            < contrast(palette.secondary(), palette.background)
+                    );
+                    assert!(
+                        contrast(palette.faint(), palette.background)
+                            < contrast(palette.secondary(), palette.background)
                     );
                 }
-                assert!(
-                    contrast(palette.track(), backing) > contrast(palette.separator(), backing)
-                );
             }
         }
-        assert_eq!(Palette::DARK.chrome_fill(), Palette::DARK.background);
     }
 
     #[test]

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Replace surface-treatment cards and the opacity-only control with a translucency switch, live preview, native Blur/Mica choice and independent contrast adjustment. Respect Windows High Contrast without losing saved appearance preferences.
+
 ## [0.7.0] - 2026-09-16
 
 Apollo 0.7.0 turns Frame Capture into a precise still-frame selection workflow with live previews, scrubber navigation, actual-frame stepping, and full-resolution clipboard copying.

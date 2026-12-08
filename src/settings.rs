@@ -247,48 +247,90 @@ where
 }
 
 pub(crate) const MIN_WINDOW_OPACITY: u8 = 60;
-pub(crate) const MAX_WINDOW_OPACITY: u8 = 100;
-pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = 100;
+pub(crate) const MAX_WINDOW_OPACITY: u8 = 95;
+pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = 85;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-struct WindowOpacity(u8);
-
-impl Default for WindowOpacity {
+struct WindowPreference {
+    window_translucent: bool,
+    window_opacity: u8,
+}
+impl Default for WindowPreference {
     fn default() -> Self {
-        Self(DEFAULT_WINDOW_OPACITY)
+        Self {
+            window_translucent: false,
+            window_opacity: DEFAULT_WINDOW_OPACITY,
+        }
+    }
+}
+impl<'de> Deserialize<'de> for WindowPreference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            #[serde(default)]
+            window_translucent: serde_json::Value,
+            #[serde(default)]
+            window_opacity: serde_json::Value,
+        }
+        let saved = Saved::deserialize(deserializer)?;
+        let opacity = saved
+            .window_opacity
+            .as_u64()
+            .filter(|v| (u64::from(MIN_WINDOW_OPACITY)..=100).contains(v));
+        let explicit = saved.window_translucent.as_bool();
+        Ok(Self {
+            window_translucent: explicit.unwrap_or_else(|| opacity.is_some_and(|v| v < 100)),
+            window_opacity: match (explicit, opacity) {
+                (None, Some(100)) | (_, None) => DEFAULT_WINDOW_OPACITY,
+                (_, Some(v)) => v.min(u64::from(MAX_WINDOW_OPACITY)) as u8,
+            },
+        })
     }
 }
 
-impl WindowOpacity {
-    fn parse(value: u8) -> Option<Self> {
-        (MIN_WINDOW_OPACITY..=MAX_WINDOW_OPACITY)
-            .contains(&value)
-            .then_some(Self(value))
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WindowBackdrop {
+    #[default]
+    Blur,
+    Mica,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct ContrastLevel(u8);
+impl<'de> Deserialize<'de> for ContrastLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self(value.as_u64().filter(|v| *v <= 100).unwrap_or(0) as u8))
     }
 }
-
-fn deserialize_window_opacity<'de, D>(deserializer: D) -> Result<WindowOpacity, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value
-        .as_u64()
-        .and_then(|value| u8::try_from(value).ok())
-        .and_then(WindowOpacity::parse)
-        .unwrap_or_default())
+#[cfg(any(windows, test))]
+impl ContrastLevel {
+    pub(crate) fn new(value: u8) -> Self {
+        Self(value.min(100))
+    }
+    pub(crate) fn value(self) -> u8 {
+        self.0
+    }
+    pub(crate) fn target(self) -> f64 {
+        4.5 + 2.5 * f64::from(self.0) / 100.
+    }
 }
-
-/// The requested native mode and effective backing alpha share one resolver.
-/// GPUI does not report whether the compositor accepted a native mode request.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowCapabilities {
+    pub(crate) composition: bool,
+    pub(crate) mica: bool,
+    pub(crate) high_contrast: bool,
+}
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackgroundMode {
     Opaque,
     Blurred,
+    Mica,
 }
-
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WindowBackground {
@@ -389,28 +431,6 @@ where
         Some("iconoir") => IconPackPreference::Iconoir,
         Some("reicon") => IconPackPreference::Reicon,
         _ => IconPackPreference::Lucide,
-    })
-}
-
-/// Surface fills are independent of the requested native window opacity.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum SurfaceTreatment {
-    Solid,
-    #[default]
-    Tinted,
-    Glass,
-}
-
-fn deserialize_surface_treatment<'de, D>(deserializer: D) -> Result<SurfaceTreatment, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(match value.as_str() {
-        Some("solid") => SurfaceTreatment::Solid,
-        Some("glass") => SurfaceTreatment::Glass,
-        _ => SurfaceTreatment::Tinted,
     })
 }
 
@@ -540,10 +560,12 @@ pub(crate) struct AppSettings {
     animation_speed: AnimationSpeed,
     #[serde(default, deserialize_with = "deserialize_reduce_motion")]
     reduce_motion: ReduceMotion,
-    #[serde(default, deserialize_with = "deserialize_window_opacity")]
-    window_opacity: WindowOpacity,
-    #[serde(default, deserialize_with = "deserialize_surface_treatment")]
-    surface_treatment: SurfaceTreatment,
+    #[serde(flatten)]
+    window: WindowPreference,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    window_backdrop: WindowBackdrop,
+    #[serde(default)]
+    contrast: ContrastLevel,
     #[serde(default, deserialize_with = "deserialize_default")]
     pub(crate) interface: InterfaceSettings,
     #[serde(
@@ -721,39 +743,57 @@ impl AppSettings {
 
     #[cfg(any(windows, test))]
     pub(crate) fn window_opacity(&self) -> u8 {
-        self.window_opacity.0
+        self.window.window_opacity
     }
-
     #[cfg(any(windows, test))]
     pub(crate) fn set_window_opacity(&mut self, opacity: u8) {
-        if let Some(opacity) = WindowOpacity::parse(opacity) {
-            self.window_opacity = opacity;
+        if (MIN_WINDOW_OPACITY..=MAX_WINDOW_OPACITY).contains(&opacity) {
+            self.window.window_opacity = opacity;
         }
     }
-
     #[cfg(any(windows, test))]
-    pub(crate) fn surface_treatment(&self) -> SurfaceTreatment {
-        self.surface_treatment
+    pub(crate) fn set_window_translucent(&mut self, enabled: bool) {
+        self.window.window_translucent = enabled;
     }
-
     #[cfg(any(windows, test))]
-    pub(crate) fn set_surface_treatment(&mut self, treatment: SurfaceTreatment) {
-        self.surface_treatment = treatment;
+    pub(crate) fn window_backdrop(&self) -> WindowBackdrop {
+        self.window_backdrop
     }
-
     #[cfg(any(windows, test))]
-    pub(crate) fn window_background(&self, available: bool) -> WindowBackground {
-        let opacity = if available {
-            self.window_opacity()
+    pub(crate) fn set_window_backdrop(&mut self, backdrop: WindowBackdrop) {
+        self.window_backdrop = backdrop;
+    }
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_contrast(&mut self, value: u8) {
+        if value <= 100 {
+            self.contrast = ContrastLevel::new(value);
+        }
+    }
+    #[cfg(any(windows, test))]
+    pub(crate) fn effective_contrast(&self, caps: WindowCapabilities) -> ContrastLevel {
+        if caps.high_contrast {
+            ContrastLevel(100)
         } else {
-            DEFAULT_WINDOW_OPACITY
-        };
-        let mode = if opacity == MAX_WINDOW_OPACITY {
-            BackgroundMode::Opaque
+            self.contrast
+        }
+    }
+    #[cfg(any(windows, test))]
+    pub(crate) fn window_background(&self, caps: WindowCapabilities) -> WindowBackground {
+        if !caps.composition || caps.high_contrast || !self.window.window_translucent {
+            return WindowBackground {
+                opacity: 100,
+                mode: BackgroundMode::Opaque,
+            };
+        }
+        let mode = if self.window_backdrop() == WindowBackdrop::Mica && caps.mica {
+            BackgroundMode::Mica
         } else {
             BackgroundMode::Blurred
         };
-        WindowBackground { opacity, mode }
+        WindowBackground {
+            opacity: self.window_opacity(),
+            mode,
+        }
     }
 
     #[cfg(any(windows, test))]
@@ -769,8 +809,9 @@ impl AppSettings {
             && self.icon_pack == IconPackPreference::default()
             && self.animation_speed == AnimationSpeed::default()
             && self.reduce_motion == ReduceMotion::default()
-            && self.window_opacity == WindowOpacity::default()
-            && self.surface_treatment == SurfaceTreatment::default()
+            && self.window == WindowPreference::default()
+            && self.window_backdrop == WindowBackdrop::default()
+            && self.contrast == ContrastLevel::default()
     }
 
     #[cfg(any(windows, test))]
@@ -786,8 +827,9 @@ impl AppSettings {
         self.icon_pack = IconPackPreference::default();
         self.animation_speed = AnimationSpeed::default();
         self.reduce_motion = ReduceMotion::default();
-        self.window_opacity = WindowOpacity::default();
-        self.surface_treatment = SurfaceTreatment::default();
+        self.window = WindowPreference::default();
+        self.window_backdrop = WindowBackdrop::default();
+        self.contrast = ContrastLevel::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -1024,169 +1066,122 @@ mod tests {
     }
 
     #[test]
-    fn surface_treatment_persists_independently_of_native_composition() {
-        use super::SurfaceTreatment::*;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        for (treatment, id) in [(Solid, "solid"), (Tinted, "tinted"), (Glass, "glass")] {
-            let mut settings = AppSettings::default();
-            assert_eq!(settings.surface_treatment(), Tinted);
-            settings.set_surface_treatment(treatment);
-            assert_eq!(settings.appearance_is_default(), treatment == Tinted);
-            settings.set_window_opacity(80);
+    fn window_preferences_migrate_and_round_trip() {
+        use super::{WindowBackdrop, WindowCapabilities};
+        let caps = WindowCapabilities {
+            composition: true,
+            mica: true,
+            high_contrast: false,
+        };
+        for (explicit, opacity, enabled, expected) in [
+            (None, None, false, 85),
+            (None, Some(100), false, 85),
+            (None, Some(99), true, 95),
+            (None, Some(75), true, 75),
+            (Some(false), Some(75), false, 75),
+            (Some(true), Some(100), true, 95),
+            (Some(true), None, true, 85),
+            (Some(true), Some(59), true, 85),
+            (None, Some(101), false, 85),
+        ] {
+            let mut json = serde_json::json!({"theme":"light", "surface_treatment":"glass", "window_blur":false});
+            if let Some(v) = explicit {
+                json["window_translucent"] = serde_json::json!(v);
+            }
+            if let Some(v) = opacity {
+                json["window_opacity"] = serde_json::json!(v);
+            }
+            let mut settings: AppSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(settings.window_opacity(), expected);
+            assert_eq!(
+                settings.window_background(caps).mode != BackgroundMode::Opaque,
+                enabled
+            );
+            assert_eq!(settings.theme(), ThemePreference::Light);
+            settings.set_window_backdrop(WindowBackdrop::Mica);
+            settings.set_contrast(40);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
             settings.remember_source(&dir.path().join("clip.mp4"));
-            assert_eq!(
-                settings.window_background(true).mode,
-                BackgroundMode::Blurred
-            );
-            assert_eq!(settings.window_background(true).opacity, 80);
-            assert_eq!(
-                settings.window_background(false).mode,
-                BackgroundMode::Opaque
-            );
-            assert_eq!(settings.window_background(false).opacity, 100);
             settings.save(&path).unwrap();
             let (mut restored, error) = AppSettings::load(&path);
             assert_eq!(error, None);
             assert_eq!(restored, settings);
-            let json: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(json["surface_treatment"], id);
-            restored.set_window_opacity(100);
-            assert_eq!(restored.surface_treatment(), treatment);
-            assert_eq!(
-                restored.window_background(true).mode,
-                BackgroundMode::Opaque
-            );
+            let json = serde_json::to_value(&restored).unwrap();
+            assert!(json.get("surface_treatment").is_none());
+            assert!(json.get("window_blur").is_none());
             restored.reset_appearance();
-            assert_eq!(restored.surface_treatment(), Tinted);
             assert!(restored.appearance_is_default());
+            assert_eq!(restored.window_opacity(), 85);
+            assert_eq!(restored.effective_contrast(caps).value(), 0);
             assert_eq!(restored.source_directory(), Some(dir.path().to_owned()));
         }
     }
 
     #[test]
-    fn missing_or_invalid_surface_treatment_preserves_saved_opacity_and_theme() {
-        for value in [
-            None,
-            Some(serde_json::json!(null)),
-            Some(serde_json::json!(42)),
-            Some(serde_json::json!("unknown")),
-        ] {
-            let mut json = serde_json::json!({"theme": "light", "window_opacity": 75});
-            if let Some(value) = value {
-                json["surface_treatment"] = value;
-            }
-            let settings: AppSettings = serde_json::from_value(json).unwrap();
-            assert_eq!(
-                settings.surface_treatment(),
-                super::SurfaceTreatment::Tinted
-            );
-            assert_eq!(settings.theme(), ThemePreference::Light);
-            assert_eq!(settings.window_opacity(), 75);
-        }
-    }
-
-    #[test]
-    fn window_background_automatically_blurs_below_full_opacity() {
+    fn window_capabilities_override_without_erasing_preferences() {
+        use super::{WindowBackdrop, WindowCapabilities};
         let mut settings = AppSettings::default();
-        for opacity in 60..=100 {
-            settings.set_window_opacity(opacity);
-            let mode = if opacity == 100 {
-                BackgroundMode::Opaque
-            } else {
-                BackgroundMode::Blurred
-            };
-            let expected = WindowBackground { opacity, mode };
-            assert_eq!(settings.window_background(true), expected);
-            assert_eq!(
-                settings.window_background(false),
-                WindowBackground {
-                    opacity: 100,
-                    mode: BackgroundMode::Opaque,
-                }
-            );
-            assert_eq!(settings.window_opacity(), opacity);
-            assert_eq!(settings.window_background(true), expected);
-        }
+        let mut caps = WindowCapabilities {
+            composition: true,
+            mica: true,
+            high_contrast: false,
+        };
+        assert_eq!(settings.window_background(caps).opacity, 100);
+        settings.set_window_translucent(true);
+        settings.set_window_opacity(75);
+        settings.set_window_backdrop(WindowBackdrop::Mica);
+        settings.set_contrast(50);
+        let saved = settings.clone();
+        assert_eq!(
+            settings.window_background(caps),
+            WindowBackground {
+                opacity: 75,
+                mode: BackgroundMode::Mica
+            }
+        );
+        caps.mica = false;
+        assert_eq!(
+            settings.window_background(caps).mode,
+            BackgroundMode::Blurred
+        );
+        caps.high_contrast = true;
+        assert_eq!(settings.window_background(caps).opacity, 100);
+        assert_eq!(settings.effective_contrast(caps).value(), 100);
+        caps.composition = false;
+        assert_eq!(
+            settings.window_background(caps).mode,
+            BackgroundMode::Opaque
+        );
+        caps.high_contrast = false;
+        assert_eq!(settings.effective_contrast(caps).value(), 50);
+        assert_eq!(settings.window_background(caps).opacity, 100);
+        assert_eq!(settings, saved);
     }
 
     #[test]
-    fn obsolete_blur_preferences_do_not_override_automatic_blur() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("settings.json");
-        for value in [
-            serde_json::json!(false),
-            serde_json::json!(true),
-            serde_json::Value::Null,
+    fn invalid_window_fields_keep_other_preferences() {
+        use super::{WindowBackdrop, WindowCapabilities};
+        let caps = WindowCapabilities {
+            composition: true,
+            mica: true,
+            high_contrast: false,
+        };
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(101),
+            serde_json::json!("bad"),
+            serde_json::json!(80.5),
         ] {
-            let json =
-                serde_json::json!({"theme": "light", "window_opacity": 75, "window_blur": value});
-            fs::write(&path, json.to_string()).unwrap();
-            let (settings, error) = AppSettings::load(&path);
-            assert_eq!(error, None);
-            assert_eq!(settings.theme(), ThemePreference::Light);
-            assert_eq!(settings.window_opacity(), 75);
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({"window_translucent":true, "window_opacity":invalid, "window_backdrop":invalid, "contrast":invalid, "theme":"light"})).unwrap();
+            assert_eq!(settings.window_opacity(), 85);
             assert_eq!(
-                settings.window_background(true).mode,
+                settings.window_background(caps).mode,
                 BackgroundMode::Blurred
             );
-            settings.save(&path).unwrap();
-            let saved: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert!(saved.get("window_blur").is_none());
-        }
-    }
-
-    #[test]
-    fn window_opacity_persists_and_resets_without_losing_directory_history() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("settings.json");
-        let mut settings = AppSettings::default();
-        assert_eq!(settings.window_opacity(), 100);
-        settings.remember_source(&root.path().join("clip.mp4"));
-        for opacity in 60..=100 {
-            settings.set_window_opacity(opacity);
-            assert_eq!(settings.window_opacity(), opacity);
-        }
-        settings.set_window_opacity(65);
-        settings.set_window_opacity(59);
-        settings.set_window_opacity(101);
-        assert_eq!(settings.window_opacity(), 65);
-        assert!(!settings.appearance_is_default());
-        settings.save(&path).unwrap();
-        let (mut restored, error) = AppSettings::load(&path);
-        assert_eq!(error, None);
-        assert_eq!(restored, settings);
-        restored.reset_appearance();
-        assert!(restored.appearance_is_default());
-        assert_eq!(restored.window_opacity(), 100);
-        assert_eq!(restored.source_directory(), Some(root.path().to_owned()));
-    }
-
-    #[test]
-    fn invalid_or_missing_opacity_preserves_other_preferences() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("settings.json");
-        for value in [
-            None,
-            Some(serde_json::json!(59)),
-            Some(serde_json::json!(101)),
-            Some(serde_json::json!(80.5)),
-            Some(serde_json::json!("80")),
-            Some(serde_json::json!(null)),
-        ] {
-            let mut json = serde_json::json!({"theme": "light", "ui_zoom": 125});
-            if let Some(value) = value {
-                json["window_opacity"] = value;
-            }
-            fs::write(&path, json.to_string()).unwrap();
-            let (settings, error) = AppSettings::load(&path);
-            assert_eq!(error, None);
-            assert_eq!(settings.window_opacity(), 100);
+            assert_eq!(settings.window_backdrop(), WindowBackdrop::Blur);
+            assert_eq!(settings.effective_contrast(caps).value(), 0);
             assert_eq!(settings.theme(), ThemePreference::Light);
-            assert_eq!(settings.ui_zoom(), 125);
         }
     }
 
@@ -1453,8 +1448,10 @@ mod tests {
                 "icon_pack": "lucide",
                 "animation_speed": 100,
                 "reduce_motion": "system",
-                "window_opacity": 100,
-                "surface_treatment": "tinted",
+                "window_translucent": false,
+                "window_opacity": 85,
+                "window_backdrop": "blur",
+                "contrast": 0,
                 "interface": {
                     "startup_view": "home",
                     "default_operation": "audio_mix",

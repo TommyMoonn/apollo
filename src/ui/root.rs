@@ -282,8 +282,13 @@ struct ApolloRoot {
     _corner_radius_observation: Subscription,
     window_opacity_slider: gpui::Entity<super::slider::Slider>,
     _window_opacity_subscription: Subscription,
+    contrast_slider: gpui::Entity<super::slider::Slider>,
+    _contrast_subscription: Subscription,
+    translucency_focus: FocusHandle,
+    translucency_dependents_focus: FocusHandle,
     // The native renderer does not acknowledge transparency requests.
-    background_effects_available: bool,
+    window_capabilities: settings::WindowCapabilities,
+    applied_background: Cell<settings::BackgroundMode>,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -384,7 +389,7 @@ impl ApolloRoot {
         let window_opacity_slider = cx.new(|cx| {
             super::slider::Slider::new(
                 "window-opacity-slider",
-                "Window opacity",
+                "Opacity",
                 "%",
                 settings::MIN_WINDOW_OPACITY..=settings::MAX_WINDOW_OPACITY,
                 window,
@@ -396,6 +401,23 @@ impl ApolloRoot {
             window,
             |root, _, changed: &super::slider::SliderChanged, window, cx| {
                 root.set_window_opacity_preference(changed.value, changed.settled, window, cx);
+            },
+        );
+        let contrast_slider = cx.new(|cx| {
+            super::slider::Slider::new(
+                "contrast-slider",
+                "Increase contrast",
+                "%",
+                0..=100,
+                window,
+                cx,
+            )
+        });
+        let contrast_subscription = cx.subscribe_in(
+            &contrast_slider,
+            window,
+            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+                root.set_contrast_preference(changed.value, changed.settled, window, cx);
             },
         );
         let typeface_picker = cx.new(TypefacePicker::new);
@@ -556,8 +578,17 @@ impl ApolloRoot {
             _corner_radius_observation: corner_radius_observation,
             window_opacity_slider,
             _window_opacity_subscription: window_opacity_subscription,
-            background_effects_available: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
-                .is_ok_and(|value| value == "true" || value == "1"),
+            contrast_slider,
+            _contrast_subscription: contrast_subscription,
+            translucency_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            translucency_dependents_focus: cx.focus_handle().tab_stop(false),
+            window_capabilities: settings::WindowCapabilities {
+                composition: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
+                    .is_ok_and(|value| value == "true" || value == "1"),
+                mica: native::mica_available(),
+                high_contrast: native::high_contrast_enabled(),
+            },
+            applied_background: Cell::new(settings::BackgroundMode::Opaque),
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -583,6 +614,7 @@ impl ApolloRoot {
         root._appearance_subscription =
             Some(cx.observe_window_appearance(window, |root, window, cx| {
                 root.refresh_os_motion(window, cx);
+                root.refresh_high_contrast(window, cx);
                 if root.core.settings.theme() == ThemePreference::System {
                     cx.notify();
                 }
@@ -593,6 +625,7 @@ impl ApolloRoot {
             Some(cx.observe_window_activation(window, |root, window, cx| {
                 if window.is_window_active() {
                     root.refresh_os_motion(window, cx);
+                    root.refresh_high_contrast(window, cx);
                 }
             }));
         root._window_bounds_subscription =
@@ -1043,8 +1076,7 @@ impl ApolloRoot {
         match self.core.navigation() {
             NavigationState::Queue { .. } => self.core.return_from_queue(),
             NavigationState::Settings { .. } => {
-                self.window_opacity_slider
-                    .update(cx, |slider, _| slider.cancel_drag());
+                self.cancel_appearance_drags(cx);
                 self.persist_settings();
                 self.core.return_from_settings();
             }
@@ -3759,63 +3791,163 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn set_surface_treatment_preference(
-        &mut self,
-        treatment: settings::SurfaceTreatment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_surface_treatment(treatment);
-        if self.core.settings == before {
-            return;
-        }
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
+    fn cancel_appearance_drags(&self, cx: &mut Context<Self>) {
+        self.window_opacity_slider
+            .update(cx, |slider, _| slider.cancel_drag());
+        self.contrast_slider
+            .update(cx, |slider, _| slider.cancel_drag());
     }
 
     fn window_background(&self) -> settings::WindowBackground {
         self.core
             .settings
-            .window_background(self.background_effects_available)
+            .window_background(self.window_capabilities)
+    }
+
+    fn effective_contrast(&self) -> settings::ContrastLevel {
+        self.core
+            .settings
+            .effective_contrast(self.window_capabilities)
     }
 
     fn apply_window_background(&self, window: &Window) {
-        let appearance = match self.window_background().mode {
-            settings::BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
-            settings::BackgroundMode::Blurred => WindowBackgroundAppearance::Blurred,
+        use settings::BackgroundMode;
+        let mode = self.window_background().mode;
+        let before = self.applied_background.get();
+        if before == mode {
+            return;
+        }
+        if before == BackgroundMode::Mica {
+            if let Err(error) = WindowOwner::from_window(window).and_then(native::clear_mica) {
+                eprintln!("Could not clear Mica backdrop: {error}");
+            }
+        } else if mode == BackgroundMode::Mica && before == BackgroundMode::Blurred {
+            // Remove the acrylic accent before applying a DWM material.
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        }
+        let appearance = match mode {
+            BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
+            BackgroundMode::Blurred => WindowBackgroundAppearance::Blurred,
+            BackgroundMode::Mica => WindowBackgroundAppearance::MicaBackdrop,
         };
         window.set_background_appearance(appearance);
+        self.applied_background.set(mode);
+    }
+
+    fn restore_translucency_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .translucency_dependents_focus
+            .contains_focused(window, cx)
+        {
+            self.translucency_focus.focus(window, cx);
+        }
+    }
+
+    fn set_window_translucent_preference(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate()
+            || !self.window_capabilities.composition
+            || self.window_capabilities.high_contrast
+        {
+            return;
+        }
+        let before = self.core.settings.clone();
+        if !enabled {
+            self.window_opacity_slider
+                .update(cx, |slider, _| slider.cancel_drag());
+            self.restore_translucency_focus(window, cx);
+        }
+        self.core.settings.set_window_translucent(enabled);
+        self.apply_window_background(window);
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
+    fn set_window_backdrop_preference(
+        &mut self,
+        backdrop: settings::WindowBackdrop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate()
+            || self.window_background().mode == settings::BackgroundMode::Opaque
+            || (backdrop == settings::WindowBackdrop::Mica && !self.window_capabilities.mica)
+        {
+            return;
+        }
+        let before = self.core.settings.clone();
+        self.core.settings.set_window_backdrop(backdrop);
+        self.apply_window_background(window);
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
     }
 
     fn set_window_opacity_preference(
         &mut self,
         opacity: u8,
         settled: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.background_effects_available || self.exit != ExitState::Open {
+        if self.window_background().mode == settings::BackgroundMode::Opaque
+            || self.exit != ExitState::Open
+        {
             return;
         }
-        let before = self.window_background();
+        let before = self.core.settings.window_opacity();
         self.core.settings.set_window_opacity(opacity);
-        let after = self.window_background();
-        if before != after {
-            // Native compositor mode changes only at the opaque boundary.
-            if before.mode != after.mode {
-                self.apply_window_background(window);
-            }
-            self.settings_dirty = true;
-        }
-        // One view invalidation per sampled value; persistence remains on release.
+        let changed = before != self.core.settings.window_opacity();
+        self.settings_dirty |= changed;
         if settled {
             self.persist_settings();
         }
-        if before != after || settled {
+        if changed || settled {
             cx.notify();
         }
+    }
+
+    fn set_contrast_preference(
+        &mut self,
+        value: u8,
+        settled: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.window_capabilities.high_contrast || self.exit != ExitState::Open {
+            return;
+        }
+        let before = self.effective_contrast();
+        self.core.settings.set_contrast(value);
+        let changed = before != self.effective_contrast();
+        self.settings_dirty |= changed;
+        if settled {
+            self.persist_settings();
+        }
+        if changed || settled {
+            cx.notify();
+        }
+    }
+
+    fn refresh_high_contrast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let high_contrast = native::high_contrast_enabled();
+        if self.window_capabilities.high_contrast == high_contrast {
+            return;
+        }
+        self.window_capabilities.high_contrast = high_contrast;
+        if high_contrast {
+            self.cancel_appearance_drags(cx);
+            self.restore_translucency_focus(window, cx);
+            self.persist_settings();
+        }
+        self.apply_window_background(window);
+        window.refresh();
+        cx.notify();
     }
 
     fn set_animation_speed_preference(
@@ -3871,8 +4003,8 @@ impl ApolloRoot {
         if self.core.settings.appearance_is_default() {
             return;
         }
-        self.window_opacity_slider
-            .update(cx, |slider, _| slider.cancel_drag());
+        self.cancel_appearance_drags(cx);
+        self.restore_translucency_focus(window, cx);
         let before = self.core.settings.clone();
         self.core.settings.reset_appearance();
         self.reload_themes();
@@ -4285,7 +4417,7 @@ impl Render for ApolloRoot {
                 window.appearance() == WindowAppearance::Light,
             )
             .palette
-            .for_surface_treatment(self.core.settings.surface_treatment(), opacity);
+            .for_window(self.window_background(), self.effective_contrast());
         let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
             None
         } else {

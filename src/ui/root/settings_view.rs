@@ -3,7 +3,7 @@ use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba, svg}
 
 use crate::settings::{
     self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, ReduceMotion,
-    StartupView, SurfaceTreatment, window::WindowSizePreset,
+    StartupView, WindowBackdrop, window::WindowSizePreset,
 };
 use crate::ui::{
     self,
@@ -152,6 +152,33 @@ fn section(label: &'static str) -> Div {
         .child(components::heading(label))
 }
 
+fn percentage_slider(
+    slider: &gpui::Entity<ui::slider::Slider>,
+    value: u8,
+    max_readout: &str,
+    window: &Window,
+) -> Div {
+    let width = components::text_width(window.text_system(), TextRole::Control, max_readout);
+    div()
+        .flex()
+        .items_center()
+        .gap(ui_px(M.related))
+        .min_w_0()
+        .w(ui_px(148. + M.related) + width)
+        .max_w_full()
+        .child(div().flex_1().min_w_0().child(slider.clone()))
+        .child(
+            TextRole::Control
+                .apply(div())
+                .w(width)
+                .flex_shrink_0()
+                .text_right()
+                .relative()
+                .top(components::control_text_offset(window))
+                .child(format!("{value}%")),
+        )
+}
+
 const GEOMETRY_CARD_MIN_WIDTH: f32 = 148.;
 const GEOMETRY_SAMPLE_HEIGHT: f32 = 108.;
 
@@ -219,9 +246,7 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
-const SURFACE_PREVIEW_OPACITY: u8 = 70;
-
-fn surface_sample(base: Palette, palette: Palette) -> Div {
+fn window_preview(base: Palette, palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> {
     // A stripe crossing both controls makes the backing visible or occluded.
     // Paint the workspace alpha first, exactly as in the application, then
     // paint ordinary control fills; no preview-only transparency is added.
@@ -229,12 +254,28 @@ fn surface_sample(base: Palette, palette: Palette) -> Div {
         .max(gpui::px(TextRole::Secondary.resolve().line_height) + ui_px(2. * M.tight));
     let stage_height =
         ui_px(GEOMETRY_SAMPLE_HEIGHT).max(2. * control_height + ui_px(M.compact + 2. * M.related));
+    let description = if opacity == 100 {
+        "Preview: opaque".to_owned()
+    } else {
+        format!("Preview: translucent at {opacity}%")
+    };
+    let description = if contrast == 0 {
+        description
+    } else {
+        format!("{description}, contrast increased {contrast}%")
+    };
     div()
+        .id("window-preview")
+        .role(gpui::Role::Image)
+        .aria_label(description)
         .w_full()
+        .max_w(ui_px(2. * GEOMETRY_CARD_MIN_WIDTH + M.compact))
         .h(stage_height)
         .relative()
         .overflow_hidden()
         .rounded(radius_px())
+        .border(ui_px(M.rule))
+        .border_color(rgba(palette.border()))
         .bg(rgba(base.background))
         .child(
             div()
@@ -251,7 +292,7 @@ fn surface_sample(base: Palette, palette: Palette) -> Div {
                 .top_0()
                 .left_0()
                 .size_full()
-                .bg(rgba(palette.workspace_background(SURFACE_PREVIEW_OPACITY)))
+                .bg(rgba(palette.workspace_background(opacity)))
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -270,12 +311,21 @@ fn surface_sample(base: Palette, palette: Palette) -> Div {
                             .border_color(rgba(palette.border()))
                             .bg(rgba(palette.control))
                             .child(
-                                TextRole::Secondary
+                                TextRole::Control
                                     .apply(div())
                                     .text_color(rgba(palette.foreground))
                                     .truncate()
                                     .child(label),
                             )
+                            .when(!dropdown, |control| {
+                                control.child(
+                                    TextRole::Secondary
+                                        .apply(div())
+                                        .text_color(rgba(palette.secondary()))
+                                        .truncate()
+                                        .child("clip.mkv"),
+                                )
+                            })
                             .when(dropdown, |control| {
                                 control.child(
                                     svg()
@@ -371,7 +421,7 @@ impl ApolloRoot {
         )
     }
 
-    fn surface_treatment_choices(
+    fn window_appearance_section(
         &self,
         palette: Palette,
         window: &Window,
@@ -384,42 +434,126 @@ impl ApolloRoot {
                 window.appearance() == gpui::WindowAppearance::Light,
             )
             .palette;
-        let treatments = [
-            (SurfaceTreatment::Solid, "Solid", "Opaque controls"),
-            (SurfaceTreatment::Tinted, "Tinted", "Partly transparent"),
-            (SurfaceTreatment::Glass, "Glass", "More transparent"),
-        ];
-        let previews = treatments.map(|(treatment, _, _)| {
-            base.for_surface_treatment(treatment, SURFACE_PREVIEW_OPACITY)
-        });
-        let contrast_limited = previews[0].control == previews[1].control
-            || previews[1].control == previews[2].control;
-        let description = if contrast_limited {
-            format!(
-                "Preview at {SURFACE_PREVIEW_OPACITY}% opacity. Theme contrast limits transparency."
-            )
+        let background = self.window_background();
+        let contrast = self.effective_contrast().value();
+        let caps = self.window_capabilities;
+        let translucent = background.mode != settings::BackgroundMode::Opaque;
+        let enabled = self.can_navigate() && caps.composition && !caps.high_contrast;
+        let description = if !caps.composition {
+            Some("Unavailable with DirectComposition disabled.")
+        } else if caps.high_contrast {
+            Some("Off while Windows High Contrast is on.")
         } else {
-            format!("Preview at {SURFACE_PREVIEW_OPACITY}% window opacity.")
+            None
         };
-        let cards = choice_group("Surface treatment", 3, window).children(
-            treatments.into_iter().zip(previews).map(
-                |((treatment, label, description), preview)| {
-                    components::preview_choice(
-                        format!("surface-treatment-{label}"),
-                        label,
-                        description,
-                        surface_sample(base, preview),
-                        self.core.settings.surface_treatment() == treatment,
-                        Some(Box::new(cx.listener(move |root, _, window, cx| {
-                            root.set_surface_treatment_preference(treatment, window, cx);
-                        }))),
+        let switch = components::toggle_switch(
+            "window-translucent",
+            "Translucent window",
+            translucent,
+            if enabled {
+                Some(Box::new(cx.listener(move |root, _, window, cx| {
+                    root.set_window_translucent_preference(!translucent, window, cx);
+                })))
+            } else {
+                None
+            },
+            palette,
+        )
+        .track_focus(&self.translucency_focus)
+        .tab_index(0)
+        .tab_stop(enabled);
+        let mut section = section("Window")
+            .child(window_preview(base, palette, background.opacity, contrast))
+            .child(preference_row(
+                "Translucent window",
+                description,
+                switch,
+                palette,
+            ));
+        if translucent {
+            let opacity = self.core.settings.window_opacity();
+            self.window_opacity_slider
+                .update(cx, |slider, _| slider.sync(opacity, enabled, palette));
+            let choices = [
+                (WindowBackdrop::Blur, "Blur"),
+                (WindowBackdrop::Mica, "Mica"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, label))| {
+                let available = value != WindowBackdrop::Mica || caps.mica;
+                let selected = match value {
+                    WindowBackdrop::Blur => background.mode == settings::BackgroundMode::Blurred,
+                    WindowBackdrop::Mica => background.mode == settings::BackgroundMode::Mica,
+                };
+                let mut button = Button::new(("window-backdrop", index), label, Tone::Quiet);
+                if enabled && available {
+                    let click = Box::new(cx.listener(move |root, _, window, cx| {
+                        root.set_window_backdrop_preference(value, window, cx)
+                    }));
+                    button.state = if selected {
+                        ActionState::Selected(click)
+                    } else {
+                        ActionState::Enabled(click)
+                    };
+                }
+                let segment = button
+                    .render(palette, window)
+                    .role(gpui::Role::RadioButton)
+                    .aria_toggled(if selected {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    });
+                if available {
+                    segment
+                } else {
+                    components::with_tooltip(
+                        segment,
+                        "Requires Windows 11 version 22H2 or later.",
                         palette,
                     )
+                }
+            });
+            section = section.child(
+                div()
+                    .id("translucency-dependent-rows")
+                    .track_focus(&self.translucency_dependents_focus)
+                    .tab_index(0)
+                    .tab_stop(false)
+                    .flex()
+                    .flex_col()
+                    .gap(ui_px(M.related))
                     .w_full()
-                },
-            ),
-        );
-        preference_group("Surface treatment", Some(&description), cards, palette)
+                    .min_w_0()
+                    .child(preference_row(
+                        "Opacity",
+                        None,
+                        percentage_slider(&self.window_opacity_slider, opacity, "95%", window),
+                        palette,
+                    ))
+                    .child(preference_row(
+                        "Backdrop",
+                        None,
+                        components::segmented_selector(choices, palette),
+                        palette,
+                    )),
+            );
+        }
+        self.contrast_slider.update(cx, |slider, _| {
+            slider.sync(
+                contrast,
+                self.can_navigate() && !caps.high_contrast,
+                palette,
+            )
+        });
+        section.child(preference_row(
+            "Increase contrast",
+            caps.high_contrast
+                .then_some("Maximum while Windows High Contrast is on."),
+            percentage_slider(&self.contrast_slider, contrast, "100%", window),
+            palette,
+        ))
     }
 
     fn radius_choices(
@@ -549,8 +683,7 @@ impl ApolloRoot {
                         if root.settings_page == SettingsPage::Appearance
                             && page != root.settings_page
                         {
-                            root.window_opacity_slider
-                                .update(cx, |slider, _| slider.cancel_drag());
+                            root.cancel_appearance_drags(cx);
                             root.persist_settings();
                             for scroll in &root.theme_scroll {
                                 scroll.stop();
@@ -961,59 +1094,6 @@ impl ApolloRoot {
             &self.corner_radius_input,
             cx,
         );
-        let opacity = self.window_background().opacity;
-        self.window_opacity_slider.update(cx, |slider, _| {
-            slider.sync(opacity, self.background_effects_available, palette);
-        });
-        let opacity_width = components::text_width(window.text_system(), TextRole::Control, "100%");
-        let opacity_description = if !self.background_effects_available {
-            Some("Unavailable with DirectComposition disabled.")
-        } else {
-            Some("Surface treatments take effect below 100%.")
-        };
-        let window_opacity_row = preference_row(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_px(M.compact))
-                .child("Window opacity")
-                .child(
-                    TextRole::Secondary
-                        .apply(div())
-                        .text_color(rgba(palette.secondary()))
-                        .child(format!(
-                            "({}–{}%)",
-                            settings::MIN_WINDOW_OPACITY,
-                            settings::MAX_WINDOW_OPACITY
-                        )),
-                ),
-            opacity_description,
-            div()
-                .flex()
-                .items_center()
-                .gap(ui_px(M.related))
-                .min_w_0()
-                .w(ui_px(148. + M.related) + opacity_width)
-                .max_w_full()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.window_opacity_slider.clone()),
-                )
-                .child(
-                    TextRole::Control
-                        .apply(div())
-                        .w(opacity_width)
-                        .flex_shrink_0()
-                        .text_right()
-                        .relative()
-                        .top(components::control_text_offset(window))
-                        .child(format!("{opacity}%")),
-                ),
-            palette,
-        );
         let motion_choices = [
             (ReduceMotion::System, "motion-system", "System"),
             (ReduceMotion::Always, "motion-always", "Always"),
@@ -1157,10 +1237,6 @@ impl ApolloRoot {
                         components::segmented_selector(speed_choices, palette),
                     )),
             )
-            .child(
-                section("Window")
-                    .child(window_opacity_row)
-                    .child(self.surface_treatment_choices(palette, window, cx)),
-            )
+            .child(self.window_appearance_section(palette, window, cx))
     }
 }

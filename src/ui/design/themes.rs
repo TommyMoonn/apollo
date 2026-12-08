@@ -836,8 +836,10 @@ mod tests {
         assert_eq!(light.primary, 0x18395aff);
         // Polarity, not equality with the built-in background, controls glass.
         for opacity in [60, 80, 100] {
-            let glass =
-                light.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, opacity);
+            let glass = light.for_window(
+                test_window(opacity),
+                crate::settings::ContrastLevel::default(),
+            );
             assert_eq!(glass.chrome_fill(), 0);
             assert_eq!(glass.primary, light.primary);
             assert_eq!(glass.popover, light.popover);
@@ -848,67 +850,76 @@ mod tests {
             assert_eq!(glass.control_hover() & 255, glass.control & 255);
         }
         assert_eq!(
-            dark.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, 60)
+            dark.for_window(test_window(60), crate::settings::ContrastLevel::default())
                 .chrome_fill(),
             dark.background
         );
     }
 
-    #[test]
-    fn surface_treatments_use_custom_palette_and_protect_control_text() {
-        use crate::settings::SurfaceTreatment::*;
+    fn test_window(opacity: u8) -> crate::settings::WindowBackground {
+        use crate::settings::{BackgroundMode, WindowBackground};
+        WindowBackground {
+            opacity,
+            mode: if opacity == 100 {
+                BackgroundMode::Opaque
+            } else {
+                BackgroundMode::Blurred
+            },
+        }
+    }
 
-        let document = parse(example()).unwrap();
+    #[test]
+    fn custom_palette_contrast_preserves_opaque_surfaces() {
+        use crate::settings::ContrastLevel;
+        let mut custom = example();
+        let colors = &mut custom["variants"]["dark"]["colors"];
+        colors["control_surface"] = json!("#282828");
+        colors["secondary_foreground"] = json!("#ABABAB");
+        let document = parse(custom).unwrap();
         for polarity in [ThemePolarity::Dark, ThemePolarity::Light] {
             let base = document.palette(polarity).unwrap();
-            for opacity in [60, 80, 100] {
-                let tinted = base.for_surface_treatment(Tinted, opacity);
-                let glass = base.for_surface_treatment(Glass, opacity);
-                assert!(glass.control & 255 <= tinted.control & 255);
-                for treatment in [Solid, Tinted, Glass] {
-                    let palette = base.for_surface_treatment(treatment, opacity);
-                    assert_eq!(palette.control & 0xffffff00, base.control & 0xffffff00);
+            for opacity in [60, 85, 95, 100] {
+                let mut previous = [0.; 10];
+                let mut previous_alpha = 0;
+                for level in [0, 50, 100] {
+                    let palette = base.for_window(test_window(opacity), ContrastLevel::new(level));
+                    let ratios = [
+                        palette.foreground,
+                        palette.secondary(),
+                        palette.faint(),
+                        palette.disabled(),
+                        palette.border(),
+                        palette.separator(),
+                        palette.track(),
+                        palette.status_positive,
+                        palette.status_negative,
+                        palette.status_pending,
+                    ]
+                    .map(|ink| contrast(ink, palette.background));
+                    for (role, (ratio, prior)) in ratios.into_iter().zip(previous).enumerate() {
+                        assert!(
+                            ratio >= prior,
+                            "{polarity:?} at {opacity}% opacity {level}% contrast, role {role}: {ratio} < {prior}"
+                        );
+                    }
+                    previous = ratios;
+                    let alpha = palette.control & 255;
+                    assert!(
+                        alpha >= previous_alpha,
+                        "{polarity:?} at {opacity}% opacity {level}% contrast: {alpha} < {previous_alpha}"
+                    );
+                    previous_alpha = alpha;
                     assert_eq!(palette.primary, base.primary);
-                    assert_eq!(palette.foreground, base.foreground);
                     assert_eq!(palette.popover, base.popover);
                     assert_eq!(
                         palette.workspace_background(opacity),
                         base.workspace_background(opacity)
                     );
-                    for desktop in [0x000000ff, 0xffffffff] {
-                        let backing = composite(palette.workspace_background(opacity), desktop);
-                        for fill in [
-                            palette.control,
-                            palette.control_hover(),
-                            palette.control_pressed(),
-                        ] {
-                            let surface = composite(fill, backing);
-                            assert!(contrast(palette.foreground, surface) >= 4.5);
-                            assert!(contrast(palette.secondary(), surface) >= 4.5);
-                        }
-                    }
+                    assert_eq!(palette.control & 0xffffff00, base.control & 0xffffff00);
+                    assert_ne!(palette.control_hover(), palette.control_pressed());
                 }
             }
         }
-    }
-
-    #[test]
-    fn glass_retains_backing_for_a_valid_low_contrast_custom_scheme() {
-        use crate::settings::SurfaceTreatment;
-
-        let mut custom = example();
-        let colors = &mut custom["variants"]["dark"]["colors"];
-        colors["control_surface"] = json!("#282828");
-        colors["secondary_foreground"] = json!("#ABABAB");
-        let base = parse(custom).unwrap().palette(ThemePolarity::Dark).unwrap();
-        let palette = base.for_surface_treatment(SurfaceTreatment::Glass, 60);
-        // On a bright desktop, the intended glass alpha would lose secondary
-        // text contrast. Retain backing without replacing the theme's colors.
-        assert!(palette.control & 255 > 38);
-        assert_eq!(palette.control & 0xffffff00, base.control & 0xffffff00);
-        let backing = composite(palette.workspace_background(60), 0xffffffff);
-        let control = composite(palette.control_pressed(), backing);
-        assert!(contrast(palette.secondary(), control) >= 4.5);
     }
 
     #[test]
