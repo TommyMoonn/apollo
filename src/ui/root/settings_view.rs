@@ -1,5 +1,8 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba, svg};
+use gpui::{
+    Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, relative,
+    rgba, svg,
+};
 
 use crate::settings::{
     self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, ReduceMotion,
@@ -246,96 +249,137 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
-fn window_preview(base: Palette, palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> {
-    // A stripe crossing both controls makes the backing visible or occluded.
-    // Paint the workspace alpha first, exactly as in the application, then
-    // paint ordinary control fills; no preview-only transparency is added.
+fn window_preview(palette: Palette, opacity: u8, contrast: u8) -> Stateful<Div> {
     let control_height = ui_px(M.compact_height)
-        .max(gpui::px(TextRole::Secondary.resolve().line_height) + ui_px(2. * M.tight));
-    let stage_height =
-        ui_px(GEOMETRY_SAMPLE_HEIGHT).max(2. * control_height + ui_px(M.compact + 2. * M.related));
-    let description = if opacity == 100 {
-        "Preview: opaque".to_owned()
+        .max(gpui::px(TextRole::Control.resolve().line_height) + ui_px(2. * M.tight));
+    let opacity_label = if opacity == 100 {
+        "Opaque".to_owned()
     } else {
-        format!("Preview: translucent at {opacity}%")
+        format!("{opacity}% opacity")
     };
-    let description = if contrast == 0 {
-        description
-    } else {
-        format!("{description}, contrast increased {contrast}%")
+    let description = format!("Preview: {opacity_label}, contrast increased {contrast}%");
+    // Keep a rim of the illustrative desktop visible around the sample window.
+    // This provides an unchanged reference for the actual backing alpha without
+    // pretending to reproduce native Blur or Mica.
+    let desktop = linear_gradient(
+        135.,
+        linear_color_stop(rgba(0x202020ff), 0.),
+        linear_color_stop(rgba(0xe8e8e8ff), 1.),
+    );
+    let sample_control = |label: &'static str, value: &'static str, dropdown: bool| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui_px(M.compact))
+            .min_h(control_height)
+            .px(ui_px(M.compact))
+            .rounded(radius_px())
+            .border(ui_px(M.rule))
+            .border_color(rgba(palette.border()))
+            .bg(rgba(palette.control))
+            .child(TextRole::Control.apply(div()).truncate().child(label))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap(ui_px(M.tight))
+                    .child(
+                        TextRole::Secondary
+                            .apply(div())
+                            .text_color(rgba(palette.secondary()))
+                            .truncate()
+                            .child(value),
+                    )
+                    .when(dropdown, |row| {
+                        row.child(
+                            svg()
+                                .path(IconRole::Expand.path())
+                                .size(ui_px(M.icon_size))
+                                .flex_shrink_0()
+                                .text_color(rgba(palette.foreground)),
+                        )
+                    }),
+            )
     };
     div()
         .id("window-preview")
         .role(gpui::Role::Image)
         .aria_label(description)
-        .w_full()
-        .max_w(ui_px(2. * GEOMETRY_CARD_MIN_WIDTH + M.compact))
-        .h(stage_height)
-        .relative()
+        .min_w_0()
+        .min_h(ui_px(220.))
+        .flex()
+        .flex_col()
         .overflow_hidden()
         .rounded(radius_px())
-        .border(ui_px(M.rule))
-        .border_color(rgba(palette.border()))
-        .bg(rgba(base.background))
+        .bg(desktop)
+        .p(ui_px(M.focal))
         .child(
             div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(0.33))
-                .w(relative(0.34))
-                .bg(rgba(base.foreground)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .bg(rgba(palette.workspace_background(opacity)))
                 .flex()
                 .flex_col()
-                .justify_center()
-                .gap(ui_px(M.compact))
-                .px(ui_px(M.related))
-                .children(
-                    [("Input", false), ("Format", true)].map(|(label, dropdown)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(control_height)
-                            .px(ui_px(M.compact))
-                            .rounded(radius_px())
-                            .border(ui_px(M.rule))
-                            .border_color(rgba(palette.border()))
-                            .bg(rgba(palette.control))
-                            .child(
-                                TextRole::Control
-                                    .apply(div())
-                                    .text_color(rgba(palette.foreground))
-                                    .truncate()
-                                    .child(label),
-                            )
-                            .when(!dropdown, |control| {
-                                control.child(
+                .flex_auto()
+                .min_w_0()
+                .overflow_hidden()
+                .rounded(radius_px())
+                .border(ui_px(M.rule))
+                .border_color(rgba(palette.border()))
+                .bg(rgba(palette.workspace_background(opacity)))
+                .text_color(rgba(palette.foreground))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_px(M.compact))
+                        .px(ui_px(M.related))
+                        .py(ui_px(M.compact))
+                        .border_b(ui_px(M.rule))
+                        .border_color(rgba(palette.separator()))
+                        .child(TextRole::Control.apply(div()).child("Apollo"))
+                        .child(
+                            TextRole::Secondary
+                                .apply(div())
+                                .text_color(rgba(palette.secondary()))
+                                .child(opacity_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .justify_center()
+                        .gap(ui_px(M.compact))
+                        .p(ui_px(M.related))
+                        .child(TextRole::Body.apply(div()).child("Remux"))
+                        .child(sample_control("Source", "clip.mkv", false))
+                        .child(sample_control("Format", "MP4", true))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(ui_px(M.compact))
+                                .child(
                                     TextRole::Secondary
                                         .apply(div())
                                         .text_color(rgba(palette.secondary()))
                                         .truncate()
-                                        .child("clip.mkv"),
+                                        .child("Ready"),
                                 )
-                            })
-                            .when(dropdown, |control| {
-                                control.child(
-                                    svg()
-                                        .path(IconRole::Expand.path())
-                                        .size(ui_px(M.icon_size))
-                                        .flex_shrink_0()
-                                        .text_color(rgba(palette.foreground)),
-                                )
-                            })
-                    }),
+                                .child(
+                                    TextRole::Control
+                                        .apply(div())
+                                        .px(ui_px(M.compact))
+                                        .py(ui_px(M.tight))
+                                        .rounded(radius_px())
+                                        .bg(rgba(palette.primary))
+                                        .text_color(rgba(palette.primary_foreground))
+                                        .child("Add to queue"),
+                                ),
+                        ),
                 ),
         )
 }
@@ -427,13 +471,6 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let base = self
-            .themes
-            .effective(
-                self.core.settings.theme(),
-                window.appearance() == gpui::WindowAppearance::Light,
-            )
-            .palette;
         let background = self.window_background();
         let contrast = self.effective_contrast().value();
         let caps = self.window_capabilities;
@@ -462,8 +499,12 @@ impl ApolloRoot {
         .track_focus(&self.translucency_focus)
         .tab_index(0)
         .tab_stop(enabled);
-        let mut section = section("Window")
-            .child(window_preview(base, palette, background.opacity, contrast))
+        let mut controls = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_w_0()
+            .gap(ui_px(M.related))
             .child(preference_row(
                 "Translucent window",
                 description,
@@ -515,7 +556,7 @@ impl ApolloRoot {
                     )
                 }
             });
-            section = section.child(
+            controls = controls.child(
                 div()
                     .id("translucency-dependent-rows")
                     .track_focus(&self.translucency_dependents_focus)
@@ -547,13 +588,40 @@ impl ApolloRoot {
                 palette,
             )
         });
-        section.child(preference_row(
+        controls = controls.child(preference_row(
             "Increase contrast",
             caps.high_contrast
                 .then_some("Maximum while Windows High Contrast is on."),
             percentage_slider(&self.contrast_slider, contrast, "100%", window),
             palette,
-        ))
+        ));
+
+        // Reserve room for the miniature and a complete preference row. Measure
+        // the widest percentage readout at the active font size, rather than
+        // switching to a single column at an arbitrary viewport width.
+        let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+        let preview_width = available * 0.4;
+        let readout_width = components::text_width(window.text_system(), TextRole::Control, "100%");
+        let controls_width =
+            ui_px(M.header_identity_min_width + 148. + 2. * M.related) + readout_width;
+        let wide = preview_width >= ui_px(260.)
+            && available - preview_width - ui_px(M.focal) >= controls_width;
+        let preview = window_preview(palette, background.opacity, contrast);
+        // Neither column requests the entire row width in the side-by-side
+        // layout. Both stretch to the taller content, without a fixed height.
+        let layout = div().flex().w_full().min_w_0().gap(ui_px(M.focal));
+        section("Window").child(if wide {
+            layout
+                .flex_row()
+                .items_stretch()
+                .child(preview.w(preview_width).flex_shrink_0())
+                .child(controls.flex_1())
+        } else {
+            layout
+                .flex_col()
+                .child(preview.w_full())
+                .child(controls.w_full())
+        })
     }
 
     fn radius_choices(
