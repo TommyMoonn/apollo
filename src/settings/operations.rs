@@ -2,6 +2,9 @@
 use crate::audio_mix::model::{
     AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
 };
+use crate::upscale::model::{
+    CpuQuality, NvencQuality, UpscaleDefaults, UpscaleTarget, VideoCodec, VideoEncoderSelection,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -9,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct OperationDefaults {
     #[serde(default, with = "audio_mix")]
     pub(crate) audio_mix: AudioMixDefaults,
+    #[serde(default, with = "upscale", skip_serializing_if = "upscale::is_default")]
+    pub(crate) upscale: UpscaleDefaults,
 }
 
 impl OperationDefaults {
@@ -87,6 +92,89 @@ mod audio_mix {
     }
 }
 
+mod upscale {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+    use serde_json::{Value, json};
+
+    pub(super) fn is_default(prefs: &UpscaleDefaults) -> bool {
+        *prefs == UpscaleDefaults::default()
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        prefs: &UpscaleDefaults,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let (width, height) = prefs.target.boundary();
+        let enc = prefs.encoder_settings;
+        json!({
+            "target": match prefs.target { UpscaleTarget::Qhd1440 => "1440p", UpscaleTarget::Uhd4k => "4k", UpscaleTarget::Uhd8k => "8k", UpscaleTarget::Custom { .. } => "custom" },
+            "max_width": width,
+            "max_height": height,
+            "codec": match prefs.codec { VideoCodec::H264 => "h264", VideoCodec::H265 => "h265" },
+            "encoder": match enc.selection() { VideoEncoderSelection::Auto => "auto", VideoEncoderSelection::Cpu => "cpu", VideoEncoderSelection::NvidiaNvenc => "nvenc" },
+            "h264_crf": enc.cpu_quality(VideoCodec::H264).value(),
+            "h265_crf": enc.cpu_quality(VideoCodec::H265).value(),
+            "h264_cq": enc.nvenc_quality(VideoCodec::H264).value(),
+            "h265_cq": enc.nvenc_quality(VideoCodec::H265).value(),
+        }).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<UpscaleDefaults, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let mut prefs = UpscaleDefaults::default();
+        let text = |key: &str| value.get(key).and_then(Value::as_str);
+        let integer = |key: &str| value.get(key).and_then(Value::as_u64);
+        prefs.target = match text("target") {
+            Some("1440p") => UpscaleTarget::Qhd1440,
+            Some("8k") => UpscaleTarget::Uhd8k,
+            Some("custom") => {
+                let custom = integer("max_width")
+                    .and_then(|n| u32::try_from(n).ok())
+                    .zip(integer("max_height").and_then(|n| u32::try_from(n).ok()))
+                    .map(|(max_width, max_height)| UpscaleTarget::Custom {
+                        max_width,
+                        max_height,
+                    });
+                custom
+                    .filter(|target| {
+                        crate::upscale::sizing::validate_target_boundary(*target).is_ok()
+                    })
+                    .unwrap_or(prefs.target)
+            }
+            _ => prefs.target,
+        };
+        if text("codec") == Some("h265") {
+            prefs.codec = VideoCodec::H265;
+        }
+        prefs.encoder_settings.set_selection(match text("encoder") {
+            Some("cpu") => VideoEncoderSelection::Cpu,
+            Some("nvenc") => VideoEncoderSelection::NvidiaNvenc,
+            _ => VideoEncoderSelection::Auto,
+        });
+        for (codec, crf, cq) in [
+            (VideoCodec::H264, "h264_crf", "h264_cq"),
+            (VideoCodec::H265, "h265_crf", "h265_cq"),
+        ] {
+            if let Some(quality) = integer(crf)
+                .and_then(|n| u8::try_from(n).ok())
+                .and_then(CpuQuality::new)
+            {
+                prefs.encoder_settings.set_cpu_quality(codec, quality);
+            }
+            if let Some(quality) = integer(cq)
+                .and_then(|n| u8::try_from(n).ok())
+                .and_then(NvencQuality::new)
+            {
+                prefs.encoder_settings.set_nvenc_quality(codec, quality);
+            }
+        }
+        Ok(prefs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +202,54 @@ mod tests {
             serde_json::to_value(reset)
                 .unwrap()
                 .get("operations")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn upscale_defaults_recover_invalid_fields_and_reset_independently() {
+        let mut settings: AppSettings = serde_json::from_str(r#"{"operations":{"audio_mix":{"track_policy":"first"},"upscale":{"target":"custom","max_width":3001,"max_height":2000,"codec":"h265","encoder":"nvenc","h264_crf":12,"h265_crf":52,"h264_cq":0,"h265_cq":31}}}"#).unwrap();
+        let prefs = settings.operations.upscale;
+        assert_eq!(prefs.target, UpscaleTarget::Uhd4k);
+        assert_eq!(prefs.codec, VideoCodec::H265);
+        assert_eq!(
+            prefs.encoder_settings.selection(),
+            VideoEncoderSelection::NvidiaNvenc
+        );
+        assert_eq!(
+            prefs.encoder_settings.cpu_quality(VideoCodec::H264).value(),
+            12
+        );
+        assert_eq!(
+            prefs.encoder_settings.cpu_quality(VideoCodec::H265),
+            CpuQuality::H265_DEFAULT
+        );
+        assert_eq!(
+            prefs.encoder_settings.nvenc_quality(VideoCodec::H264),
+            NvencQuality::DEFAULT
+        );
+        assert_eq!(
+            prefs
+                .encoder_settings
+                .nvenc_quality(VideoCodec::H265)
+                .value(),
+            31
+        );
+        settings.operations.upscale.target = UpscaleTarget::Custom {
+            max_width: 3000,
+            max_height: 2000,
+        };
+        let restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored, settings);
+        settings.operations.upscale = UpscaleDefaults::default();
+        assert_eq!(
+            settings.operations.audio_mix.track_policy,
+            TrackPolicy::First
+        );
+        assert!(
+            serde_json::to_value(&settings).unwrap()["operations"]
+                .get("upscale")
                 .is_none()
         );
     }

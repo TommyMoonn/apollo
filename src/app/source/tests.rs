@@ -555,3 +555,49 @@ fn new_source_seeds_defaults_without_rewriting_retained_drafts_or_queued_request
         &QueuedOperation::AudioMix(original)
     );
 }
+
+#[test]
+fn upscale_source_snapshots_preferences_and_reuses_existing_draft() {
+    use crate::upscale::model::{CpuQuality, UpscaleTarget, VideoCodec, VideoEncoderSelection};
+    let fixture = Fixture::new();
+    let first = fixture.file("first.mkv");
+    let second = fixture.file("second.mkv");
+    let mut app = ready_application(&fixture);
+    let mut seed = app.settings.operations;
+    seed.upscale.target = UpscaleTarget::Uhd8k;
+    seed.upscale.codec = VideoCodec::H265;
+    seed.upscale
+        .encoder_settings
+        .set_selection(VideoEncoderSelection::Cpu);
+    seed.upscale
+        .encoder_settings
+        .set_cpu_quality(VideoCodec::H265, CpuQuality::new(25).unwrap());
+    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&first, seed) else {
+        panic!("expected new source")
+    };
+    assert_eq!(
+        app.source.complete_probe(pending, Ok(media(&first))),
+        SourceSettlement::Published
+    );
+    let draft = app.source.upscale.as_ref().unwrap().clone();
+    assert_eq!(draft.target(), seed.upscale.target);
+    assert_eq!(draft.codec(), seed.upscale.codec);
+    assert_eq!(*draft.encoder_settings(), seed.upscale.encoder_settings);
+    assert_eq!(
+        app.source.begin_load(&first, Default::default()),
+        Some(MediaLoadStart::Reused)
+    );
+    assert_eq!(app.source.upscale.as_ref(), Some(&draft));
+    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&second, Default::default())
+    else {
+        panic!("expected new source")
+    };
+    assert_eq!(
+        app.source.complete_probe(pending, Ok(media(&second))),
+        SourceSettlement::Published
+    );
+    assert_eq!(
+        app.source.upscale.as_ref().unwrap().target(),
+        UpscaleTarget::Uhd4k
+    );
+}

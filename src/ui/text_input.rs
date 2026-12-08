@@ -86,7 +86,15 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut input = Self::new_labeled(value, "Current timestamp", cx);
+        Self::new_settled_text(value, "Current timestamp", window, cx)
+    }
+    pub(super) fn new_settled_text(
+        value: String,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new_labeled(value, label, cx);
         input.settle_on_commit = true;
         input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, _, cx| {
             if input.enabled && !input.composing() {
@@ -230,13 +238,7 @@ impl TextInput {
         self.enabled = enabled;
         self.palette = palette;
         if self.committed.as_ref() != value {
-            self.content = value.to_owned().into();
-            self.committed = self.content.clone();
-            self.cursor = self.content.len();
-            self.anchor = self.cursor;
-            self.marked = None;
-            self.scroll = ui_px(0.);
-            self.layout = None;
+            self.restore_text(value);
         }
         if !enabled {
             self.selecting = false;
@@ -245,6 +247,34 @@ impl TextInput {
                 self.cursor = self.content.len();
                 self.anchor = self.cursor;
             }
+        }
+    }
+    pub(super) fn sync_settled_text(
+        &mut self,
+        value: &str,
+        enabled: bool,
+        palette: Palette,
+        window: &Window,
+    ) {
+        if enabled && self.focus.is_focused(window) {
+            self.enabled = enabled;
+            self.palette = palette;
+        } else {
+            self.sync(value, enabled, palette);
+        }
+    }
+    pub(super) fn text(&self) -> &str {
+        self.content.as_ref()
+    }
+    pub(super) fn restore_text(&mut self, value: &str) {
+        if self.committed.as_ref() != value || self.content.as_ref() != value {
+            self.content = value.to_owned().into();
+            self.committed = self.content.clone();
+            self.cursor = self.content.len();
+            self.anchor = self.cursor;
+            self.marked = None;
+            self.scroll = ui_px(0.);
+            self.layout = None;
         }
     }
     pub(super) fn focus_handle(&self) -> FocusHandle {

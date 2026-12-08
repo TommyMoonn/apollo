@@ -210,7 +210,9 @@ impl SourceSession {
         self.audio_mix = self
             .current()
             .map(|media| crate::audio_mix::draft::AudioMixDraft::seeded(media, defaults.audio_mix));
-        self.upscale = self.current().map(crate::upscale::draft::UpscaleDraft::new);
+        self.upscale = self
+            .current()
+            .map(|media| crate::upscale::draft::UpscaleDraft::seeded(media, defaults.upscale));
         self.frame_capture = self.current_with_identity().map(|(identity, media)| {
             super::frame_capture::FrameCaptureEditorState::new(
                 self.session_id.expect("published source session"),

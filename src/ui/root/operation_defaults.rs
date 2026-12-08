@@ -11,7 +11,15 @@ use crate::{
         components::{self, ActionState, Button, Tone},
         design::{METRICS as M, Palette, TextRole, ui_px},
         number::NumberSpec,
-        text_input::{Changed, TextInput},
+        text_input::{Changed, Settled, TextInput},
+        upscale::{codec_label, encoder_option_label, target_label},
+    },
+    upscale::{
+        model::{
+            CpuQuality, NvencQuality, UpscaleDefaults, UpscaleTarget, VideoCodec,
+            VideoEncoderSelection, capability_for_codec,
+        },
+        sizing::validate_target_boundary,
     },
 };
 
@@ -22,6 +30,40 @@ use super::{
 
 pub(super) struct OperationDefaultsControls {
     numbers: [(Entity<TextInput>, Subscription); 4],
+    upscale_quality: [(Entity<TextInput>, Subscription); 4],
+    upscale_dimensions: [(Entity<TextInput>, Subscription); 2],
+    dimension_error: Option<usize>,
+}
+
+const QUALITY_FIELDS: [(VideoCodec, bool); 4] = [
+    (VideoCodec::H264, false),
+    (VideoCodec::H264, true),
+    (VideoCodec::H265, false),
+    (VideoCodec::H265, true),
+];
+const DIMENSION_LABELS: [&str; 2] = ["Maximum width", "Maximum height"];
+
+fn quality_spec(nvenc: bool) -> NumberSpec {
+    let (minimum, maximum, unit) = if nvenc {
+        (NvencQuality::MIN, NvencQuality::MAX, "CQ")
+    } else {
+        (CpuQuality::MIN, CpuQuality::MAX, "CRF")
+    };
+    NumberSpec {
+        minimum: i16::from(minimum),
+        maximum: i16::from(maximum),
+        step: 1,
+        unit,
+        whole_units: true,
+    }
+}
+
+fn quality_value(prefs: UpscaleDefaults, codec: VideoCodec, nvenc: bool) -> i16 {
+    i16::from(if nvenc {
+        prefs.encoder_settings.nvenc_quality(codec).value()
+    } else {
+        prefs.encoder_settings.cpu_quality(codec).value()
+    })
 }
 
 fn number_fields(prefs: AudioMixDefaults) -> [(&'static str, NumberSpec, i16); 4] {
@@ -69,9 +111,9 @@ fn numeric_control(
 }
 
 impl ApolloRoot {
-    fn change_mix_defaults(
+    fn change_operation_defaults(
         &mut self,
-        change: impl FnOnce(&mut AudioMixDefaults),
+        change: impl FnOnce(&mut crate::settings::operations::OperationDefaults),
         cx: &mut Context<Self>,
     ) {
         if !self.can_navigate()
@@ -81,9 +123,25 @@ impl ApolloRoot {
             return;
         }
         let before = self.core.settings.clone();
-        change(&mut self.core.settings.operations.audio_mix);
+        change(&mut self.core.settings.operations);
         self.persist_changed_settings(&before);
         cx.notify();
+    }
+
+    fn change_mix_defaults(
+        &mut self,
+        change: impl FnOnce(&mut AudioMixDefaults),
+        cx: &mut Context<Self>,
+    ) {
+        self.change_operation_defaults(|prefs| change(&mut prefs.audio_mix), cx);
+    }
+
+    fn change_upscale_defaults(
+        &mut self,
+        change: impl FnOnce(&mut UpscaleDefaults),
+        cx: &mut Context<Self>,
+    ) {
+        self.change_operation_defaults(|prefs| change(&mut prefs.upscale), cx);
     }
 
     fn ensure_operation_defaults_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -116,13 +174,101 @@ impl ApolloRoot {
             });
             (input, subscription)
         });
-        self.operation_defaults_controls = Some(OperationDefaultsControls { numbers });
+        let prefs = self.core.settings.operations.upscale;
+        let upscale_quality = std::array::from_fn(|index| {
+            let (codec, nvenc) = QUALITY_FIELDS[index];
+            let spec = quality_spec(nvenc);
+            let label = if nvenc {
+                "NVENC quality"
+            } else {
+                "CPU quality"
+            };
+            let input = cx.new(|cx| {
+                TextInput::new_committed_number(
+                    quality_value(prefs, codec, nvenc),
+                    label.into(),
+                    spec,
+                    window,
+                    cx,
+                )
+            });
+            let subscription = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
+                let Some(value) = spec.parse(&change.0).and_then(|n| u8::try_from(n).ok()) else {
+                    return;
+                };
+                root.change_upscale_defaults(
+                    |prefs| {
+                        if nvenc {
+                            if let Some(quality) = NvencQuality::new(value) {
+                                prefs.encoder_settings.set_nvenc_quality(codec, quality);
+                            }
+                        } else if let Some(quality) = CpuQuality::new(value) {
+                            prefs.encoder_settings.set_cpu_quality(codec, quality);
+                        }
+                    },
+                    cx,
+                );
+            });
+            (input, subscription)
+        });
+        let (width, height) = prefs.target.boundary();
+        let upscale_dimensions = std::array::from_fn(|index| {
+            let input = cx.new(|cx| {
+                TextInput::new_settled_text(
+                    [width, height][index].to_string(),
+                    DIMENSION_LABELS[index],
+                    window,
+                    cx,
+                )
+            });
+            let subscription = cx.subscribe(&input, move |root, input, _: &Settled, cx| {
+                let target = root.core.settings.operations.upscale.target;
+                if !target.is_custom() {
+                    return;
+                }
+                let (width, height) = target.boundary();
+                let mut dimensions = [width, height];
+                let valid = input
+                    .read(cx)
+                    .text()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(|value| {
+                        dimensions[index] = value;
+                        let target = UpscaleTarget::Custom {
+                            max_width: dimensions[0],
+                            max_height: dimensions[1],
+                        };
+                        validate_target_boundary(target).ok().map(|_| target)
+                    });
+                if let Some(target) = valid {
+                    root.change_upscale_defaults(|prefs| prefs.target = target, cx);
+                }
+                if let Some(controls) = root.operation_defaults_controls.as_mut() {
+                    controls.dimension_error = valid.is_none().then_some(index);
+                }
+                let (width, height) = root.core.settings.operations.upscale.target.boundary();
+                input.update(cx, |field, cx| {
+                    field.restore_text(&[width, height][index].to_string());
+                    cx.notify();
+                });
+                cx.notify();
+            });
+            (input, subscription)
+        });
+        self.operation_defaults_controls = Some(OperationDefaultsControls {
+            numbers,
+            upscale_quality,
+            upscale_dimensions,
+            dimension_error: None,
+        });
     }
 
-    fn mix_default_choices<T: Copy + PartialEq + 'static>(
+    fn operation_default_choices<T: Copy + PartialEq + 'static, const N: usize>(
         &self,
         id: &'static str,
-        choices: [(T, &'static str); 2],
+        choices: [(T, &'static str); N],
         selected: T,
         change: impl Fn(&mut Self, T, &mut Context<Self>) + Copy + 'static,
         (palette, window): (Palette, &Window),
@@ -164,7 +310,7 @@ impl ApolloRoot {
     ) -> Div {
         self.ensure_operation_defaults_controls(window, cx);
         let prefs = self.core.settings.operations.audio_mix;
-        let tracks = self.mix_default_choices(
+        let tracks = self.operation_default_choices(
             "default-mix-tracks",
             [
                 (TrackPolicy::All, "All tracks"),
@@ -175,7 +321,7 @@ impl ApolloRoot {
             (palette, window),
             cx,
         );
-        let container = self.mix_default_choices(
+        let container = self.operation_default_choices(
             "default-mix-container",
             [(OutputContainer::Mp4, "MP4"), (OutputContainer::Mkv, "MKV")],
             prefs.container,
@@ -264,6 +410,182 @@ impl ApolloRoot {
                 ));
             }
         }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.section))
+            .child(body)
+            .child(self.upscale_defaults_surface(palette, window, cx))
+    }
+
+    fn upscale_defaults_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefs = self.core.settings.operations.upscale;
+        let (max_width, max_height) = prefs.target.boundary();
+        let target_options = [
+            UpscaleTarget::Qhd1440,
+            UpscaleTarget::Uhd4k,
+            UpscaleTarget::Uhd8k,
+            UpscaleTarget::Custom {
+                max_width,
+                max_height,
+            },
+        ];
+        let targets = self.operation_default_choices(
+            "default-upscale-target",
+            target_options.map(|target| (target, target_label(target))),
+            prefs.target,
+            |root, target, cx| {
+                root.change_upscale_defaults(
+                    |prefs| {
+                        prefs.target = if target.is_custom() {
+                            let (max_width, max_height) = prefs.target.boundary();
+                            UpscaleTarget::Custom {
+                                max_width,
+                                max_height,
+                            }
+                        } else {
+                            target
+                        };
+                    },
+                    cx,
+                );
+                if let Some(controls) = root.operation_defaults_controls.as_mut() {
+                    controls.dimension_error = None;
+                }
+            },
+            (palette, window),
+            cx,
+        );
+        let codecs = self.operation_default_choices(
+            "default-upscale-codec",
+            [VideoCodec::H264, VideoCodec::H265].map(|codec| (codec, codec_label(codec))),
+            prefs.codec,
+            |root, codec, cx| root.change_upscale_defaults(|prefs| prefs.codec = codec, cx),
+            (palette, window),
+            cx,
+        );
+        let selection = prefs.encoder_settings.selection();
+        let encoders = self.operation_default_choices(
+            "default-upscale-encoder",
+            [
+                VideoEncoderSelection::Auto,
+                VideoEncoderSelection::Cpu,
+                VideoEncoderSelection::NvidiaNvenc,
+            ]
+            .map(|selection| (selection, encoder_option_label(selection))),
+            selection,
+            |root, selection, cx| {
+                root.change_upscale_defaults(
+                    |prefs| prefs.encoder_settings.set_selection(selection),
+                    cx,
+                )
+            },
+            (palette, window),
+            cx,
+        );
+        let reason = self
+            .core
+            .discovery
+            .settled_capabilities()
+            .and_then(|caps| capability_for_codec(caps, prefs.codec).unavailable_reason());
+        let encoder_hint = match selection {
+            VideoEncoderSelection::Auto if reason.is_some() => {
+                Some("Auto uses CPU when NVENC is unavailable.".to_owned())
+            }
+            VideoEncoderSelection::NvidiaNvenc => {
+                reason.map(|reason| format!("NVENC unavailable: {reason}"))
+            }
+            _ => None,
+        };
+        let mut reset = Button::new("reset-upscale-defaults", "Reset Upscale", Tone::Standard);
+        if self.can_navigate() && prefs != UpscaleDefaults::default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+                root.change_upscale_defaults(|prefs| *prefs = UpscaleDefaults::default(), cx);
+                if let Some(controls) = root.operation_defaults_controls.as_mut() {
+                    controls.dimension_error = None;
+                }
+            })));
+        }
+        let controls = self
+            .operation_defaults_controls
+            .as_ref()
+            .expect("operation defaults controls initialized");
+        let enabled = self.can_navigate();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.related))
+            .child(components::section_header(
+                "Upscale",
+                [reset.render(palette, window)],
+            ))
+            .child(preference_row("Target resolution", None, targets, palette));
+        for (index, (input, _)) in controls.upscale_dimensions.iter().enumerate() {
+            let custom = prefs.target.is_custom();
+            input.update(cx, |field, _| {
+                field.sync_settled_text(
+                    &[max_width, max_height][index].to_string(),
+                    enabled && custom,
+                    palette,
+                    window,
+                );
+            });
+            if custom {
+                let hint = (controls.dimension_error == Some(index))
+                    .then_some("Enter a positive even number of pixels.");
+                body = body.child(preference_row(
+                    DIMENSION_LABELS[index],
+                    hint,
+                    numeric_control(input.clone(), "px", palette, window),
+                    palette,
+                ));
+            }
+        }
+        body = body
+            .child(preference_row("Codec", None, codecs, palette))
+            .child(preference_row(
+                "Encoder",
+                encoder_hint.as_deref(),
+                encoders,
+                palette,
+            ));
+        for ((input, _), (codec, nvenc)) in controls.upscale_quality.iter().zip(QUALITY_FIELDS) {
+            let visible = codec == prefs.codec
+                && match selection {
+                    VideoEncoderSelection::Auto => true,
+                    VideoEncoderSelection::Cpu => !nvenc,
+                    VideoEncoderSelection::NvidiaNvenc => nvenc,
+                };
+            input.update(cx, |input, _| {
+                input.sync_number(
+                    quality_value(prefs, codec, nvenc),
+                    enabled && visible,
+                    palette,
+                    window,
+                )
+            });
+            if visible {
+                body = body.child(preference_row(
+                    if nvenc {
+                        "NVENC quality"
+                    } else {
+                        "CPU quality"
+                    },
+                    None,
+                    numeric_control(input.clone(), quality_spec(nvenc).unit, palette, window),
+                    palette,
+                ));
+            }
+        }
         body
     }
 
@@ -279,7 +601,7 @@ impl ApolloRoot {
         };
         let session = edit.session_id;
         let gain = edit.mix_gain;
-        let tracks = self.mix_default_choices(
+        let tracks = self.operation_default_choices(
             "batch-mix-tracks",
             [
                 (TrackPolicy::All, "All tracks"),

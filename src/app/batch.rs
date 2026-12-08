@@ -11,8 +11,8 @@ use crate::{
     queue::{BatchEnqueueError, QueuedOperation},
     settings::operations::OperationDefaults,
     upscale::{
-        draft::UpscaleEncoderCapabilities,
-        model::{UpscaleEncoderSettings, UpscaleTarget, VideoCodec},
+        draft::{UpscaleDraft, UpscaleEncoderCapabilities},
+        model::{UpscaleDefaults, UpscaleEncoderSettings, UpscaleTarget, VideoCodec},
     },
 };
 use std::{
@@ -181,6 +181,14 @@ impl BatchSetupState {
     fn initial_defaults(&self) -> Option<BatchDefaults> {
         if self.operation == Operation::AudioMix {
             return Some(BatchDefaults::AudioMix(self.seed.audio_mix));
+        }
+        if self.operation == Operation::VideoUpscale {
+            let prefs = self.seed.upscale;
+            return Some(BatchDefaults::Upscale {
+                target: prefs.target,
+                codec: prefs.codec,
+                encoder_settings: prefs.encoder_settings,
+            });
         }
         let editor =
             OperationEditorState::new(0, None, self.shared_editor_media()?, self.operation);
@@ -924,7 +932,7 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
             Some(BatchDefaults::Upscale {
                 target,
                 codec: edit.upscale.codec(),
-                encoder_settings: edit.upscale.encoder_settings().clone(),
+                encoder_settings: *edit.upscale.encoder_settings(),
             })
         }
         Operation::Remux => Some(BatchDefaults::Remux {
@@ -957,16 +965,14 @@ fn apply_batch_defaults(edit: &mut OperationEditorState, defaults: &BatchDefault
             codec,
             encoder_settings,
         } => {
-            edit.upscale.set_target(media, *target);
-            edit.upscale.set_codec(*codec);
-            edit.upscale
-                .set_encoder_selection(encoder_settings.selection());
-            for codec in [VideoCodec::H264, VideoCodec::H265] {
-                edit.upscale
-                    .set_cpu_quality(codec, encoder_settings.cpu_quality(codec));
-                edit.upscale
-                    .set_nvenc_quality(codec, encoder_settings.nvenc_quality(codec));
-            }
+            edit.upscale = UpscaleDraft::seeded(
+                media,
+                UpscaleDefaults {
+                    target: *target,
+                    codec: *codec,
+                    encoder_settings: *encoder_settings,
+                },
+            );
         }
         BatchDefaults::Remux { container } => {
             edit.remux.set_container(*container);

@@ -97,7 +97,7 @@ pub enum EncoderQuality {
     NvidiaNvenc(NvencQuality),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpscaleEncoderSettings {
     selection: VideoEncoderSelection,
     h264_cpu_quality: CpuQuality,
@@ -152,6 +152,24 @@ impl UpscaleEncoderSettings {
         match codec {
             VideoCodec::H264 => self.h264_nvenc_quality = quality,
             VideoCodec::H265 => self.h265_nvenc_quality = quality,
+        }
+    }
+}
+
+/// Source-independent defaults for new Upscale drafts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UpscaleDefaults {
+    pub(crate) target: UpscaleTarget,
+    pub(crate) codec: VideoCodec,
+    pub(crate) encoder_settings: UpscaleEncoderSettings,
+}
+
+impl Default for UpscaleDefaults {
+    fn default() -> Self {
+        Self {
+            target: UpscaleTarget::Uhd4k,
+            codec: VideoCodec::H264,
+            encoder_settings: UpscaleEncoderSettings::default(),
         }
     }
 }

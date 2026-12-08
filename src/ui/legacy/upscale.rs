@@ -13,11 +13,11 @@ pub(super) struct UpscaleToolState {
 }
 
 impl UpscaleToolState {
-    pub(super) fn new(session_id: u64, media: &MediaFile) -> Self {
+    pub(super) fn new(session_id: u64, media: &MediaFile, selection: UpscaleDraft) -> Self {
         Self {
             session_id,
             media: media.clone(),
-            selection: UpscaleDraft::new(media),
+            selection,
             picker_error: None,
             picker_error_details_open: false,
         }

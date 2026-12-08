@@ -1612,3 +1612,72 @@ fn batch_audio_mix_uses_seed_snapshot_and_noop_shared_save_is_not_custom() {
         assert_eq!(job.operation(), &request);
     }
 }
+
+#[test]
+fn upscale_batch_defaults_use_original_snapshot_and_preserve_admitted_requests() {
+    use crate::{
+        settings::DefaultOperation,
+        upscale::model::{CpuQuality, VideoEncoderSelection},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.mkv");
+    let second = directory.path().join("second.mkv");
+    fs::write(&first, b"first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    let mut app = app();
+    app.settings.interface.default_operation = DefaultOperation::VideoUpscale;
+    let mut seed = app.settings.operations.upscale;
+    seed.target = UpscaleTarget::Custom {
+        max_width: 3000,
+        max_height: 2000,
+    };
+    seed.codec = VideoCodec::H265;
+    seed.encoder_settings
+        .set_selection(VideoEncoderSelection::Cpu);
+    seed.encoder_settings
+        .set_cpu_quality(VideoCodec::H265, CpuQuality::new(25).unwrap());
+    app.settings.operations.upscale = seed;
+    let (wake_tx, wake_rx) = mpsc::channel();
+    assert!(app.start_batch_paths_with(vec![first, second], |paths| {
+        BatchInspectionOwner::spawn_with(
+            paths,
+            move || {
+                let _ = wake_tx.send(());
+            },
+            inspected,
+        )
+    }));
+    assert!(app.enter_settings());
+    app.settings.operations = Default::default();
+    app.return_from_settings();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert_eq!(
+        app.shared_defaults_editor().unwrap().upscale.target(),
+        seed.target
+    );
+    assert!(app.save_batch_edit());
+    settle_inspections(&mut app, &wake_rx);
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert!(!batch.has_custom_settings());
+    let requests: Vec<_> = batch
+        .items
+        .iter()
+        .map(|item| {
+            let Some(QueuedOperation::Upscale(request)) = item.operation.as_ref() else {
+                panic!("expected valid upscale: {:?}", item.reason)
+            };
+            assert_eq!(request.target, seed.target);
+            assert_eq!(request.codec, seed.codec);
+            assert_eq!(request.encoder_settings, seed.encoder_settings);
+            QueuedOperation::Upscale(request.clone())
+        })
+        .collect();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.enqueue_batch());
+    app.settings.operations.upscale.target = UpscaleTarget::Uhd8k;
+    for (job, request) in app.queue.scheduler().jobs().iter().zip(requests) {
+        assert_eq!(job.operation(), &request);
+    }
+}

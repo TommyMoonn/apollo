@@ -2,8 +2,8 @@
 
 use super::{
     model::{
-        CpuQuality, NvencQuality, UpscaleEncoderSettings, UpscaleRequest, UpscaleTarget,
-        VideoCodec, VideoEncoderSelection, capability_for_codec,
+        CpuQuality, NvencQuality, UpscaleDefaults, UpscaleEncoderSettings, UpscaleRequest,
+        UpscaleTarget, VideoCodec, VideoEncoderSelection, capability_for_codec,
     },
     sizing::{OutputDimensions, calculate_output_dimensions, resolve_target_boundary},
     validation::{UpscaleValidationError, validate_upscale_request},
@@ -31,16 +31,28 @@ pub struct UpscaleDraft {
 impl UpscaleDraft {
     /// New Upscale sessions default to 4K, H.264, MP4 output.
     pub fn new(media: &MediaFile) -> Self {
-        let target = UpscaleTarget::Uhd4k;
+        Self::seeded(media, UpscaleDefaults::default())
+    }
+
+    pub(crate) fn seeded(media: &MediaFile, defaults: UpscaleDefaults) -> Self {
+        let target = defaults.target;
         Self {
             target,
-            custom_boundary: None,
-            codec: VideoCodec::H264,
-            encoder_settings: UpscaleEncoderSettings::default(),
+            custom_boundary: target.is_custom().then(|| target.boundary()),
+            codec: defaults.codec,
+            encoder_settings: defaults.encoder_settings,
             output_name: OutputNameState::new(
                 &media.path,
-                generated_output_stem(media, target)
-                    .expect("the default preset has a valid generated output name"),
+                generated_output_stem(media, target).unwrap_or_else(|| {
+                    // Invalid or not-yet-known source dimensions are still reviewed by validation.
+                    let mut stem = media
+                        .path
+                        .file_stem()
+                        .unwrap_or(OsStr::new("output"))
+                        .to_os_string();
+                    stem.push("-upscaled");
+                    stem
+                }),
             ),
         }
     }
@@ -54,7 +66,7 @@ impl UpscaleDraft {
             target: request.target,
             custom_boundary,
             codec: request.codec,
-            encoder_settings: request.encoder_settings.clone(),
+            encoder_settings: request.encoder_settings,
             output_name: OutputNameState::new(
                 &media.path,
                 request
@@ -253,7 +265,7 @@ impl UpscaleDraft {
             output: self.output_path(),
             target: self.target,
             codec: self.codec,
-            encoder_settings: self.encoder_settings.clone(),
+            encoder_settings: self.encoder_settings,
             nvenc_capability,
         }
     }
@@ -369,6 +381,88 @@ pub(crate) mod tests {
         );
         assert_eq!(state.nvenc_quality(VideoCodec::H264), NvencQuality::DEFAULT);
         assert_eq!(state.nvenc_quality(VideoCodec::H265), NvencQuality::DEFAULT);
+    }
+
+    #[test]
+    fn saved_custom_defaults_use_existing_sizing_and_encoder_resolution() {
+        use crate::upscale::model::{EncoderQuality, VideoEncoderBackend};
+        let source = media(Some(1920), Some(1080));
+        let mut defaults = UpscaleDefaults {
+            target: UpscaleTarget::Custom {
+                max_width: 3000,
+                max_height: 2000,
+            },
+            codec: VideoCodec::H265,
+            ..UpscaleDefaults::default()
+        };
+        defaults
+            .encoder_settings
+            .set_cpu_quality(VideoCodec::H265, CpuQuality::new(23).unwrap());
+        defaults
+            .encoder_settings
+            .set_nvenc_quality(VideoCodec::H265, NvencQuality::new(29).unwrap());
+        let state = UpscaleDraft::seeded(&source, defaults);
+        assert_eq!(state.custom_boundary(), Some((3000, 2000)));
+        assert_eq!(
+            state.output_path(),
+            Path::new("captures/recording-3000x1688.mp4")
+        );
+        assert!(
+            state
+                .request_for_capabilities(&source, UpscaleEncoderCapabilities::Checking)
+                .is_none()
+        );
+        let caps = capabilities(
+            VideoEncoderCapability::Available,
+            VideoEncoderCapability::EncoderNotCompiled,
+        );
+        let request = state
+            .validated_request(&source, UpscaleEncoderCapabilities::Ready(&caps))
+            .unwrap()
+            .unwrap();
+        let resolved = request.resolve_video_encoder().unwrap();
+        assert_eq!(resolved.backend, VideoEncoderBackend::Cpu);
+        assert_eq!(
+            resolved.quality,
+            EncoderQuality::Cpu(CpuQuality::new(23).unwrap())
+        );
+        assert_eq!(request.encoder_settings, defaults.encoder_settings);
+        defaults
+            .encoder_settings
+            .set_selection(VideoEncoderSelection::NvidiaNvenc);
+        let explicit = UpscaleDraft::seeded(&source, defaults);
+        assert!(
+            explicit
+                .validated_request(&source, UpscaleEncoderCapabilities::Ready(&caps))
+                .unwrap()
+                .is_err()
+        );
+        let compatible = capabilities(
+            VideoEncoderCapability::EncoderNotCompiled,
+            VideoEncoderCapability::Available,
+        );
+        let resolved = explicit
+            .validated_request(&source, UpscaleEncoderCapabilities::Ready(&compatible))
+            .unwrap()
+            .unwrap()
+            .resolve_video_encoder()
+            .unwrap();
+        assert_eq!(
+            resolved.quality,
+            EncoderQuality::NvidiaNvenc(NvencQuality::new(29).unwrap())
+        );
+        let too_large = media(Some(3840), Some(2160));
+        assert!(
+            UpscaleDraft::seeded(&too_large, defaults)
+                .validation(&too_large)
+                .is_err()
+        );
+        let missing = media(None, None);
+        assert!(
+            UpscaleDraft::seeded(&missing, defaults)
+                .validation(&missing)
+                .is_err()
+        );
     }
 
     #[test]

@@ -111,7 +111,11 @@ impl ApolloApp {
                     .as_ref()
                     .is_some_and(|session| session.session_id == session_id)
                 {
-                    self.state.upscale = Some(UpscaleToolState::new(session_id, media));
+                    let Some(draft) = self.core.source.upscale.as_ref() else {
+                        return false;
+                    };
+                    self.state.upscale =
+                        Some(UpscaleToolState::new(session_id, media, draft.clone()));
                 }
             }
             Operation::Remux => {
