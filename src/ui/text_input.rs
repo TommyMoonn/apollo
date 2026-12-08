@@ -320,6 +320,14 @@ impl TextInput {
         self.anchor = self.cursor;
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Focused editors own Ctrl chords, even when they do not implement
+        // the particular editing command. Do not launch a root action from
+        // a text field or let Escape leave a route during IME composition.
+        if super::shortcuts::chord(event).is_some_and(|chord| chord != "escape")
+            || (self.composing() && event.keystroke.key == "escape")
+        {
+            cx.stop_propagation();
+        }
         if !self.enabled || self.composing() {
             return;
         }

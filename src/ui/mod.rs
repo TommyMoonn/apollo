@@ -31,6 +31,8 @@ pub mod remux;
 pub mod root;
 #[cfg(windows)]
 mod shell;
+#[cfg(windows)]
+mod shortcuts;
 #[cfg(any(windows, test))]
 mod slider;
 pub mod source_presentation;

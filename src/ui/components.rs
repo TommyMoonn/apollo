@@ -26,7 +26,7 @@ pub enum Tone {
 pub use super::icons::IconRole;
 use super::icons::SPINNER_PATH;
 
-type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(super) type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Disabled and busy controls cannot carry an activation callback.
 pub enum ActionState {

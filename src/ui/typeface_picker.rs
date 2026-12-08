@@ -235,6 +235,13 @@ mod view {
             cx: &mut Context<Self>,
         ) {
             let stroke = &event.keystroke;
+            // An open picker owns its keyboard interaction until dismissed.
+            if self.open
+                && super::super::shortcuts::chord(event).is_some_and(|chord| chord != "escape")
+            {
+                cx.stop_propagation();
+                return;
+            }
             if stroke.key == "tab" && self.open {
                 self.dismiss(window, cx);
                 return;

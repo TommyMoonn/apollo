@@ -7,7 +7,7 @@ use settings_view::SettingsPage;
 
 use std::{
     borrow::Cow,
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::PathBuf,
     process::ExitCode,
@@ -28,6 +28,7 @@ use crate::app::{
 use crate::media::container::MediaContainer;
 use crate::progress_wake::MediaProgressWakeOwner;
 use crate::queue::JobId;
+use crate::settings::shortcuts::Command;
 use crate::{
     app::dialogs::{
         DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest, InputDialogOrigin,
@@ -207,8 +208,12 @@ struct FramePositionControls {
     custom_text: String,
     _subscriptions: [gpui::Subscription; 7],
 }
+type ShortcutAction = Rc<dyn Fn(&mut ApolloRoot, &mut Window, &mut Context<ApolloRoot>)>;
+
 struct ApolloRoot {
     core: Application,
+    // Registered by the same enabled controls that render each frame.
+    shortcut_actions: RefCell<HashMap<Command, ShortcutAction>>,
     entrance: super::design::SurfaceEntrance<SurfaceKey>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
@@ -523,6 +528,7 @@ impl ApolloRoot {
         let mut root = Self {
             entrance: Default::default(),
             core,
+            shortcut_actions: RefCell::new(HashMap::new()),
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             picker_focus: None,
             drag_origin: None,
@@ -1041,6 +1047,60 @@ impl ApolloRoot {
         self.invalidate_drag();
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// A single action feeds both its rendered button and the shortcut router.
+    /// Only enabled, currently presented commands are registered.
+    fn shortcut_click(
+        &self,
+        command: Command,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> components::Click {
+        let action: ShortcutAction = Rc::new(action);
+        self.shortcut_actions
+            .borrow_mut()
+            .insert(command, action.clone());
+        Box::new(cx.listener(move |root, _, window, cx| action(root, window, cx)))
+    }
+
+    fn dispatch_shortcut(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() {
+            return;
+        }
+        let Some(chord) = super::shortcuts::chord(event) else {
+            return;
+        };
+        let Some(command) = self
+            .core
+            .settings
+            .shortcuts
+            .resolve(self.core.navigation(), &chord)
+        else {
+            return;
+        };
+        let action = self.shortcut_actions.borrow().get(&command).cloned();
+        if let Some(action) = action {
+            // Held keys must not repeatedly submit jobs, toggle views, or
+            // open dialogs. Frame jumps alone intentionally support repeat.
+            if !event.is_held
+                || matches!(
+                    command,
+                    Command::PreviousFrame
+                        | Command::NextFrame
+                        | Command::PreviousFrames
+                        | Command::NextFrames
+                )
+            {
+                action(self, window, cx);
+            }
+            cx.stop_propagation();
+        }
     }
 
     fn can_navigate(&self) -> bool {
@@ -2255,30 +2315,34 @@ impl ApolloRoot {
         let step_buttons = [
             (
                 "frame-previous-quick",
+                Command::PreviousFrames,
                 IconRole::JumpBackward,
                 FrameDirection::Previous,
                 step.tenfold(),
             ),
             (
                 "frame-previous",
+                Command::PreviousFrame,
                 IconRole::Previous,
                 FrameDirection::Previous,
                 Some(step),
             ),
             (
                 "frame-next",
+                Command::NextFrame,
                 IconRole::Next,
                 FrameDirection::Next,
                 Some(step),
             ),
             (
                 "frame-next-quick",
+                Command::NextFrames,
                 IconRole::JumpForward,
                 FrameDirection::Next,
                 step.tenfold(),
             ),
         ]
-        .map(|(id, icon, direction, amount)| {
+        .map(|(id, command, icon, direction, amount)| {
             let count = amount.map_or(0, FrameStep::count);
             let description = format!(
                 "{} {count} {}",
@@ -2315,7 +2379,7 @@ impl ApolloRoot {
             let mut button = Button::new(id, &tooltip, Tone::Standard);
             if let Some(amount) = amount.filter(|_| reason.is_none()) {
                 button.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                    ActionState::Enabled(self.shortcut_click(command, cx, move |root, _, cx| {
                         if !root.can_navigate()
                             || !root.frame_position_committed(session, cx)
                             || !root.frame_step_matches(session, step, cx)
@@ -2333,7 +2397,7 @@ impl ApolloRoot {
                             background::notify(&root.wake);
                             cx.notify();
                         }
-                    })));
+                    }));
             }
             button
                 .render_icon(icon, palette, window)
@@ -2510,23 +2574,27 @@ impl ApolloRoot {
                 || (self.core.frame_playback_allowed(session)
                     && self.frame_position_committed(session, cx)))
         {
-            play.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
-                if root.can_navigate()
-                    && (root.core.frame_work.playback_active()
-                        || root.frame_position_committed(session, cx))
-                {
-                    let wake = root.wake.clone();
-                    if root
-                        .core
-                        .toggle_frame_playback(session, Instant::now(), move || {
-                            background::notify(&wake)
-                        })
+            play.state = ActionState::Enabled(self.shortcut_click(
+                Command::PlayPause,
+                cx,
+                move |root, _, cx| {
+                    if root.can_navigate()
+                        && (root.core.frame_work.playback_active()
+                            || root.frame_position_committed(session, cx))
                     {
-                        background::notify(&root.wake);
-                        cx.notify();
+                        let wake = root.wake.clone();
+                        if root
+                            .core
+                            .toggle_frame_playback(session, Instant::now(), move || {
+                                background::notify(&wake)
+                            })
+                        {
+                            background::notify(&root.wake);
+                            cx.notify();
+                        }
                     }
-                }
-            })));
+                },
+            ));
         }
         let play = play.render_icon(
             if playing {
@@ -3482,8 +3550,10 @@ impl ApolloRoot {
                     && self.frame_position_committed(session, cx)
                     && self.core.frame_copy_allowed(session)
                 {
-                    copy.state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                    copy.state = ActionState::Enabled(self.shortcut_click(
+                        Command::CopyFrame,
+                        cx,
+                        move |root, _, cx| {
                             if root.can_navigate() && root.frame_position_committed(session, cx) {
                                 let wake = root.wake.clone();
                                 root.core.start_frame_copy(
@@ -3494,7 +3564,8 @@ impl ApolloRoot {
                                 );
                                 cx.notify();
                             }
-                        })));
+                        },
+                    ));
                 }
                 actions.push(
                     copy.render_leading_icon(components::IconRole::Copy, palette, window)
@@ -3519,8 +3590,10 @@ impl ApolloRoot {
             );
             add.alternate_labels = &[super::ADD_TO_QUEUE_LABEL, super::ADDED_TO_QUEUE_LABEL];
             if ready {
-                add.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                add.state = ActionState::Enabled(self.shortcut_click(
+                    Command::AddToQueue,
+                    cx,
+                    move |root, window, cx| {
                         root.submit_operation(
                             operation,
                             session,
@@ -3528,7 +3601,8 @@ impl ApolloRoot {
                             window,
                             cx,
                         )
-                    })));
+                    },
+                ));
             }
             if process_now || reserve_capture {
                 let mut process = Button::new(
@@ -3541,8 +3615,10 @@ impl ApolloRoot {
                     Tone::Primary,
                 );
                 if ready && process_now {
-                    process.state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                    process.state = ActionState::Enabled(self.shortcut_click(
+                        Command::ProcessNow,
+                        cx,
+                        move |root, window, cx| {
                             root.submit_operation(
                                 operation,
                                 session,
@@ -3550,7 +3626,8 @@ impl ApolloRoot {
                                 window,
                                 cx,
                             )
-                        })));
+                        },
+                    ));
                 }
                 actions.push(process.render(palette, window));
             }
@@ -4449,6 +4526,7 @@ impl ApolloRoot {
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.shortcut_actions.get_mut().clear();
         let scroll_surface = SurfaceKey::current(&self.core);
         if self.scroll_surface != Some(scroll_surface) || !self.can_navigate() {
             self.page_scroll.stop();
@@ -4556,20 +4634,24 @@ impl Render for ApolloRoot {
         if (self.file_dialog.is_pending() && !self.browse_pending) || (has_source && inspecting) {
             open.state = ActionState::Busy;
         } else if self.can_open_files() {
-            open.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                if !root.can_open_files() {
-                    return;
-                }
-                window.focus(&root.open_focus, cx);
-                root.start_file_dialog(
-                    FileDialogRequest::OpenSources {
-                        initial_directory: None,
-                        target: DialogTarget::BatchInput,
-                    },
-                    window,
-                    cx,
-                );
-            })));
+            open.state = ActionState::Enabled(self.shortcut_click(
+                Command::OpenFiles,
+                cx,
+                |root, window, cx| {
+                    if !root.can_open_files() {
+                        return;
+                    }
+                    window.focus(&root.open_focus, cx);
+                    root.start_file_dialog(
+                        FileDialogRequest::OpenSources {
+                            initial_directory: None,
+                            target: DialogTarget::BatchInput,
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ));
         }
         let open = open.render(palette, window);
         let open = if self.can_open_files() {
@@ -4581,14 +4663,18 @@ impl Render for ApolloRoot {
         let mut queue = Button::new("queue", &queue_label, Tone::Standard);
         queue.alternate_labels = &["Queue", "Queue (99)"];
         if self.can_navigate() {
-            queue.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.navigate(Application::enter_queue, window, cx)
-            })));
+            queue.state = ActionState::Enabled(self.shortcut_click(
+                Command::OpenQueue,
+                cx,
+                |root, window, cx| root.navigate(Application::enter_queue, window, cx),
+            ));
         }
         let mut back = Button::new("shell-back", "Back", Tone::Quiet);
         if self.can_navigate() {
-            back.state = ActionState::Enabled(Box::new(
-                cx.listener(|root, _, window, cx| root.back(window, cx)),
+            back.state = ActionState::Enabled(self.shortcut_click(
+                Command::Back,
+                cx,
+                |root, window, cx| root.back(window, cx),
             ));
         }
         let route = self.core.navigation();
@@ -4645,10 +4731,11 @@ impl Render for ApolloRoot {
                     let mut button =
                         Button::new(operation.label(), operation.label(), Tone::Standard);
                     if self.can_navigate() {
-                        let select =
-                            Box::new(cx.listener(move |root, _, _, cx| {
-                                root.select_operation(operation, cx)
-                            }));
+                        let select = self.shortcut_click(
+                            Command::for_operation(operation),
+                            cx,
+                            move |root, _, cx| root.select_operation(operation, cx),
+                        );
                         button.state = if operation == active_operation {
                             ActionState::Selected(select)
                         } else {
@@ -4699,11 +4786,14 @@ impl Render for ApolloRoot {
                 if self.file_dialog.is_pending() {
                     add.state = ActionState::Busy;
                 } else if self.can_append_batch_files() {
-                    add.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                    add.state = ActionState::Enabled(self.shortcut_click(
+                        Command::OpenFiles,
+                        cx,
+                        |root, window, cx| {
                             window.focus(&root.batch_add_focus, cx);
                             root.add_batch_files(window, cx);
-                        })));
+                        },
+                    ));
                 }
                 let add = add.render(palette, window);
                 let add = if self.can_append_batch_files() {
@@ -4743,10 +4833,13 @@ impl Render for ApolloRoot {
                                     Tone::Standard,
                                 );
                                 if interactive {
-                                    let select =
-                                        Box::new(cx.listener(move |root, _, window, cx| {
+                                    let select = self.shortcut_click(
+                                        Command::for_operation(operation),
+                                        cx,
+                                        move |root, window, cx| {
                                             root.request_batch_operation(operation, window, cx);
-                                        }));
+                                        },
+                                    );
                                     button.state = if operation == batch.operation {
                                         ActionState::Selected(select)
                                     } else {
@@ -4785,11 +4878,17 @@ impl Render for ApolloRoot {
                     let can_enqueue = interactive && batch.can_enqueue();
                     let action_state = |start| {
                         if can_enqueue {
-                            ActionState::Enabled(Box::new(cx.listener(
-                                move |root, _, window, cx| {
+                            ActionState::Enabled(self.shortcut_click(
+                                if start {
+                                    Command::ProcessNow
+                                } else {
+                                    Command::AddToQueue
+                                },
+                                cx,
+                                move |root, window, cx| {
                                     root.enqueue_batch(start, window, cx);
                                 },
-                            )))
+                            ))
                         } else {
                             ActionState::Disabled
                         }
@@ -4940,10 +5039,13 @@ impl Render for ApolloRoot {
                 if self.file_dialog.is_pending() || self.core.source.is_inspecting() {
                     add.state = ActionState::Busy;
                 } else if self.can_add_queue_files() {
-                    add.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                    add.state = ActionState::Enabled(self.shortcut_click(
+                        Command::OpenFiles,
+                        cx,
+                        |root, window, cx| {
                             root.add_queue_files(window, cx);
-                        })));
+                        },
+                    ));
                 }
                 let add_width = add.measured_width(window);
                 let add = add.render(palette, window).w(add_width);
@@ -4958,10 +5060,18 @@ impl Render for ApolloRoot {
                     Button::new("queue-primary", controls.primary_label, Tone::Primary);
                 primary.alternate_labels = &["Start queue", "Stop queue", "Stop after current"];
                 if let Some(action) = controls.primary.filter(|_| self.can_navigate()) {
-                    primary.state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                    let command = match action {
+                        QueueAction::Start => Command::StartQueue,
+                        QueueAction::StopAfterCurrent => Command::StopAfterCurrent,
+                        _ => unreachable!("queue primary action"),
+                    };
+                    primary.state = ActionState::Enabled(self.shortcut_click(
+                        command,
+                        cx,
+                        move |root, _, cx| {
                             root.dispatch_queue_action(action, None, cx);
-                        })));
+                        },
+                    ));
                 }
                 let active_cancel = scheduler.active_job().map(|id| {
                     let mut cancel =
@@ -5325,12 +5435,22 @@ impl Render for ApolloRoot {
                     | NavigationState::BatchSetup
                     | NavigationState::Queue { .. }
             ) {
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.navigate(Application::enter_settings, window, cx)
-            })))
+            ActionState::Enabled(
+                self.shortcut_click(Command::Settings, cx, |root, window, cx| {
+                    root.navigate(Application::enter_settings, window, cx)
+                }),
+            )
         } else {
             ActionState::Disabled
         };
+        if self.can_navigate() && matches!(route, NavigationState::Settings { .. }) {
+            let back = self.shortcut_actions.borrow().get(&Command::Back).cloned();
+            if let Some(back) = back {
+                self.shortcut_actions
+                    .borrow_mut()
+                    .insert(Command::Settings, back);
+            }
+        }
         let root = TextRole::Body
             .apply(div())
             .id("apollo-root")
@@ -5367,19 +5487,6 @@ impl Render for ApolloRoot {
                         root.confirmation_modal.cycle_focus(window, cx);
                         cx.stop_propagation();
                     }
-                } else if event.keystroke.key == "escape"
-                    && matches!(
-                        root.core.navigation(),
-                        NavigationState::Queue { .. }
-                            | NavigationState::Settings { .. }
-                            | NavigationState::QueueEdit { .. }
-                            | NavigationState::BatchSetup
-                            | NavigationState::BatchEdit
-                    )
-                    && root.can_navigate()
-                {
-                    root.back(window, cx);
-                    cx.stop_propagation();
                 } else if event.keystroke.key == "tab"
                     && !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
@@ -5391,6 +5498,8 @@ impl Render for ApolloRoot {
                         window.focus_next(cx);
                     }
                     cx.stop_propagation();
+                } else {
+                    root.dispatch_shortcut(event, window, cx);
                 }
             }))
             .when(!window.is_fullscreen(), |root| {
