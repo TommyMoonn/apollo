@@ -244,47 +244,65 @@ pub(crate) fn high_contrast_enabled() -> bool {
     ok && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
-/// Request the destination before retiring the independent outgoing material.
-/// GPUI's acrylic and DWM backdrop paths do not clear one another.
+/// Keep the GPUI render target transparent while switching system materials.
+/// On build 22621+, both materials are values of one DWM attribute. Mixing
+/// legacy accent and DWM APIs can expose the unfiltered desktop during cleanup.
 #[cfg(any(windows, test))]
 pub(crate) fn transition_background(
     previous: crate::settings::BackgroundMode,
     next: crate::settings::BackgroundMode,
-    apply: impl FnOnce(crate::settings::BackgroundMode),
-    retire: impl FnOnce(crate::settings::BackgroundMode) -> Result<(), String>,
+    system_backdrops: bool,
+    mut set_renderer: impl FnMut(crate::settings::BackgroundMode),
+    mut set_system: impl FnMut(crate::settings::BackgroundMode) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::settings::BackgroundMode::{Blurred, Mica};
+    use crate::settings::BackgroundMode::{Mica, Opaque};
     if previous == next {
         return Ok(());
     }
-    apply(next);
-    if previous == Mica || (previous == Blurred && next == Mica) {
-        retire(previous)?;
+    if !system_backdrops {
+        set_renderer(next);
+        return Ok(());
+    }
+    if previous == Opaque {
+        // GPUI exposes no render-only transparency setter. Its Mica mode
+        // enables the same alpha clear as Blur without creating an accent.
+        set_renderer(Mica);
+        if let Err(error) = set_system(next) {
+            set_renderer(Opaque);
+            let _ = set_system(Opaque);
+            return Err(error);
+        }
+    } else {
+        // A material-to-material switch is exactly one compositor request.
+        // Do not reset the renderer or clear either material in between.
+        set_system(next)?;
+        if next == Opaque {
+            set_renderer(Opaque);
+        }
     }
     Ok(())
 }
 
-/// Clear only the outgoing native material, without changing GPUI's render state.
+/// Windows 11 build 22621+ exposes Desktop Acrylic and Mica through the
+/// same supported attribute. Keep legacy acrylic confined to older builds.
 #[cfg(windows)]
-pub(crate) fn retire_background(
+pub(crate) fn set_system_backdrop(
     owner: WindowOwner,
-    previous: crate::settings::BackgroundMode,
+    mode: crate::settings::BackgroundMode,
 ) -> Result<(), String> {
     use crate::settings::BackgroundMode;
-    match previous {
-        BackgroundMode::Mica => clear_mica(owner),
-        BackgroundMode::Blurred => clear_acrylic(owner),
-        BackgroundMode::Opaque => Ok(()),
-    }
-}
-
-#[cfg(windows)]
-fn clear_mica(owner: WindowOwner) -> Result<(), String> {
     use windows::Win32::{
         Foundation::HWND,
-        Graphics::Dwm::{DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute},
+        Graphics::Dwm::{
+            DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+            DwmSetWindowAttribute,
+        },
     };
-    let backdrop = DWMSBT_NONE.0;
+    let backdrop = match mode {
+        BackgroundMode::Opaque => DWMSBT_NONE,
+        BackgroundMode::Blurred => DWMSBT_TRANSIENTWINDOW,
+        BackgroundMode::Mica => DWMSBT_MAINWINDOW,
+    };
     unsafe {
         DwmSetWindowAttribute(
             HWND(owner.native_handle() as _),
@@ -294,66 +312,6 @@ fn clear_mica(owner: WindowOwner) -> Result<(), String> {
         )
     }
     .map_err(|error| error.to_string())
-}
-
-/// GPUI's Mica path sets a DWM attribute but does not retire the acrylic accent.
-/// Use the same Win32 accent-policy ABI as the pinned GPUI backend, without
-/// requesting an intermediate Opaque appearance through GPUI.
-#[cfg(windows)]
-fn clear_acrylic(owner: WindowOwner) -> Result<(), String> {
-    use windows_sys::Win32::{
-        Foundation::HWND,
-        System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
-    };
-
-    #[repr(C)]
-    struct AccentPolicy {
-        state: u32,
-        flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
-    #[repr(C)]
-    struct CompositionAttributeData {
-        attribute: u32,
-        data: *mut std::ffi::c_void,
-        size: usize,
-    }
-
-    type SetCompositionAttribute =
-        unsafe extern "system" fn(HWND, *mut CompositionAttributeData) -> i32;
-
-    const WCA_ACCENT_POLICY: u32 = 0x13;
-    const ACCENT_DISABLED: u32 = 0;
-    let module = unsafe { GetModuleHandleW(windows_sys::w!("user32.dll")) };
-    if module.is_null() {
-        return Err(io::Error::last_os_error().to_string());
-    }
-    let address =
-        unsafe { GetProcAddress(module, c"SetWindowCompositionAttribute".as_ptr().cast()) }
-            .ok_or_else(|| "SetWindowCompositionAttribute is unavailable".to_owned())?;
-    // The dynamically resolved User32 export has the ABI used by GPUI.
-    let set_attribute = unsafe {
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, SetCompositionAttribute>(
-            address,
-        )
-    };
-    let mut policy = AccentPolicy {
-        state: ACCENT_DISABLED,
-        flags: 2,
-        gradient_color: 0,
-        animation_id: 0,
-    };
-    let mut data = CompositionAttributeData {
-        attribute: WCA_ACCENT_POLICY,
-        data: (&raw mut policy).cast(),
-        size: std::mem::size_of::<AccentPolicy>(),
-    };
-    if unsafe { set_attribute(owner.native_handle() as HWND, &mut data) } == 0 {
-        return Err("SetWindowCompositionAttribute rejected accent cleanup".to_owned());
-    }
-    Ok(())
 }
 
 /// Release builds have no console, so also show recoverable startup errors natively.
@@ -544,42 +502,98 @@ pub(crate) fn set_always_on_top(owner: WindowOwner, enabled: bool) -> Result<(),
 #[cfg(test)]
 mod tests {
     #[test]
-    fn backdrop_transition_requests_destination_before_retiring_source() {
+    fn backdrop_switch_uses_one_system_request_without_touching_renderer() {
         use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
         use std::cell::RefCell;
 
-        for (previous, next, retired) in [
-            (Opaque, Blurred, None),
-            (Opaque, Mica, None),
-            (Blurred, Mica, Some(Blurred)),
-            (Mica, Blurred, Some(Mica)),
-            (Mica, Opaque, Some(Mica)),
-            (Blurred, Opaque, None),
-            (Opaque, Opaque, None),
-            (Blurred, Blurred, None),
-            (Mica, Mica, None),
+        for (previous, next, expected) in [
+            (
+                Opaque,
+                Blurred,
+                vec![("renderer", Mica), ("system", Blurred)],
+            ),
+            (Opaque, Mica, vec![("renderer", Mica), ("system", Mica)]),
+            (Blurred, Mica, vec![("system", Mica)]),
+            (Mica, Blurred, vec![("system", Blurred)]),
+            (Mica, Opaque, vec![("system", Opaque), ("renderer", Opaque)]),
+            (
+                Blurred,
+                Opaque,
+                vec![("system", Opaque), ("renderer", Opaque)],
+            ),
+            (Opaque, Opaque, vec![]),
+            (Blurred, Blurred, vec![]),
+            (Mica, Mica, vec![]),
         ] {
             let calls = RefCell::new(Vec::new());
             super::transition_background(
                 previous,
                 next,
-                |mode| calls.borrow_mut().push(("apply", mode)),
+                true,
+                |mode| calls.borrow_mut().push(("renderer", mode)),
                 |mode| {
-                    calls.borrow_mut().push(("retire", mode));
+                    calls.borrow_mut().push(("system", mode));
                     Ok(())
                 },
             )
             .unwrap();
-
-            let mut expected = Vec::new();
-            if previous != next {
-                expected.push(("apply", next));
-            }
-            if let Some(mode) = retired {
-                expected.push(("retire", mode));
-            }
             assert_eq!(calls.into_inner(), expected, "{previous:?} -> {next:?}");
         }
+    }
+
+    #[test]
+    fn legacy_blur_does_not_request_unsupported_system_backdrops() {
+        use crate::settings::BackgroundMode::{Blurred, Opaque};
+        let mut modes = Vec::new();
+        for (previous, next) in [(Opaque, Blurred), (Blurred, Opaque)] {
+            super::transition_background(
+                previous,
+                next,
+                false,
+                |mode| modes.push(mode),
+                |_| panic!("Legacy Windows must not request a system backdrop"),
+            )
+            .unwrap();
+        }
+        assert_eq!(modes, [Blurred, Opaque]);
+    }
+
+    #[test]
+    fn failed_system_switch_never_clears_the_existing_material() {
+        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        let mut requests = Vec::new();
+        let result = super::transition_background(
+            Blurred,
+            Mica,
+            true,
+            |_| panic!("A material switch must not reset the renderer"),
+            |mode| {
+                requests.push(mode);
+                Err("unavailable".to_owned())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(requests, [Mica]);
+
+        let mut renderer = Vec::new();
+        let mut requests = Vec::new();
+        let result = super::transition_background(
+            Opaque,
+            Blurred,
+            true,
+            |mode| renderer.push(mode),
+            |mode| {
+                requests.push(mode);
+                if mode == Blurred {
+                    Err("unavailable".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(renderer, [Mica, Opaque]);
+        assert_eq!(requests, [Blurred, Opaque]);
     }
 
     #[test]

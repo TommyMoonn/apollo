@@ -610,7 +610,11 @@ impl ApolloRoot {
             _motion_subscription: None,
         };
         cx.set_window_appearance(native_window_appearance(root.core.settings.theme()));
-        root.apply_window_background(window);
+        if !root.apply_window_background(window) {
+            // Keep the saved preference, but render an opaque fallback if
+            // the native material cannot be established at startup.
+            root.window_capabilities.composition = false;
+        }
         root._appearance_subscription =
             Some(cx.observe_window_appearance(window, |root, window, cx| {
                 root.refresh_os_motion(window, cx);
@@ -3810,16 +3814,17 @@ impl ApolloRoot {
             .effective_contrast(self.window_capabilities)
     }
 
-    fn apply_window_background(&self, window: &Window) {
+    fn apply_window_background(&self, window: &Window) -> bool {
         use settings::BackgroundMode;
         let mode = self.window_background().mode;
         let before = self.applied_background.get();
         if before == mode {
-            return;
+            return true;
         }
         let result = native::transition_background(
             before,
             mode,
+            self.window_capabilities.mica,
             |mode| {
                 let appearance = match mode {
                     BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
@@ -3828,15 +3833,17 @@ impl ApolloRoot {
                 };
                 window.set_background_appearance(appearance);
             },
-            |previous| {
+            |mode| {
                 WindowOwner::from_window(window)
-                    .and_then(|owner| native::retire_background(owner, previous))
+                    .and_then(|owner| native::set_system_backdrop(owner, mode))
             },
         );
         if let Err(error) = result {
-            eprintln!("Could not retire previous window backdrop: {error}");
+            eprintln!("Could not change window backdrop: {error}");
+            return false;
         }
         self.applied_background.set(mode);
+        true
     }
 
     fn restore_translucency_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3867,7 +3874,11 @@ impl ApolloRoot {
             self.restore_translucency_focus(window, cx);
         }
         self.core.settings.set_window_translucent(enabled);
-        self.apply_window_background(window);
+        if !self.apply_window_background(window) {
+            self.core.settings = before;
+            cx.notify();
+            return;
+        }
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -3887,7 +3898,11 @@ impl ApolloRoot {
         }
         let before = self.core.settings.clone();
         self.core.settings.set_window_backdrop(backdrop);
-        self.apply_window_background(window);
+        if !self.apply_window_background(window) {
+            self.core.settings = before;
+            cx.notify();
+            return;
+        }
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();

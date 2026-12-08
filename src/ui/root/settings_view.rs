@@ -496,7 +496,7 @@ impl ApolloRoot {
         let translucent = background.mode != settings::BackgroundMode::Opaque;
         let enabled = self.can_navigate() && caps.composition && !caps.high_contrast;
         let description = if !caps.composition {
-            Some("Unavailable with DirectComposition disabled.")
+            Some("Window composition is unavailable.")
         } else if caps.high_contrast {
             Some("Off while Windows High Contrast is on.")
         } else {
