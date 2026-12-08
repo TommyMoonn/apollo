@@ -458,7 +458,6 @@ impl ApolloRoot {
                 components::preview_choice(
                     format!("icon-pack-{:?}", preference),
                     pack.label,
-                    pack.variant,
                     sample,
                     selected == preference,
                     Some(Box::new(cx.listener(move |root, _, window, cx| {
@@ -679,7 +678,6 @@ impl ApolloRoot {
                 components::preview_choice(
                     format!("corner-choice-{label}"),
                     label,
-                    &format!("{sample} px"),
                     corner_sample(sample, palette),
                     selected == choice,
                     Some(Box::new(cx.listener(move |root, _, window, cx| {
@@ -709,15 +707,14 @@ impl ApolloRoot {
     ) -> Stateful<Div> {
         choice_group("Interface density", 3, window).children(
             [
-                (InterfaceDensity::Compact, "Compact", "Less space"),
-                (InterfaceDensity::Standard, "Standard", "Default spacing"),
-                (InterfaceDensity::Comfortable, "Comfortable", "More space"),
+                (InterfaceDensity::Compact, "Compact"),
+                (InterfaceDensity::Standard, "Standard"),
+                (InterfaceDensity::Comfortable, "Comfortable"),
             ]
-            .map(|(density, label, description)| {
+            .map(|(density, label)| {
                 components::preview_choice(
                     format!("density-choice-{label}"),
                     label,
-                    description,
                     density_sample(density, palette),
                     self.core.settings.interface_density() == density,
                     Some(Box::new(cx.listener(move |root, _, window, cx| {

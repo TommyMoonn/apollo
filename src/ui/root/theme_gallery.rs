@@ -510,25 +510,11 @@ impl ApolloRoot {
                         entry.name.clone()
                     };
                     let key = SharedString::from(format!("theme-{label}-{id}"));
-                    let description = if entry.is_bundled() {
-                        "Built-in"
-                    } else {
-                        id.as_str()
-                    };
-                    let preferred = selected_id == id;
-                    let selected = preferred && (follows_system || active_mode == mode);
-                    let description = if selected {
-                        format!("{description} · Selected")
-                    } else if preferred {
-                        format!("{description} · System preference")
-                    } else {
-                        description.to_owned()
-                    };
+                    let selected = selected_id == id && (follows_system || active_mode == mode);
                     let click_id = id.clone();
                     Some(components::preview_choice(
                         key,
                         &title,
-                        &description,
                         miniature(candidate),
                         selected,
                         enabled.then(|| {
@@ -623,7 +609,7 @@ impl ApolloRoot {
                             },
                         )));
                     }
-                    // Centre the arrow over the miniature, not the title and metadata.
+                    // Centre the arrow over the miniature, not the title.
                     // At either end, omit its arrow so it never obscures a complete card.
                     let control = div()
                         .absolute()

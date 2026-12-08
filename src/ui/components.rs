@@ -595,7 +595,6 @@ pub(super) const THEME_PREVIEW_WIDTH: f32 = 224.;
 pub(super) fn preview_choice(
     id: impl Into<ElementId>,
     label: &str,
-    description: &str,
     thumbnail: Div,
     selected: bool,
     click: Option<Click>,
@@ -605,7 +604,6 @@ pub(super) fn preview_choice(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(label.to_owned())
-        .aria_description(description.to_owned())
         .aria_toggled(if selected {
             Toggled::True
         } else {
@@ -629,24 +627,11 @@ pub(super) fn preview_choice(
         .bg(rgba(palette.control))
         .child(thumbnail)
         .child(
-            div()
-                .flex()
-                .flex_col()
+            TextRole::Control
+                .apply(div())
                 .min_w_0()
-                .gap(ui_px(M.rule))
-                .child(
-                    TextRole::Control
-                        .apply(div())
-                        .truncate()
-                        .child(label.to_owned()),
-                )
-                .child(
-                    TextRole::Secondary
-                        .apply(div())
-                        .truncate()
-                        .text_color(rgba(palette.secondary()))
-                        .child(description.to_owned()),
-                ),
+                .truncate()
+                .child(label.to_owned()),
         );
     if let Some(click) = click {
         card = card
@@ -656,7 +641,7 @@ pub(super) fn preview_choice(
             .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
             .on_click(click);
     }
-    with_tooltip(card, format!("{label} · {description}"), palette)
+    with_tooltip(card, label.to_owned(), palette)
 }
 
 pub fn separator(palette: Palette) -> Div {

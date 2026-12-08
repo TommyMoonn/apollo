@@ -92,8 +92,6 @@ pub(super) struct IconPack {
     pub(super) id: IconPackPreference,
     #[cfg(windows)]
     pub(super) label: &'static str,
-    #[cfg(windows)]
-    pub(super) variant: &'static str,
     source: &'static str,
     revision: &'static str,
     notice: &'static str,
@@ -107,8 +105,6 @@ static LUCIDE: IconPack = IconPack {
     id: IconPackPreference::Lucide,
     #[cfg(windows)]
     label: "Lucide",
-    #[cfg(windows)]
-    variant: "Default",
     source: "https://github.com/lucide-icons/lucide",
     revision: "0.468.0",
     notice: "Lucide and Feather in THIRD_PARTY_NOTICES.md",
@@ -141,8 +137,6 @@ static TABLER: IconPack = IconPack {
     id: IconPackPreference::Tabler,
     #[cfg(windows)]
     label: "Tabler",
-    #[cfg(windows)]
-    variant: "Outline",
     source: "https://github.com/tabler/tabler-icons",
     revision: "3.55.0 (Iconify blob fb7157659832a2d8bf44c6629d7a56592786c248)",
     notice: "Tabler in THIRD_PARTY_NOTICES.md",
@@ -178,8 +172,6 @@ static PHOSPHOR: IconPack = IconPack {
     id: IconPackPreference::Phosphor,
     #[cfg(windows)]
     label: "Phosphor",
-    #[cfg(windows)]
-    variant: "Regular",
     source: "https://github.com/phosphor-icons/core",
     revision: "2.1.1 (Iconify blob bcf0b7ebcc18a0a451e37fc884ca3166997ea690)",
     notice: "Phosphor in THIRD_PARTY_NOTICES.md",
@@ -215,8 +207,6 @@ static ICONOIR: IconPack = IconPack {
     id: IconPackPreference::Iconoir,
     #[cfg(windows)]
     label: "Iconoir",
-    #[cfg(windows)]
-    variant: "Outline",
     source: "https://github.com/iconoir-icons/iconoir",
     revision: "7.12.2 (Iconify blob a30c7ba9b5f16d55bfbbf14eefd72aa6922bccb1)",
     notice: "Iconoir in THIRD_PARTY_NOTICES.md",
@@ -252,8 +242,6 @@ static REICON: IconPack = IconPack {
     id: IconPackPreference::Reicon,
     #[cfg(windows)]
     label: "Reicon",
-    #[cfg(windows)]
-    variant: "Outline",
     source: "https://github.com/dqev/reicon",
     revision: "v1.5.0 (data blob 3642a7851b1093d21421f6294b3d002fa341ce67)",
     notice: "Reicon in THIRD_PARTY_NOTICES.md",
