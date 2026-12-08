@@ -42,7 +42,7 @@ Apollo includes original semantic-role mappings adapted from the following MIT-l
 | Palette | Upstream source | Copyright / attribution | License |
 | --- | --- | --- | --- |
 | Gruvbox Dark and Light | https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim | morhetz (Pavel Pertsev) | MIT/X11, as declared in the upstream README |
-| Catppuccin Mocha and Latte | https://github.com/catppuccin/palette/blob/main/palette.json | Copyright (c) 2021 Catppuccin | MIT |
+| Catppuccin Mocha, Macchiato, Frappé and Latte | https://github.com/catppuccin/palette/blob/main/palette.json | Copyright (c) 2021 Catppuccin | MIT |
 | Kanagawa Dragon and Lotus | https://github.com/rebelot/kanagawa.nvim/blob/master/lua/kanagawa/colors.lua | Copyright (c) 2021 Tommaso Laurenzi | MIT |
 | Rosé Pine and Dawn | https://github.com/rose-pine/rose-pine-palette/blob/main/palette.json | Copyright (c) mvllow | MIT |
 | Nord Dark and Light | https://www.nordtheme.com/docs/colors-and-palettes/ | Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de) | MIT |

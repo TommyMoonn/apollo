@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "catppuccin-frappe",
+  "name": "Catppuccin Frappé",
+  "author": "Catppuccin",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#303446",
+        "foreground": "#C6D0F5",
+        "secondary_foreground": "#B5BFE2",
+        "faint_foreground": "#838BA7",
+        "disabled_foreground": "#6E748F",
+        "control_surface": "#393D50",
+        "control_hover": "#41465A",
+        "control_pressed": "#4A4F64",
+        "popover": "#292C3C",
+        "accent": "#CA9EE6",
+        "accent_foreground": "#303446",
+        "accent_hover": "#CAA3E8",
+        "accent_pressed": "#C9A8E9",
+        "progress": "#CA9EE6",
+        "track": "#C6D0F5",
+        "border": "#C6D0F5",
+        "separator": "#C6D0F5",
+        "caption_separator": "#C6D0F5",
+        "selection": "#AB89C6",
+        "hover": "#C6D0F5",
+        "pressed": "#C6D0F5",
+        "destructive_border": "#E78284",
+        "status_positive": "#A6D189",
+        "status_negative": "#E78284",
+        "status_pending": "#E5C890",
+        "modal_scrim": "#000000"
+      }
+    }
+  }
+}

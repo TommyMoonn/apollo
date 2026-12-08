@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "id": "catppuccin-macchiato",
+  "name": "Catppuccin Macchiato",
+  "author": "Catppuccin",
+  "variants": {
+    "dark": {
+      "base": "dark",
+      "colors": {
+        "background": "#24273A",
+        "foreground": "#CAD3F5",
+        "secondary_foreground": "#B8C0E0",
+        "faint_foreground": "#8087A2",
+        "disabled_foreground": "#696E87",
+        "control_surface": "#363A4F",
+        "control_hover": "#3F4359",
+        "control_pressed": "#484C63",
+        "popover": "#1E2030",
+        "accent": "#C6A0F6",
+        "accent_foreground": "#24273A",
+        "accent_hover": "#C6A5F6",
+        "accent_pressed": "#C7AAF6",
+        "progress": "#C6A0F6",
+        "track": "#CAD3F5",
+        "border": "#CAD3F5",
+        "separator": "#CAD3F5",
+        "caption_separator": "#CAD3F5",
+        "selection": "#B391DF",
+        "hover": "#CAD3F5",
+        "pressed": "#CAD3F5",
+        "destructive_border": "#ED8796",
+        "status_positive": "#A6DA95",
+        "status_negative": "#ED8796",
+        "status_pending": "#EED49F",
+        "modal_scrim": "#000000"
+      }
+    }
+  }
+}

@@ -270,7 +270,7 @@ Use isolated temporary settings paths. Verify missing theme defaults to Dark, Da
 
 ## Appearance preview cards
 
-On Windows, verify theme, icon pack, corner radius and interface density cards display only their sample and title, without a reserved subtitle row. Check selected and keyboard-focused cards, long theme names and their tooltips, narrow layouts, horizontal theme scrolling and both system and explicit theme selection. Custom theme management retains its IDs and actions; the corner radius remains visible in the editable slider.
+On Windows, verify theme, icon pack, corner radius and interface density cards display only their sample and title, without a reserved subtitle row. Check idle, hovered, selected and keyboard-focused cards across every bundled theme (including all four Catppuccin variants) and custom themes. Hover must visibly tint the card without flattening the sample into its background; the selection border remains distinct. Check long theme names and their tooltips, narrow layouts, horizontal theme scrolling and both system and explicit theme selection. Custom theme management retains its IDs and actions; the corner radius remains visible in the editable slider.
 
 ## Settings numeric controls and section layout
 

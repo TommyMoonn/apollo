@@ -704,7 +704,7 @@ pub(super) fn preview_choice(
             palette.border()
         }))
         .p(ui_px(M.compact))
-        .bg(rgba(palette.control))
+        // Like other quiet choices, inherit the page until hovered.
         .child(thumbnail)
         .child(
             TextRole::Control
@@ -717,7 +717,7 @@ pub(super) fn preview_choice(
         card = card
             .tab_index(0)
             .cursor_pointer()
-            .hover(move |style| style.bg(rgba(palette.control_hover())))
+            .hover(move |style| style.bg(rgba(palette.hover())))
             .focus_visible(move |style| style.border_color(rgba(palette.foreground)))
             .on_click(click);
     }

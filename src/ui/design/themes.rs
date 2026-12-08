@@ -32,6 +32,8 @@ const BUNDLED_THEMES: &[(&str, &[u8])] = bundled_themes![
     ("gruvbox", "dark"),
     ("gruvbox", "light"),
     ("catppuccin", "mocha"),
+    ("catppuccin", "macchiato"),
+    ("catppuccin", "frappe"),
     ("catppuccin", "latte"),
     ("kanagawa", "dragon"),
     ("kanagawa", "lotus"),
@@ -632,7 +634,7 @@ mod tests {
                 .iter()
                 .filter(|entry| entry.dark.is_some())
                 .count(),
-            6
+            8
         );
         assert_eq!(
             themes
@@ -696,6 +698,38 @@ mod tests {
                 .iter()
                 .any(|entry| entry.name == "Shadow")
         );
+    }
+
+    #[test]
+    fn preview_choices_use_distinct_quiet_layers_in_every_bundled_theme() {
+        let themes = ResolvedThemes::load(&AppSettings::default(), None);
+        assert!(themes.warnings.is_empty(), "{:?}", themes.warnings);
+        for entry in themes.entries() {
+            for polarity in [ThemePolarity::Dark, ThemePolarity::Light] {
+                let Some(palette) = entry.palette(polarity) else {
+                    continue;
+                };
+                let idle = palette.background;
+                let hovered = composite(palette.hover(), idle);
+                let idle_sample = composite(palette.preview_sample_fill(), idle);
+                let hovered_sample = composite(palette.preview_sample_fill(), hovered);
+                let l = luminance;
+                let ordered = if polarity == ThemePolarity::Dark {
+                    l(idle) < l(hovered) && l(hovered) < l(hovered_sample)
+                } else {
+                    l(idle) > l(hovered) && l(hovered) > l(hovered_sample)
+                };
+                assert!(ordered, "{} {polarity:?}: flattened hover layers", entry.id);
+                assert_ne!(idle, idle_sample, "{}", entry.id);
+                for surface in [idle, hovered, idle_sample, hovered_sample] {
+                    assert!(
+                        contrast(palette.foreground, surface) >= 4.5,
+                        "{} {polarity:?}",
+                        entry.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]

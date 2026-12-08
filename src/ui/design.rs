@@ -375,6 +375,13 @@ impl Palette {
         self.hover
     }
 
+    /// Preview samples are quiet layers, not filled control interaction states.
+    /// The overlay remains visible over both an idle card and its hover wash.
+    #[cfg(any(windows, test))]
+    pub(super) const fn preview_sample_fill(self) -> u32 {
+        self.hover()
+    }
+
     pub const fn pressed(self) -> u32 {
         self.pressed
     }

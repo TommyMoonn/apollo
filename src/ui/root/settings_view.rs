@@ -204,7 +204,7 @@ fn preview_canvas(palette: Palette) -> Div {
         .relative()
         .overflow_hidden()
         .rounded(radius_px())
-        .bg(rgba(palette.control_hover()))
+        .bg(rgba(palette.preview_sample_fill()))
 }
 
 fn preview_stage(palette: Palette) -> Div {

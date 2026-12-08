@@ -5,7 +5,7 @@ These JSON files are Apollo adaptations of community color palettes. They use th
 | Dark | Light | Source |
 | --- | --- | --- |
 | Gruvbox Dark | Gruvbox Light | [Gruvbox](https://github.com/morhetz/gruvbox/blob/master/colors/gruvbox.vim) |
-| Catppuccin Mocha | Catppuccin Latte | [Catppuccin palette](https://github.com/catppuccin/palette/blob/main/palette.json) |
+| Catppuccin Mocha, Macchiato, Frappé | Catppuccin Latte | [Catppuccin palette](https://github.com/catppuccin/palette/blob/main/palette.json) |
 | Kanagawa Dragon | Kanagawa Lotus | [Kanagawa](https://github.com/rebelot/kanagawa.nvim/blob/master/lua/kanagawa/colors.lua) |
 | Rosé Pine | Rosé Pine Dawn | [Rosé Pine palette](https://github.com/rose-pine/rose-pine-palette/blob/main/palette.json) |
 | Nord Dark | Nord Light | [Nord palette](https://www.nordtheme.com/docs/colors-and-palettes/) |
