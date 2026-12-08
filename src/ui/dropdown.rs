@@ -55,7 +55,7 @@ pub(super) fn menu_option(
             .px(ui_px(M.compact - M.rule))
             .py(ui_px(M.tight - M.rule))
             .border(ui_px(M.rule))
-            .border_color(rgba(if selected { palette.border() } else { 0 }))
+            .border_color(rgba(0))
             .rounded(radius_px())
             .bg(rgba(if selected || highlighted {
                 selected_fill

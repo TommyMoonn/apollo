@@ -3817,20 +3817,25 @@ impl ApolloRoot {
         if before == mode {
             return;
         }
-        if before == BackgroundMode::Mica {
-            if let Err(error) = WindowOwner::from_window(window).and_then(native::clear_mica) {
-                eprintln!("Could not clear Mica backdrop: {error}");
-            }
-        } else if mode == BackgroundMode::Mica && before == BackgroundMode::Blurred {
-            // Remove the acrylic accent before applying a DWM material.
-            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        let result = native::transition_background(
+            before,
+            mode,
+            |mode| {
+                let appearance = match mode {
+                    BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
+                    BackgroundMode::Blurred => WindowBackgroundAppearance::Blurred,
+                    BackgroundMode::Mica => WindowBackgroundAppearance::MicaBackdrop,
+                };
+                window.set_background_appearance(appearance);
+            },
+            |previous| {
+                WindowOwner::from_window(window)
+                    .and_then(|owner| native::retire_background(owner, previous))
+            },
+        );
+        if let Err(error) = result {
+            eprintln!("Could not retire previous window backdrop: {error}");
         }
-        let appearance = match mode {
-            BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
-            BackgroundMode::Blurred => WindowBackgroundAppearance::Blurred,
-            BackgroundMode::Mica => WindowBackgroundAppearance::MicaBackdrop,
-        };
-        window.set_background_appearance(appearance);
         self.applied_background.set(mode);
     }
 

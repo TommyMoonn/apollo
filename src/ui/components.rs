@@ -223,11 +223,7 @@ impl<'a> Button<'a> {
                 .rounded(radius_px())
                 // The focused border replaces the idle border; compensate padding to preserve size.
                 .border(ui_px(M.rule))
-                .border_color(rgba(if quiet {
-                    if selected { palette.border() } else { 0 }
-                } else {
-                    border
-                }))
+                .border_color(rgba(if quiet { 0 } else { border }))
                 .bg(rgba(background))
                 .text_color(rgba(foreground))
                 .whitespace_nowrap(),

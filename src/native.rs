@@ -244,10 +244,42 @@ pub(crate) fn high_contrast_enabled() -> bool {
     ok && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
-/// GPUI's opaque and acrylic paths do not clear the DWM backdrop attribute.
-/// Clear it before leaving Mica so the two native material requests cannot overlap.
+/// Request the destination before retiring the independent outgoing material.
+/// GPUI's acrylic and DWM backdrop paths do not clear one another.
+#[cfg(any(windows, test))]
+pub(crate) fn transition_background(
+    previous: crate::settings::BackgroundMode,
+    next: crate::settings::BackgroundMode,
+    apply: impl FnOnce(crate::settings::BackgroundMode),
+    retire: impl FnOnce(crate::settings::BackgroundMode) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::settings::BackgroundMode::{Blurred, Mica};
+    if previous == next {
+        return Ok(());
+    }
+    apply(next);
+    if previous == Mica || (previous == Blurred && next == Mica) {
+        retire(previous)?;
+    }
+    Ok(())
+}
+
+/// Clear only the outgoing native material, without changing GPUI's render state.
 #[cfg(windows)]
-pub(crate) fn clear_mica(owner: WindowOwner) -> Result<(), String> {
+pub(crate) fn retire_background(
+    owner: WindowOwner,
+    previous: crate::settings::BackgroundMode,
+) -> Result<(), String> {
+    use crate::settings::BackgroundMode;
+    match previous {
+        BackgroundMode::Mica => clear_mica(owner),
+        BackgroundMode::Blurred => clear_acrylic(owner),
+        BackgroundMode::Opaque => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn clear_mica(owner: WindowOwner) -> Result<(), String> {
     use windows::Win32::{
         Foundation::HWND,
         Graphics::Dwm::{DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute},
@@ -262,6 +294,66 @@ pub(crate) fn clear_mica(owner: WindowOwner) -> Result<(), String> {
         )
     }
     .map_err(|error| error.to_string())
+}
+
+/// GPUI's Mica path sets a DWM attribute but does not retire the acrylic accent.
+/// Use the same Win32 accent-policy ABI as the pinned GPUI backend, without
+/// requesting an intermediate Opaque appearance through GPUI.
+#[cfg(windows)]
+fn clear_acrylic(owner: WindowOwner) -> Result<(), String> {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    };
+
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct CompositionAttributeData {
+        attribute: u32,
+        data: *mut std::ffi::c_void,
+        size: usize,
+    }
+
+    type SetCompositionAttribute =
+        unsafe extern "system" fn(HWND, *mut CompositionAttributeData) -> i32;
+
+    const WCA_ACCENT_POLICY: u32 = 0x13;
+    const ACCENT_DISABLED: u32 = 0;
+    let module = unsafe { GetModuleHandleW(windows_sys::w!("user32.dll")) };
+    if module.is_null() {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    let address =
+        unsafe { GetProcAddress(module, c"SetWindowCompositionAttribute".as_ptr().cast()) }
+            .ok_or_else(|| "SetWindowCompositionAttribute is unavailable".to_owned())?;
+    // The dynamically resolved User32 export has the ABI used by GPUI.
+    let set_attribute = unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, SetCompositionAttribute>(
+            address,
+        )
+    };
+    let mut policy = AccentPolicy {
+        state: ACCENT_DISABLED,
+        flags: 2,
+        gradient_color: 0,
+        animation_id: 0,
+    };
+    let mut data = CompositionAttributeData {
+        attribute: WCA_ACCENT_POLICY,
+        data: (&raw mut policy).cast(),
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    if unsafe { set_attribute(owner.native_handle() as HWND, &mut data) } == 0 {
+        return Err("SetWindowCompositionAttribute rejected accent cleanup".to_owned());
+    }
+    Ok(())
 }
 
 /// Release builds have no console, so also show recoverable startup errors natively.
@@ -451,6 +543,45 @@ pub(crate) fn set_always_on_top(owner: WindowOwner, enabled: bool) -> Result<(),
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backdrop_transition_requests_destination_before_retiring_source() {
+        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use std::cell::RefCell;
+
+        for (previous, next, retired) in [
+            (Opaque, Blurred, None),
+            (Opaque, Mica, None),
+            (Blurred, Mica, Some(Blurred)),
+            (Mica, Blurred, Some(Mica)),
+            (Mica, Opaque, Some(Mica)),
+            (Blurred, Opaque, None),
+            (Opaque, Opaque, None),
+            (Blurred, Blurred, None),
+            (Mica, Mica, None),
+        ] {
+            let calls = RefCell::new(Vec::new());
+            super::transition_background(
+                previous,
+                next,
+                |mode| calls.borrow_mut().push(("apply", mode)),
+                |mode| {
+                    calls.borrow_mut().push(("retire", mode));
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            let mut expected = Vec::new();
+            if previous != next {
+                expected.push(("apply", next));
+            }
+            if let Some(mode) = retired {
+                expected.push(("retire", mode));
+            }
+            assert_eq!(calls.into_inner(), expected, "{previous:?} -> {next:?}");
+        }
+    }
+
     #[test]
     fn output_actions_validate_at_activation_and_keep_the_published_file() {
         use super::OutputAction;
