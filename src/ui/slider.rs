@@ -244,18 +244,21 @@ mod view {
 
     const TRACK_WIDTH: f32 = 148.;
 
-    // All appearance sliders reserve the same track, three-digit editor and
-    // unit slot at the effective font size. Unit changes cannot move the track.
+    // All appearance sliders have the same track and editor widths. The unit
+    // uses its own measured width so the visible control is right-aligned.
     fn editor_width(window: &Window) -> Pixels {
         components::number_editor_width(window)
     }
 
-    fn unit_width(window: &Window) -> Pixels {
-        components::number_unit_width(window, &["px", "%"])
+    fn width_for_unit(window: &Window, unit: &str) -> Pixels {
+        ui_px(TRACK_WIDTH + 2. * M.tight)
+            + editor_width(window)
+            + components::number_unit_width(window, unit)
     }
 
+    /// Reserve enough space for the widest supported appearance slider.
     pub(in crate::ui) fn control_width(window: &Window) -> Pixels {
-        ui_px(TRACK_WIDTH + 2. * M.tight) + editor_width(window) + unit_width(window)
+        width_for_unit(window, "px").max(width_for_unit(window, "%"))
     }
 
     impl Render for Slider {
@@ -385,7 +388,7 @@ mod view {
                 .flex()
                 .items_center()
                 .gap(ui_px(M.tight))
-                .w(control_width(window))
+                .w(width_for_unit(window, self.unit))
                 .max_w_full()
                 .min_w_0()
                 .child(div().flex_1().min_w_0().child(track))
@@ -393,7 +396,6 @@ mod view {
                     components::number_with_unit(
                         div().w(editor_width(window)).child(self.input.clone()),
                         self.unit,
-                        unit_width(window),
                         palette,
                         window,
                     )

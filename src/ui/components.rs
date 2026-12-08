@@ -420,19 +420,15 @@ pub(super) fn number_editor_width(window: &Window) -> Pixels {
     )
 }
 
-/// Shared numeric unit column. Reserve the widest unit in the group so the
-/// control bodies line up. Units start at the same compact gap after the editor;
-/// any unused column space stays after the unit, not between it and the editor.
-pub(super) fn number_unit_width(window: &Window, units: &[&str]) -> Pixels {
-    units.iter().fold(px(0.), |width, unit| {
-        width.max(text_width(window.text_system(), TextRole::Control, unit))
-    })
+/// Measure only the displayed unit so the complete control ends flush with
+/// its row. The editor width and the gap do not depend on the unit length.
+pub(super) fn number_unit_width(window: &Window, unit: &str) -> Pixels {
+    text_width(window.text_system(), TextRole::Control, unit)
 }
 
 pub(super) fn number_with_unit(
     control: impl IntoElement,
     unit: &'static str,
-    unit_width: Pixels,
     palette: Palette,
     window: &Window,
 ) -> Div {
@@ -444,7 +440,8 @@ pub(super) fn number_with_unit(
         .child(
             TextRole::Control
                 .apply(div())
-                .w(unit_width)
+                .w(number_unit_width(window, unit))
+                .flex_shrink_0()
                 .text_left()
                 .relative()
                 .top(control_text_offset(window))

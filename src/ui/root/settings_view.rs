@@ -1180,13 +1180,7 @@ impl ApolloRoot {
             preference_row(
                 preference_range_label(label, spec, palette),
                 None,
-                components::number_with_unit(
-                    input.clone(),
-                    spec.unit,
-                    components::number_unit_width(window, &["px", "%"]),
-                    palette,
-                    window,
-                ),
+                components::number_with_unit(input.clone(), spec.unit, palette, window),
                 palette,
             )
         };

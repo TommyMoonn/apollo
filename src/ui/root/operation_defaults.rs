@@ -109,24 +109,6 @@ fn number_fields(prefs: AudioMixDefaults) -> [(&'static str, NumberSpec, i16); 4
     ]
 }
 
-fn numeric_control(
-    input: impl IntoElement,
-    unit: &'static str,
-    palette: Palette,
-    window: &Window,
-) -> Div {
-    components::number_with_unit(
-        input,
-        unit,
-        components::number_unit_width(
-            window,
-            &["dB", "LUFS", "dBTP", "LU", "px", "CRF", "CQ", "frames"],
-        ),
-        palette,
-        window,
-    )
-}
-
 impl ApolloRoot {
     fn change_operation_defaults(
         &mut self,
@@ -409,7 +391,7 @@ impl ApolloRoot {
             .child(preference_row(
                 preference_range_label(fields[0].0, fields[0].1, palette),
                 None,
-                numeric_control(
+                components::number_with_unit(
                     controls.numbers[0].0.clone(),
                     fields[0].1.unit,
                     palette,
@@ -434,7 +416,7 @@ impl ApolloRoot {
                         3 => Some("Target dynamic range of the mix."),
                         _ => None,
                     },
-                    numeric_control(
+                    components::number_with_unit(
                         controls.numbers[index].0.clone(),
                         spec.unit,
                         palette,
@@ -772,7 +754,7 @@ impl ApolloRoot {
                         palette,
                     ),
                     hint,
-                    numeric_control(stepper, "px", palette, window),
+                    components::number_with_unit(stepper, "px", palette, window),
                     palette,
                 ));
             }
@@ -812,7 +794,12 @@ impl ApolloRoot {
                         palette,
                     ),
                     Some("Lower values favor quality, usually increasing file size."),
-                    numeric_control(input.clone(), quality_spec(nvenc).unit, palette, window),
+                    components::number_with_unit(
+                        input.clone(),
+                        quality_spec(nvenc).unit,
+                        palette,
+                        window,
+                    ),
                     palette,
                 ));
             }
@@ -948,7 +935,7 @@ impl ApolloRoot {
             .child(preference_row(
                 preference_range_label("Default frame step", FRAME_STEP_SPEC, palette),
                 Some("Navigation only; does not change captured frames."),
-                numeric_control(input, FRAME_STEP_SPEC.unit, palette, window),
+                components::number_with_unit(input, FRAME_STEP_SPEC.unit, palette, window),
                 palette,
             ))
     }
@@ -1032,7 +1019,6 @@ impl ApolloRoot {
                         .w(ui_px(70.).max(components::number_editor_width(window)))
                         .child(input.clone()),
                     GAIN_SPEC.unit,
-                    components::number_unit_width(window, &[GAIN_SPEC.unit]),
                     palette,
                     window,
                 ),
