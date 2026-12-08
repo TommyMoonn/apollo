@@ -244,6 +244,90 @@ pub(crate) fn high_contrast_enabled() -> bool {
     ok && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
+/// Native material ownership is separate from the saved appearance preference
+/// only while an opaque replacement frame is being presented. In particular,
+/// an opaque window must not keep an unused backdrop installed.
+#[cfg(any(windows, test))]
+pub(crate) struct BackdropLifecycle {
+    applied: crate::settings::BackgroundMode,
+    release: Option<ReleasePhase>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReleasePhase {
+    AwaitingOpaqueFrame,
+    AwaitingPresentation,
+}
+
+#[cfg(any(windows, test))]
+impl Default for BackdropLifecycle {
+    fn default() -> Self {
+        Self {
+            applied: crate::settings::BackgroundMode::Opaque,
+            release: None,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl BackdropLifecycle {
+    pub(crate) fn reconcile(
+        &mut self,
+        desired: crate::settings::BackgroundMode,
+        apply: impl FnOnce(
+            crate::settings::BackgroundMode,
+            crate::settings::BackgroundMode,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use crate::settings::BackgroundMode::Opaque;
+        if self.applied == desired {
+            self.release = None;
+        } else if desired == Opaque {
+            // The old presented frame can still contain alpha. Ask the view
+            // to submit its fully opaque backing before retiring the material.
+            self.release
+                .get_or_insert(ReleasePhase::AwaitingOpaqueFrame);
+        } else {
+            apply(self.applied, desired)?;
+            self.applied = desired;
+            self.release = None;
+        }
+        Ok(())
+    }
+
+    /// Called from rendering the opaque replacement frame, not its input event.
+    /// GPUI's next-frame callback runs after that frame's draw/present sequence.
+    pub(crate) fn schedule_release_after_opaque_frame(&mut self) -> bool {
+        if self.release == Some(ReleasePhase::AwaitingOpaqueFrame) {
+            self.release = Some(ReleasePhase::AwaitingPresentation);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn release_after_frame(
+        &mut self,
+        desired: crate::settings::BackgroundMode,
+        apply: impl FnOnce(
+            crate::settings::BackgroundMode,
+            crate::settings::BackgroundMode,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use crate::settings::BackgroundMode::Opaque;
+        if desired != Opaque || self.release != Some(ReleasePhase::AwaitingPresentation) {
+            return Ok(());
+        }
+        // Do not retry continuously if a native request fails. Keep the actual
+        // applied state so a subsequent preference reconciliation can retry.
+        self.release = None;
+        apply(self.applied, Opaque)?;
+        self.applied = Opaque;
+        Ok(())
+    }
+}
+
 /// Keep the GPUI render target transparent while switching system materials.
 /// On build 22621+, both materials are values of one DWM attribute. Mixing
 /// legacy accent and DWM APIs can expose the unfiltered desktop during cleanup.
@@ -264,8 +348,11 @@ pub(crate) fn transition_background(
         return Ok(());
     }
     if previous == Opaque {
-        // GPUI exposes no render-only transparency setter. Its Mica mode
-        // enables the same alpha clear as Blur without creating an accent.
+        // Compatibility bridge for the pinned GPUI Windows backend: its
+        // Mica mode selects the alpha clear and uses DWM rather than legacy
+        // accent. The requested DWM material is then applied while the last
+        // frame is still opaque. Remove this bridge when GPUI owns all three
+        // modern DWM modes itself.
         set_renderer(Mica);
         if let Err(error) = set_system(next) {
             set_renderer(Opaque);
@@ -274,11 +361,57 @@ pub(crate) fn transition_background(
         }
     } else {
         // A material-to-material switch is exactly one compositor request.
-        // Do not reset the renderer or clear either material in between.
+        // Do not change GPUI's alpha-clear mode or clear either material.
         set_system(next)?;
         if next == Opaque {
             set_renderer(Opaque);
         }
+    }
+    Ok(())
+}
+
+/// Apply a native material change at the frame boundary selected by the root.
+/// GPUI owns the render clear mode, while the modern DWM API owns both materials.
+#[cfg(windows)]
+pub(crate) fn apply_window_background(
+    window: &gpui::Window,
+    previous: crate::settings::BackgroundMode,
+    next: crate::settings::BackgroundMode,
+    system_backdrops: bool,
+) -> Result<(), String> {
+    use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+    use gpui::WindowBackgroundAppearance;
+    use windows::Win32::Graphics::Dwm::DwmFlush;
+
+    if next == Opaque && previous != Opaque {
+        // The opaque frame has been submitted. Wait for queued DirectX work
+        // before removing the backdrop; an input-event delay cannot establish
+        // this ordering. This is a one-off barrier, not a per-frame operation.
+        unsafe { DwmFlush() }
+            .map_err(|error| format!("Could not synchronize the opaque frame: {error}"))?;
+    }
+    transition_background(
+        previous,
+        next,
+        system_backdrops,
+        |mode| {
+            let appearance = match mode {
+                Opaque => WindowBackgroundAppearance::Opaque,
+                Blurred => WindowBackgroundAppearance::Blurred,
+                Mica => WindowBackgroundAppearance::MicaBackdrop,
+            };
+            window.set_background_appearance(appearance);
+        },
+        |mode| WindowOwner::from_window(window).and_then(|owner| set_system_backdrop(owner, mode)),
+    )?;
+    // The existing frame is opaque (or this is startup). Install the
+    // material before drawing translucent pixels. Flush queued work once;
+    // DwmFlush is not an acknowledgement of material appearance.
+    if previous == Opaque
+        && next != Opaque
+        && let Err(error) = unsafe { DwmFlush() }
+    {
+        eprintln!("Could not synchronize the new window backdrop: {error}");
     }
     Ok(())
 }
@@ -539,6 +672,105 @@ mod tests {
             .unwrap();
             assert_eq!(calls.into_inner(), expected, "{previous:?} -> {next:?}");
         }
+    }
+
+    #[test]
+    fn opaque_windows_only_release_backdrops_after_the_replacement_frame() {
+        use super::BackdropLifecycle;
+        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use std::cell::RefCell;
+
+        for material in [Blurred, Mica] {
+            let mut lifecycle = BackdropLifecycle::default();
+            let calls = RefCell::new(Vec::new());
+            let apply = |previous, next| {
+                calls.borrow_mut().push((previous, next));
+                Ok(())
+            };
+
+            lifecycle.reconcile(Opaque, apply).unwrap();
+            assert!(!lifecycle.schedule_release_after_opaque_frame());
+            assert!(
+                calls.borrow().is_empty(),
+                "opaque startup must not install a material"
+            );
+
+            lifecycle.reconcile(material, apply).unwrap();
+            assert_eq!(*calls.borrow(), [(Opaque, material)]);
+            lifecycle.reconcile(Opaque, apply).unwrap();
+            // Even a callback before the opaque frame is rendered must not
+            // retire the material or expose the previous translucent frame.
+            lifecycle.release_after_frame(Opaque, apply).unwrap();
+            assert_eq!(*calls.borrow(), [(Opaque, material)]);
+            assert!(lifecycle.schedule_release_after_opaque_frame());
+            assert!(!lifecycle.schedule_release_after_opaque_frame());
+            lifecycle.release_after_frame(Opaque, apply).unwrap();
+            assert_eq!(*calls.borrow(), [(Opaque, material), (material, Opaque)]);
+            lifecycle.reconcile(Opaque, apply).unwrap();
+            assert!(!lifecycle.schedule_release_after_opaque_frame());
+
+            // Re-enabling after release requires a real material request.
+            lifecycle.reconcile(material, apply).unwrap();
+            assert_eq!(calls.borrow().last(), Some(&(Opaque, material)));
+        }
+    }
+
+    #[test]
+    fn reenable_supersedes_pending_backdrop_release() {
+        use super::BackdropLifecycle;
+        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use std::cell::RefCell;
+
+        let mut lifecycle = BackdropLifecycle::default();
+        let calls = RefCell::new(Vec::new());
+        let apply = |previous, next| {
+            calls.borrow_mut().push((previous, next));
+            Ok(())
+        };
+        lifecycle.reconcile(Blurred, apply).unwrap();
+        lifecycle.reconcile(Opaque, apply).unwrap();
+        assert!(lifecycle.schedule_release_after_opaque_frame());
+        lifecycle.reconcile(Mica, apply).unwrap();
+        lifecycle.release_after_frame(Mica, apply).unwrap();
+        assert_eq!(*calls.borrow(), [(Opaque, Blurred), (Blurred, Mica)]);
+
+        // An earlier callback cannot retire the newer material before its
+        // own opaque replacement frame has been rendered.
+        lifecycle.reconcile(Opaque, apply).unwrap();
+        lifecycle.release_after_frame(Opaque, apply).unwrap();
+        assert_eq!(*calls.borrow(), [(Opaque, Blurred), (Blurred, Mica)]);
+        assert!(lifecycle.schedule_release_after_opaque_frame());
+        lifecycle.release_after_frame(Opaque, apply).unwrap();
+        assert_eq!(calls.borrow().last(), Some(&(Mica, Opaque)));
+    }
+
+    #[test]
+    fn failed_release_preserves_applied_material_for_explicit_retry() {
+        use super::BackdropLifecycle;
+        use crate::settings::BackgroundMode::{Blurred, Opaque};
+
+        let mut lifecycle = BackdropLifecycle::default();
+        lifecycle.reconcile(Blurred, |_, _| Ok(())).unwrap();
+        lifecycle.reconcile(Opaque, |_, _| unreachable!()).unwrap();
+        assert!(lifecycle.schedule_release_after_opaque_frame());
+        assert!(
+            lifecycle
+                .release_after_frame(Opaque, |_, _| Err("unavailable".into()))
+                .is_err()
+        );
+        assert!(
+            !lifecycle.schedule_release_after_opaque_frame(),
+            "no continuous native retries"
+        );
+        lifecycle.reconcile(Opaque, |_, _| unreachable!()).unwrap();
+        assert!(lifecycle.schedule_release_after_opaque_frame());
+        lifecycle
+            .release_after_frame(Opaque, |previous, next| {
+                assert_eq!((previous, next), (Blurred, Opaque));
+                Ok(())
+            })
+            .unwrap();
+        assert!(!lifecycle.schedule_release_after_opaque_frame());
     }
 
     #[test]

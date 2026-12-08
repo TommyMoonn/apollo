@@ -288,7 +288,7 @@ struct ApolloRoot {
     translucency_dependents_focus: FocusHandle,
     // The native renderer does not acknowledge transparency requests.
     window_capabilities: settings::WindowCapabilities,
-    applied_background: Cell<settings::BackgroundMode>,
+    backdrop_lifecycle: native::BackdropLifecycle,
     exit: ExitState,
     wake: async_channel::Sender<()>,
     progress_wake: MediaProgressWakeOwner,
@@ -588,7 +588,7 @@ impl ApolloRoot {
                 mica: native::mica_available(),
                 high_contrast: native::high_contrast_enabled(),
             },
-            applied_background: Cell::new(settings::BackgroundMode::Opaque),
+            backdrop_lifecycle: native::BackdropLifecycle::default(),
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -3814,36 +3814,42 @@ impl ApolloRoot {
             .effective_contrast(self.window_capabilities)
     }
 
-    fn apply_window_background(&self, window: &Window) -> bool {
-        use settings::BackgroundMode;
+    fn apply_window_background(&mut self, window: &Window) -> bool {
         let mode = self.window_background().mode;
-        let before = self.applied_background.get();
-        if before == mode {
-            return true;
-        }
-        let result = native::transition_background(
-            before,
-            mode,
-            self.window_capabilities.mica,
-            |mode| {
-                let appearance = match mode {
-                    BackgroundMode::Opaque => WindowBackgroundAppearance::Opaque,
-                    BackgroundMode::Blurred => WindowBackgroundAppearance::Blurred,
-                    BackgroundMode::Mica => WindowBackgroundAppearance::MicaBackdrop,
-                };
-                window.set_background_appearance(appearance);
-            },
-            |mode| {
-                WindowOwner::from_window(window)
-                    .and_then(|owner| native::set_system_backdrop(owner, mode))
-            },
-        );
-        if let Err(error) = result {
+        let system_backdrops = self.window_capabilities.mica;
+        if let Err(error) = self.backdrop_lifecycle.reconcile(mode, |previous, next| {
+            native::apply_window_background(window, previous, next, system_backdrops)
+        }) {
             eprintln!("Could not change window backdrop: {error}");
             return false;
         }
-        self.applied_background.set(mode);
         true
+    }
+
+    fn release_window_backdrop_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_background().mode != settings::BackgroundMode::Opaque
+            || !self
+                .backdrop_lifecycle
+                .schedule_release_after_opaque_frame()
+        {
+            return;
+        }
+        // Schedule from render, after selecting an opaque workspace backing,
+        // not from the switch event. Pinned GPUI presents that frame before
+        // invoking the next-frame callback. The native adapter synchronizes
+        // its submission before retiring the old material.
+        cx.on_next_frame(window, |root, window, _| {
+            let desired = root.window_background().mode;
+            let system_backdrops = root.window_capabilities.mica;
+            if let Err(error) =
+                root.backdrop_lifecycle
+                    .release_after_frame(desired, |previous, next| {
+                        native::apply_window_background(window, previous, next, system_backdrops)
+                    })
+            {
+                eprintln!("Could not release window backdrop: {error}");
+            }
+        });
     }
 
     fn restore_translucency_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3965,7 +3971,11 @@ impl ApolloRoot {
             self.restore_translucency_focus(window, cx);
             self.persist_settings();
         }
-        self.apply_window_background(window);
+        if !self.apply_window_background(window) {
+            // A failed native activation must not expose an unfiltered desktop.
+            self.window_capabilities.composition = false;
+            self.apply_window_background(window);
+        }
         window.refresh();
         cx.notify();
     }
@@ -4429,6 +4439,7 @@ impl Render for ApolloRoot {
             }
             self.scroll_surface = Some(scroll_surface);
         }
+        self.release_window_backdrop_after_frame(window, cx);
         let opacity = self.window_background().opacity;
         let palette = self
             .themes
