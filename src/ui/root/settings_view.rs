@@ -279,35 +279,32 @@ fn preview_wallpaper() -> Div {
 }
 
 fn preview_rear_window(softened: bool) -> Div {
-    let window = div()
+    // Keep the rear panel inside the sample's horizontal bounds. Only a small
+    // rounded lip is exposed above it, rather than a bright L-shaped slab.
+    let panel = div()
         .absolute()
-        .left(relative(0.025))
-        .top(relative(0.035))
-        .w(relative(0.52))
-        .h(relative(0.66))
-        .rounded(ui_px(10.));
+        .left(relative(0.18))
+        .top(ui_px(8.))
+        .w(relative(0.34))
+        .h(relative(0.42))
+        .rounded(ui_px(12.));
     if softened {
-        // Match the rear window's geometry and approximate its average tone,
-        // using the shadow shader for a diffuse silhouette rather than a live blur pass.
-        window.shadow(vec![
-            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0xb0b0b0ff).into())
+        // The same panel becomes a diffuse silhouette inside Acrylic.
+        panel.shadow(vec![
+            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0x969696ff).into())
                 .blur_radius(ui_px(18.)),
         ])
     } else {
-        window
+        panel
             .shadow(vec![
-                BoxShadow::new(gpui::px(0.), ui_px(3.), rgba(0x00000060).into())
-                    .blur_radius(ui_px(12.)),
+                BoxShadow::new(gpui::px(0.), ui_px(2.), rgba(0x00000040).into())
+                    .blur_radius(ui_px(10.)),
             ])
-            .overflow_hidden()
             .bg(linear_gradient(
                 180.,
-                linear_color_stop(rgba(0xb8b8b8ff), 0.),
-                linear_color_stop(rgba(0xa0a0a0ff), 1.),
+                linear_color_stop(rgba(0xa4a4a4ff), 0.),
+                linear_color_stop(rgba(0x888888ff), 1.),
             ))
-            .border(ui_px(M.rule))
-            .border_color(rgba(0xffffff30))
-            .child(div().h(ui_px(13.)).bg(rgba(0xffffff16)))
     }
 }
 
@@ -369,66 +366,17 @@ fn window_preview(
         .flex_col()
         .flex_auto()
         .min_w_0()
+        .justify_center()
+        .gap(ui_px(M.compact))
+        .p(ui_px(M.related))
         .overflow_hidden()
         .rounded(radius_px())
         .border(ui_px(M.rule))
         .border_color(rgba(palette.border()))
         .bg(rgba(palette.workspace_background(background.opacity)))
         .text_color(rgba(palette.foreground))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_px(M.compact))
-                .px(ui_px(M.related))
-                .py(ui_px(M.compact))
-                .border_b(ui_px(M.rule))
-                .border_color(rgba(palette.separator()))
-                .child(TextRole::Control.apply(div()).child("Apollo"))
-                .child(
-                    TextRole::Secondary
-                        .apply(div())
-                        .text_color(rgba(palette.secondary()))
-                        .truncate()
-                        .child(label),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .justify_center()
-                .gap(ui_px(M.compact))
-                .p(ui_px(M.related))
-                .child(sample_control("clip.mkv", false))
-                .child(sample_control("MP4", true))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(ui_px(M.compact))
-                        .child(
-                            div()
-                                .w(relative(0.34))
-                                .h(ui_px(4.))
-                                .rounded(radius_px())
-                                .bg(rgba(palette.track())),
-                        )
-                        .child(
-                            TextRole::Control
-                                .apply(div())
-                                .px(ui_px(M.compact))
-                                .py(ui_px(M.tight))
-                                .rounded(radius_px())
-                                .bg(rgba(palette.primary))
-                                .text_color(rgba(palette.primary_foreground))
-                                .child("Queue"),
-                        ),
-                ),
-        );
+        .child(sample_control("clip.mkv", false))
+        .child(sample_control("MP4", true));
     div()
         .id("window-preview")
         .role(gpui::Role::Image)
