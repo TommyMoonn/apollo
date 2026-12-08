@@ -264,6 +264,8 @@ struct ApolloRoot {
     settings_dirty: bool,
     typeface_picker: gpui::Entity<TypefacePicker>,
     _typeface_subscription: Subscription,
+    default_operation_dropdown: gpui::Entity<super::dropdown::Dropdown>,
+    _default_operation_subscription: Subscription,
     font_size_input: gpui::Entity<super::text_input::TextInput>,
     _font_size_subscription: Subscription,
     ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
@@ -398,6 +400,23 @@ impl ApolloRoot {
                 root.set_typeface_preference(&selected.0, window, cx);
             },
         );
+        let default_operation_dropdown = cx.new(|cx| {
+            super::dropdown::Dropdown::new(
+                "Default operation",
+                &settings_view::DEFAULT_OPERATION_LABELS,
+                settings_view::default_operation_index(preferences.interface.default_operation),
+                cx,
+            )
+        });
+        let default_operation_subscription = cx.subscribe_in(
+            &default_operation_dropdown,
+            window,
+            |root, _, selected: &super::dropdown::Selected, _, cx| {
+                if let Some(&value) = settings_view::DEFAULT_OPERATIONS.get(selected.0) {
+                    root.change_interface(|preferences| preferences.default_operation = value, cx);
+                }
+            },
+        );
         let core = Application::with_settings(preferences);
         let dialog_wake = wake.clone();
         let file_dialog = FileDialogOwner::new(
@@ -451,6 +470,8 @@ impl ApolloRoot {
             settings_dirty: false,
             typeface_picker,
             _typeface_subscription: typeface_subscription,
+            default_operation_dropdown,
+            _default_operation_subscription: default_operation_subscription,
             font_size_input,
             _font_size_subscription: font_size_subscription,
             ui_zoom_input,
@@ -1292,7 +1313,13 @@ impl ApolloRoot {
                     .w(gain_width)
                     .flex_shrink_0()
                     .child(div().flex_1().min_w_0().child(track.gain.clone()))
-                    .child(TextRole::Secondary.apply(div()).flex_shrink_0().child("dB"));
+                    .child(
+                        TextRole::Secondary
+                            .apply(div())
+                            .text_color(rgba(palette.secondary()))
+                            .flex_shrink_0()
+                            .child("dB"),
+                    );
                 div()
                     .id(("audio-track", id as usize))
                     .flex()
@@ -1494,6 +1521,7 @@ impl ApolloRoot {
                                                 })
                                                 .fold(ui_px(0.), |a, b| a.max(b)),
                                         ))
+                                        .text_color(rgba(palette.secondary()))
                                         .child(field.spec.unit),
                                 ),
                         ),
@@ -1905,6 +1933,7 @@ impl ApolloRoot {
                             TextRole::Control,
                             unit,
                         )))
+                        .text_color(rgba(palette.secondary()))
                         .child(unit),
                 );
         } else {
@@ -4229,6 +4258,8 @@ impl Render for ApolloRoot {
         if !matches!(route, NavigationState::Settings { .. }) || self.exit != ExitState::Open {
             self.typeface_picker
                 .update(cx, |picker, cx| picker.close(cx));
+            self.default_operation_dropdown
+                .update(cx, |dropdown, cx| dropdown.close(cx));
         }
         let landing = route == NavigationState::NoSource;
         let landing_error = landing

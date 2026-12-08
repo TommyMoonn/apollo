@@ -41,7 +41,13 @@ impl SettingsPage {
     }
 }
 
-fn preference_row(label: &'static str, control: impl IntoElement) -> Div {
+/// Keep explanatory copy attached to its label, not as a separate form row.
+fn preference_row(
+    label: &'static str,
+    description: Option<&'static str>,
+    control: impl IntoElement,
+    palette: Palette,
+) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -50,8 +56,50 @@ fn preference_row(label: &'static str, control: impl IntoElement) -> Div {
         .items_center()
         .justify_between()
         .gap(ui_px(M.related))
-        .child(TextRole::Body.apply(div()).child(label))
-        .child(control)
+        .min_h(ui_px(M.row_height))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(ui_px(M.header_identity_min_width))
+                .max_w_full()
+                .gap(ui_px(M.tight))
+                .child(TextRole::Body.apply(div()).child(label))
+                .children(description.map(|text| {
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .whitespace_normal()
+                        .child(text)
+                })),
+        )
+        .child(div().flex_shrink_0().max_w_full().ml_auto().child(control))
+}
+
+// One ordered mapping for the dropdown labels, selected index and events.
+pub(super) const DEFAULT_OPERATIONS: [DefaultOperation; 6] = [
+    DefaultOperation::AudioMix,
+    DefaultOperation::VideoUpscale,
+    DefaultOperation::Remux,
+    DefaultOperation::AudioExtract,
+    DefaultOperation::FrameCapture,
+    DefaultOperation::LastUsed,
+];
+pub(super) const DEFAULT_OPERATION_LABELS: [&str; 6] = [
+    "Audio Mix",
+    "Upscale",
+    "Remux",
+    "Audio Extract",
+    "Frame Capture",
+    "Last used",
+];
+
+pub(super) fn default_operation_index(operation: DefaultOperation) -> usize {
+    DEFAULT_OPERATIONS
+        .iter()
+        .position(|value| *value == operation)
+        .expect("all default operations have a dropdown option")
 }
 
 fn section(label: &'static str) -> Div {
@@ -439,6 +487,8 @@ impl ApolloRoot {
                     if root.can_navigate() {
                         root.typeface_picker
                             .update(cx, |picker, cx| picker.close(cx));
+                        root.default_operation_dropdown
+                            .update(cx, |dropdown, cx| dropdown.close(cx));
                         if root.settings_page == SettingsPage::Appearance
                             && page != root.settings_page
                         {
@@ -560,21 +610,14 @@ impl ApolloRoot {
             (palette, window),
             cx,
         );
-        let operation = self.interface_choices(
-            "default-operation",
-            [
-                (DefaultOperation::AudioMix, "Audio Mix"),
-                (DefaultOperation::VideoUpscale, "Upscale"),
-                (DefaultOperation::Remux, "Remux"),
-                (DefaultOperation::AudioExtract, "Audio Extract"),
-                (DefaultOperation::FrameCapture, "Frame Capture"),
-                (DefaultOperation::LastUsed, "Last used"),
-            ],
-            preferences.default_operation,
-            |p, value| p.default_operation = value,
-            (palette, window),
-            cx,
-        );
+        self.default_operation_dropdown.update(cx, |dropdown, cx| {
+            dropdown.sync(
+                default_operation_index(preferences.default_operation),
+                self.can_navigate(),
+                palette,
+                cx,
+            );
+        });
         let tooltips = self.interface_choices(
             "help-tooltips",
             [
@@ -613,19 +656,49 @@ impl ApolloRoot {
             },
             palette,
         );
-        div().flex().flex_col().w_full().min_w_0().gap(ui_px(M.section))
-            .child(components::section_header("Interface", [reset.render(palette, window)]))
-            .child(section("Navigation")
-                .child(preference_row("Startup view", startup))
-                .child(components::inline_message("Applies on the next launch. No source or queue is restored.", palette))
-                .child(TextRole::Body.apply(div()).child("Default operation"))
-                .child(operation)
-                .child(components::inline_message("Applies when starting a source workspace or batch. Replacing a source in an open workspace keeps its operation.", palette))
-                .child(preference_row("Show operation icons", icons)))
-            .child(section("Presentation")
-                .child(preference_row("Help tooltips", tooltips))
-                .child(components::inline_message("Reduced hides redundant help. Off also hides optional hints; errors, full paths and icon labels remain available.", palette))
-                .child(preference_row("Show source metadata", metadata)))
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.section))
+            .child(
+                section("Navigation")
+                    .child(preference_row(
+                        "Startup view",
+                        Some("Next launch only; no files or jobs are restored."),
+                        startup,
+                        palette,
+                    ))
+                    .child(preference_row(
+                        "Default operation",
+                        Some("For new workspaces and batches."),
+                        self.default_operation_dropdown.clone(),
+                        palette,
+                    )),
+            )
+            .child(
+                section("Presentation")
+                    .child(preference_row("Show operation icons", None, icons, palette))
+                    .child(preference_row(
+                        "Help tooltips",
+                        Some("Reduced hides redundant hints. Off hides optional help."),
+                        tooltips,
+                        palette,
+                    ))
+                    .child(preference_row(
+                        "Show source metadata",
+                        None,
+                        metadata,
+                        palette,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(reset.render(palette, window)),
+            )
     }
 
     pub(super) fn settings_surface(
@@ -693,6 +766,7 @@ impl ApolloRoot {
                                 .flex_shrink_0()
                                 .relative()
                                 .top(components::control_text_offset(window))
+                                .text_color(rgba(palette.secondary()))
                                 .child(spec.unit),
                         ),
                 )

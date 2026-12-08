@@ -123,11 +123,27 @@ impl Palette {
             return self;
         }
         if self.polarity == ThemePolarity::Dark {
-            self.secondary = if self.secondary == Self::DARK.secondary {
-                mix_rgb(self.background, self.foreground, 0.96)
+            // Keep secondary ink visibly quieter than foreground on glass.
+            // Resolve alpha against the theme backing first; only strengthen
+            // it when the brightest possible desktop reduces normal contrast.
+            let ink = composite(self.secondary, self.background);
+            let backing = composite(self.workspace_background(opacity), 0xffffffff);
+            self.secondary = if contrast(ink, backing) >= 4.5 {
+                ink
             } else {
-                // Strengthen secondary ink over glass without replacing a custom tint.
-                mix_rgb(self.secondary | 255, self.foreground, 0.25)
+                // Find the smallest readable blend towards the theme's own
+                // foreground, retaining the custom hue where possible.
+                let mut low = 0.;
+                let mut high = 1.;
+                for _ in 0..8 {
+                    let mid = (low + high) / 2.;
+                    if contrast(mix_rgb(ink, self.foreground, mid), backing) >= 4.5 {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+                mix_rgb(ink, self.foreground, high)
             };
             return self;
         }
@@ -1393,6 +1409,26 @@ mod tests {
                 assert!(contrast(palette.secondary(), backing) >= 4.5);
             }
         }
+    }
+
+    #[test]
+    fn dark_glass_keeps_secondary_ink_muted_until_backdrop_requires_more_contrast() {
+        let base = Palette::DARK;
+        let opaque_ink = composite(base.secondary(), base.background);
+        for opacity in crate::settings::MIN_WINDOW_OPACITY..100 {
+            let palette = base.for_window_opacity(opacity);
+            assert_ne!(palette.secondary(), palette.foreground);
+            let bright_backing = composite(palette.workspace_background(opacity), 0xffffffff);
+            let dark_backing = composite(palette.workspace_background(opacity), 0x000000ff);
+            assert!(contrast(palette.secondary(), bright_backing) >= 4.5);
+            assert!(contrast(palette.secondary(), dark_backing) >= 4.5);
+            if contrast(opaque_ink, bright_backing) >= 4.5 {
+                assert_eq!(palette.secondary(), opaque_ink);
+            }
+        }
+        // In particular, the common 80% setting no longer promotes helper
+        // text to almost-white even though the base ink is already readable.
+        assert_eq!(base.for_window_opacity(80).secondary(), opaque_ink);
     }
 
     #[test]

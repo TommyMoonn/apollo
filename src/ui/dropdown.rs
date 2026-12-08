@@ -131,6 +131,14 @@ impl Dropdown {
         cx.notify();
     }
 
+    /// A parent route may retire the menu without restoring focus to a hidden trigger.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            self.open = false;
+            cx.notify();
+        }
+    }
+
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled {
             return;

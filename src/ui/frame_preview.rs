@@ -148,7 +148,7 @@ pub(super) mod view {
                             .bg(rgba(palette.background))
                             .rounded(radius_px())
                             .p(ui_px(M.tight))
-                            .text_color(rgba(palette.foreground))
+                            .text_color(rgba(palette.secondary()))
                             .child(format!("{width}×{height}")),
                     );
                 }
