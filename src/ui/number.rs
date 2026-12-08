@@ -71,6 +71,22 @@ pub(super) const UI_ZOOM_SPEC: NumberSpec = NumberSpec {
     whole_units: true,
 };
 #[cfg(any(windows, test))]
+pub(super) const WINDOW_OPACITY_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::MIN_WINDOW_OPACITY as i16,
+    maximum: crate::settings::MAX_WINDOW_OPACITY as i16,
+    step: 1,
+    unit: "%",
+    whole_units: true,
+};
+#[cfg(any(windows, test))]
+pub(super) const CONTRAST_SPEC: NumberSpec = NumberSpec {
+    minimum: 0,
+    maximum: 100,
+    step: 1,
+    unit: "%",
+    whole_units: true,
+};
+#[cfg(any(windows, test))]
 pub(super) const CORNER_RADIUS_SPEC: NumberSpec = NumberSpec {
     minimum: crate::settings::MIN_CORNER_RADIUS as i16,
     maximum: crate::settings::MAX_CORNER_RADIUS as i16,
@@ -98,7 +114,21 @@ pub(super) const WINDOW_HEIGHT_SPEC: NumberSpec = NumberSpec {
 
 #[cfg(test)]
 mod tests {
-    use super::{CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC};
+    use super::{
+        CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC,
+    };
+
+    #[test]
+    fn appearance_percentage_edits_clamp_and_reject_invalid_drafts() {
+        for (spec, min, max) in [(WINDOW_OPACITY_SPEC, 60, 95), (CONTRAST_SPEC, 0, 100)] {
+            assert_eq!(spec.parse_committed("-1"), Some(min));
+            assert_eq!(spec.parse_committed("999%"), Some(max));
+            assert_eq!(spec.parse_committed("85%"), Some(85));
+            for text in ["", "-", "NaN", "75.5", "invalid"] {
+                assert_eq!(spec.parse_committed(text), None);
+            }
+        }
+    }
 
     #[test]
     fn radius_edits_accept_square_corners_and_clamp_to_supported_bounds() {

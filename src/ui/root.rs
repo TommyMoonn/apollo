@@ -273,9 +273,9 @@ struct ApolloRoot {
     _window_bounds_subscription: Option<Subscription>,
     window_geometry_save: Option<Task<()>>,
     window_preference_error: Option<String>,
-    font_size_input: gpui::Entity<super::text_input::TextInput>,
+    font_size_slider: gpui::Entity<super::slider::Slider>,
     _font_size_subscription: Subscription,
-    ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
+    ui_zoom_slider: gpui::Entity<super::slider::Slider>,
     _ui_zoom_subscription: Subscription,
     corner_radius_input: gpui::Entity<super::text_input::TextInput>,
     _corner_radius_subscription: Subscription,
@@ -331,39 +331,41 @@ impl ApolloRoot {
         let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
         cx.set_reduce_motion(reduced);
         super::design::apply_motion(preferences.animation_speed(), reduced);
-        let font_size_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
-                i16::from(preferences.font_size()),
-                "Font size".to_owned(),
+        let font_size_slider = cx.new(|cx| {
+            super::slider::Slider::new(
+                "font-size-slider",
+                "Font size",
                 super::number::FONT_SIZE_SPEC,
+                preferences.font_size(),
                 window,
                 cx,
             )
         });
         let font_size_subscription = cx.subscribe_in(
-            &font_size_input,
+            &font_size_slider,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
-                if let Ok(size) = changed.0.parse::<u8>() {
-                    root.set_font_size_preference(size, window, cx);
+            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+                if changed.settled {
+                    root.set_font_size_preference(changed.value, window, cx);
                 }
             },
         );
-        let ui_zoom_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
-                i16::from(preferences.ui_zoom()),
-                "UI zoom".to_owned(),
+        let ui_zoom_slider = cx.new(|cx| {
+            super::slider::Slider::new(
+                "ui-zoom-slider",
+                "UI zoom",
                 super::number::UI_ZOOM_SPEC,
+                preferences.ui_zoom(),
                 window,
                 cx,
             )
         });
         let ui_zoom_subscription = cx.subscribe_in(
-            &ui_zoom_input,
+            &ui_zoom_slider,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
-                if let Ok(zoom) = changed.0.parse::<u8>() {
-                    root.set_ui_zoom_preference(zoom, window, cx);
+            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+                if changed.settled {
+                    root.set_ui_zoom_preference(changed.value, window, cx);
                 }
             },
         );
@@ -390,8 +392,8 @@ impl ApolloRoot {
             super::slider::Slider::new(
                 "window-opacity-slider",
                 "Opacity",
-                "%",
-                settings::MIN_WINDOW_OPACITY..=settings::MAX_WINDOW_OPACITY,
+                super::number::WINDOW_OPACITY_SPEC,
+                preferences.window_opacity(),
                 window,
                 cx,
             )
@@ -403,12 +405,18 @@ impl ApolloRoot {
                 root.set_window_opacity_preference(changed.value, changed.settled, window, cx);
             },
         );
+        let window_capabilities = settings::WindowCapabilities {
+            composition: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
+                .is_ok_and(|value| value == "true" || value == "1"),
+            mica: native::mica_available(),
+            high_contrast: native::high_contrast_enabled(),
+        };
         let contrast_slider = cx.new(|cx| {
             super::slider::Slider::new(
                 "contrast-slider",
                 "Increase contrast",
-                "%",
-                0..=100,
+                super::number::CONTRAST_SPEC,
+                preferences.effective_contrast(window_capabilities).value(),
                 window,
                 cx,
             )
@@ -569,9 +577,9 @@ impl ApolloRoot {
             _window_bounds_subscription: None,
             window_geometry_save: None,
             window_preference_error: None,
-            font_size_input,
+            font_size_slider,
             _font_size_subscription: font_size_subscription,
-            ui_zoom_input,
+            ui_zoom_slider,
             _ui_zoom_subscription: ui_zoom_subscription,
             corner_radius_input,
             _corner_radius_subscription: corner_radius_subscription,
@@ -582,12 +590,7 @@ impl ApolloRoot {
             _contrast_subscription: contrast_subscription,
             translucency_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             translucency_dependents_focus: cx.focus_handle().tab_stop(false),
-            window_capabilities: settings::WindowCapabilities {
-                composition: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
-                    .is_ok_and(|value| value == "true" || value == "1"),
-                mica: native::mica_available(),
-                high_contrast: native::high_contrast_enabled(),
-            },
+            window_capabilities,
             backdrop_lifecycle: native::BackdropLifecycle::default(),
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
@@ -3796,10 +3799,14 @@ impl ApolloRoot {
     }
 
     fn cancel_appearance_drags(&self, cx: &mut Context<Self>) {
-        self.window_opacity_slider
-            .update(cx, |slider, _| slider.cancel_drag());
-        self.contrast_slider
-            .update(cx, |slider, _| slider.cancel_drag());
+        for slider in [
+            &self.font_size_slider,
+            &self.ui_zoom_slider,
+            &self.window_opacity_slider,
+            &self.contrast_slider,
+        ] {
+            slider.update(cx, |slider, _| slider.cancel_drag());
+        }
     }
 
     fn window_background(&self) -> settings::WindowBackground {

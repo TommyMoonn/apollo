@@ -1,42 +1,58 @@
 //! Reusable integer slider. The consuming view owns the preference and persistence.
-use std::ops::RangeInclusive;
+use super::number::NumberSpec;
 
 struct SliderRange {
     min: u8,
     max: u8,
+    step: u8,
 }
 
 impl SliderRange {
-    fn new(range: RangeInclusive<u8>) -> Self {
-        let (min, max) = range.into_inner();
-        assert!(min < max, "slider requires an increasing range");
-        Self { min, max }
+    fn new(spec: NumberSpec) -> Self {
+        let min = u8::try_from(spec.minimum).expect("slider minimum fits u8");
+        let max = u8::try_from(spec.maximum).expect("slider maximum fits u8");
+        let step = u8::try_from(spec.step).expect("slider step fits u8");
+        assert!(spec.whole_units && min < max && step > 0);
+        assert!(min.is_multiple_of(step) && max.is_multiple_of(step));
+        Self { min, max, step }
     }
 
     fn clamp(&self, value: u8) -> u8 {
-        value.clamp(self.min, self.max)
+        self.value_at(
+            f32::from(value.clamp(self.min, self.max) - self.min) / f32::from(self.max - self.min),
+        )
     }
 
     fn value_at(&self, fraction: f32) -> u8 {
-        self.min + (fraction.clamp(0., 1.) * f32::from(self.max - self.min)).round() as u8
+        let steps = (self.max - self.min) / self.step;
+        self.min + (fraction.clamp(0., 1.) * f32::from(steps)).round() as u8 * self.step
     }
 
     fn fraction_at(&self, value: u8) -> f32 {
         f32::from(self.clamp(value) - self.min) / f32::from(self.max - self.min)
     }
+
+    fn offset(&self, value: u8, steps: i16) -> u8 {
+        self.clamp(
+            (i16::from(value) + steps * i16::from(self.step))
+                .clamp(i16::from(self.min), i16::from(self.max)) as u8,
+        )
+    }
 }
 
 #[cfg(windows)]
 mod view {
-    use super::{RangeInclusive, SliderRange};
+    use super::{NumberSpec, SliderRange};
     use crate::ui::{
-        design::{METRICS as M, Palette, radius_px, ui_px},
+        components,
+        design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
         motion::{PointerDrag, detail_spring},
+        text_input::{Changed, TextInput},
     };
     use gpui::{
-        AnimationExt, App, Bounds, Context, Corners, CursorStyle, DispatchPhase, EventEmitter,
-        FocusHandle, MouseButton, MouseMoveEvent, Pixels, Render, Role, Subscription, Window,
-        canvas, div, fill, point, prelude::*, rgba, size,
+        AnimationExt, App, Bounds, Context, Corners, CursorStyle, DispatchPhase, Entity,
+        EventEmitter, FocusHandle, MouseButton, MouseMoveEvent, Pixels, Render, Role, Subscription,
+        Window, canvas, div, fill, point, prelude::*, rgba, size,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -52,6 +68,8 @@ mod view {
         range: SliderRange,
         focus: FocusHandle,
         _blur_subscription: Subscription,
+        input: Entity<TextInput>,
+        _input_subscription: Subscription,
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         value: u8,
         enabled: bool,
@@ -64,12 +82,31 @@ mod view {
         pub fn new(
             id: &'static str,
             label: &'static str,
-            unit: &'static str,
-            range: RangeInclusive<u8>,
+            spec: NumberSpec,
+            value: u8,
             window: &mut Window,
             cx: &mut Context<Self>,
         ) -> Self {
-            let range = SliderRange::new(range);
+            let range = SliderRange::new(spec);
+            let value = range.clamp(value);
+            let input = cx.new(|cx| {
+                TextInput::new_committed_number(
+                    i16::from(value),
+                    format!("{label} value"),
+                    spec,
+                    window,
+                    cx,
+                )
+            });
+            let input_subscription =
+                cx.subscribe_in(&input, window, |slider, _, changed: &Changed, _, cx| {
+                    // A track press supersedes a draft committed by the editor's blur.
+                    if !slider.drag.active()
+                        && let Ok(value) = changed.0.parse::<u8>()
+                    {
+                        slider.edit(value, true, cx);
+                    }
+                });
             let focus = cx.focus_handle().tab_stop(true).tab_index(0);
             let subscription = cx.on_blur(&focus, window, |slider, _, cx| {
                 slider.finish_drag(None, cx);
@@ -77,11 +114,13 @@ mod view {
             Self {
                 id,
                 label,
-                unit,
-                value: range.max,
+                unit: spec.unit,
+                value,
                 range,
                 focus,
                 _blur_subscription: subscription,
+                input,
+                _input_subscription: input_subscription,
                 bounds: Rc::new(Cell::new(None)),
                 enabled: true,
                 drag: PointerDrag::default(),
@@ -89,11 +128,15 @@ mod view {
             }
         }
         pub fn sync(&mut self, value: u8, enabled: bool, palette: Palette) {
-            self.value = self.range.clamp(value);
             self.enabled = enabled;
             self.palette = palette;
             if !enabled {
                 self.cancel_drag();
+            }
+            // Typography and zoom commit only on release, so a parent redraw
+            // must not overwrite their in-progress track value.
+            if !self.drag.active() {
+                self.value = self.range.clamp(value);
             }
         }
         pub fn cancel_drag(&mut self) {
@@ -194,8 +237,29 @@ mod view {
         .h(ui_px(M.tight))
     }
 
+    const TRACK_WIDTH: f32 = 148.;
+
+    // All appearance sliders reserve the same track, three-digit editor and
+    // unit slot at the effective font size. Unit changes cannot move the track.
+    fn editor_width(window: &Window) -> Pixels {
+        ui_px(52.).max(
+            components::text_width(window.text_system(), TextRole::Control, "150")
+                + ui_px(2. * (M.compact + M.rule) + 2.),
+        )
+    }
+
+    fn unit_width(window: &Window) -> Pixels {
+        components::text_width(window.text_system(), TextRole::Control, "px").max(
+            components::text_width(window.text_system(), TextRole::Control, "%"),
+        )
+    }
+
+    pub(in crate::ui) fn control_width(window: &Window) -> Pixels {
+        ui_px(TRACK_WIDTH + M.related + M.tight) + editor_width(window) + unit_width(window)
+    }
+
     impl Render for Slider {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let palette = self.palette;
             let fraction = self
                 .drag
@@ -212,7 +276,10 @@ mod view {
             } else {
                 palette.disabled()
             };
-            div()
+            self.input.update(cx, |input, _| {
+                input.sync_number(i16::from(self.value), self.enabled, palette, window);
+            });
+            let track = div()
                 .id(self.id)
                 .role(Role::Slider)
                 .aria_label(self.label)
@@ -222,7 +289,7 @@ mod view {
                 .aria_max_numeric_value(f64::from(self.range.max))
                 .w_full()
                 .min_w_0()
-                .h(ui_px(M.compact_height))
+                .h(components::control_height())
                 .flex()
                 .items_center()
                 // Keep the circular thumb within the hit area at both endpoints.
@@ -283,10 +350,10 @@ mod view {
                         )
                         .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
                             let value = match event.keystroke.key.as_str() {
-                                "left" | "down" => view.value.saturating_sub(1),
-                                "right" | "up" => view.value.saturating_add(1),
-                                "pagedown" => view.value.saturating_sub(5),
-                                "pageup" => view.value.saturating_add(5),
+                                "left" | "down" => view.range.offset(view.value, -1),
+                                "right" | "up" => view.range.offset(view.value, 1),
+                                "pagedown" => view.range.offset(view.value, -5),
+                                "pageup" => view.range.offset(view.value, 5),
                                 "home" => view.range.min,
                                 "end" => view.range.max,
                                 _ => return,
@@ -298,7 +365,7 @@ mod view {
                             let view = cx.weak_entity();
                             move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
-                                    view.edit(view.value.saturating_add(1), true, cx)
+                                    view.edit(view.range.offset(view.value, 1), true, cx)
                                 });
                             }
                         })
@@ -306,36 +373,79 @@ mod view {
                             let view = cx.weak_entity();
                             move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
-                                    view.edit(view.value.saturating_sub(1), true, cx)
+                                    view.edit(view.range.offset(view.value, -1), true, cx)
                                 });
                             }
                         })
-                })
+                });
+            div()
+                .flex()
+                .items_center()
+                .gap(ui_px(M.related))
+                .w(control_width(window))
+                .max_w_full()
+                .min_w_0()
+                .child(div().flex_1().min_w_0().child(track))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap(ui_px(M.tight))
+                        .child(div().w(editor_width(window)).child(self.input.clone()))
+                        .child(
+                            TextRole::Control
+                                .apply(div())
+                                .w(unit_width(window))
+                                .relative()
+                                .top(components::control_text_offset(window))
+                                .text_color(rgba(palette.secondary()))
+                                .child(self.unit),
+                        ),
+                )
         }
     }
 }
 
 #[cfg(windows)]
-pub(super) use view::{Slider, SliderChanged, slider_track};
+pub(super) use view::{Slider, SliderChanged, control_width, slider_track};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use crate::ui::number::{CONTRAST_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC};
+
     #[test]
-    fn track_maps_to_configured_ranges_and_clamps_outside() {
-        for (min, max) in [(60, 100), (0, 255), (12, 20)] {
-            let range = SliderRange::new(min..=max);
-            assert_eq!(range.value_at(-0.1), min);
-            assert_eq!(range.value_at(0.), min);
-            assert_eq!(range.value_at(1.), max);
-            assert_eq!(range.value_at(1.1), max);
-            for value in min..=max {
-                assert_eq!(range.value_at(range.fraction_at(value)), value);
+    fn slider_and_numeric_entry_agree_on_supported_values() {
+        for spec in [
+            FONT_SIZE_SPEC,
+            UI_ZOOM_SPEC,
+            WINDOW_OPACITY_SPEC,
+            CONTRAST_SPEC,
+        ] {
+            let range = SliderRange::new(spec);
+            assert_eq!(range.value_at(-0.1), range.min);
+            assert_eq!(range.value_at(1.1), range.max);
+            for value in 0..=255 {
+                let expected = spec.parse_committed(&value.to_string()).unwrap() as u8;
+                assert_eq!(range.clamp(value), expected);
+                assert_eq!(range.value_at(range.fraction_at(value)), expected);
             }
-            assert_eq!(range.fraction_at(0), 0.);
-            assert_eq!(range.fraction_at(255), 1.);
         }
-        assert_eq!(SliderRange::new(60..=100).value_at(0.5), 80);
+    }
+
+    #[test]
+    fn stepped_slider_drag_and_keyboard_reach_only_valid_zoom_values() {
+        let range = SliderRange::new(UI_ZOOM_SPEC);
+        for i in 0..=1000 {
+            let value = range.value_at(i as f32 / 1000.);
+            assert!(UI_ZOOM_SPEC.parse(&value.to_string()).is_some());
+        }
+        assert_eq!(range.value_at(0.5), 115);
+        assert_eq!(range.offset(100, 1), 105);
+        assert_eq!(range.offset(100, -1), 95);
+        assert_eq!(range.offset(140, 5), 150);
+        assert_eq!(range.offset(90, -5), 80);
     }
 }

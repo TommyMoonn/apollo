@@ -155,33 +155,6 @@ fn section(label: &'static str) -> Div {
         .child(components::heading(label))
 }
 
-fn percentage_slider(
-    slider: &gpui::Entity<ui::slider::Slider>,
-    value: u8,
-    max_readout: &str,
-    window: &Window,
-) -> Div {
-    let width = components::text_width(window.text_system(), TextRole::Control, max_readout);
-    div()
-        .flex()
-        .items_center()
-        .gap(ui_px(M.related))
-        .min_w_0()
-        .w(ui_px(148. + M.related) + width)
-        .max_w_full()
-        .child(div().flex_1().min_w_0().child(slider.clone()))
-        .child(
-            TextRole::Control
-                .apply(div())
-                .w(width)
-                .flex_shrink_0()
-                .text_right()
-                .relative()
-                .top(components::control_text_offset(window))
-                .child(format!("{value}%")),
-        )
-}
-
 const GEOMETRY_CARD_MIN_WIDTH: f32 = 148.;
 const GEOMETRY_SAMPLE_HEIGHT: f32 = 108.;
 
@@ -610,7 +583,7 @@ impl ApolloRoot {
                     .child(preference_row(
                         "Opacity",
                         None,
-                        percentage_slider(&self.window_opacity_slider, opacity, "95%", window),
+                        self.window_opacity_slider.clone(),
                         palette,
                     ))
                     .child(preference_row(
@@ -632,17 +605,16 @@ impl ApolloRoot {
             "Increase contrast",
             caps.high_contrast
                 .then_some("Maximum while Windows High Contrast is on."),
-            percentage_slider(&self.contrast_slider, contrast, "100%", window),
+            self.contrast_slider.clone(),
             palette,
         ));
 
         // Reserve room for the miniature and a complete preference row. Measure
-        // the widest percentage readout at the active font size, rather than
+        // the complete shared slider at the active font size, rather than
         // switching to a single column at an arbitrary viewport width.
         let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
         let preview_width = available * 0.4;
         let text = window.text_system();
-        let readout_width = components::text_width(text, TextRole::Control, "100%");
         let label_width = [
             "Translucent window",
             "Opacity",
@@ -654,7 +626,7 @@ impl ApolloRoot {
         .fold(ui_px(M.header_identity_min_width), |width, label| {
             width.max(label)
         });
-        let slider_width = ui_px(148. + M.related) + readout_width;
+        let slider_width = ui::slider::control_width(window);
         let backdrop_width = Button::new("measure-blur", "Blur", Tone::Quiet)
             .measured_width(window)
             + Button::new("measure-mica", "Mica", Tone::Quiet).measured_width(window)
@@ -665,7 +637,9 @@ impl ApolloRoot {
 
         // Size for all four unwrapped rows even when the dependent rows are
         // hidden. Only font size and zoom may change this reserved height.
-        let row_height = ui_px(M.row_height).max(gpui::px(TextRole::Body.resolve().line_height));
+        let row_height = ui_px(M.row_height)
+            .max(gpui::px(TextRole::Body.resolve().line_height))
+            .max(components::control_height());
         let backdrop_height = row_height.max(
             components::control_height() + ui_px(2. * (components::SEGMENTED_PADDING + M.rule)),
         );
@@ -1200,20 +1174,25 @@ impl ApolloRoot {
                         ),
                 )
         };
-        let font_size_row = numeric_row(
+        let slider_row = |label: &'static str,
+                          value: u8,
+                          slider: &gpui::Entity<ui::slider::Slider>,
+                          cx: &mut Context<Self>| {
+            slider.update(cx, |slider, _| {
+                slider.sync(value, self.can_navigate(), palette)
+            });
+            preference_row(label, None, slider.clone(), palette)
+        };
+        let font_size_row = slider_row(
             "Font size",
             self.core.settings.font_size(),
-            ui::number::FONT_SIZE_SPEC,
-            true,
-            &self.font_size_input,
+            &self.font_size_slider,
             cx,
         );
-        let ui_zoom_row = numeric_row(
+        let ui_zoom_row = slider_row(
             "UI zoom",
             self.core.settings.ui_zoom(),
-            ui::number::UI_ZOOM_SPEC,
-            true,
-            &self.ui_zoom_input,
+            &self.ui_zoom_slider,
             cx,
         );
         let corner_radius_row = numeric_row(

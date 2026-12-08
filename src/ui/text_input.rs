@@ -24,6 +24,7 @@ pub(super) struct TextInput {
     placeholder: Option<SharedString>,
     bordered: bool,
     stepper: bool,
+    commit_number_on_finish: bool,
     number: Option<(i16, NumberSpec)>,
     _blur_subscription: Option<gpui::Subscription>,
     settle_on_commit: bool,
@@ -51,6 +52,7 @@ impl TextInput {
             placeholder: None,
             bordered: true,
             stepper: false,
+            commit_number_on_finish: false,
             number: None,
             _blur_subscription: None,
             settle_on_commit: false,
@@ -106,9 +108,22 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut input = Self::new_number(value, label, spec, window, cx);
+        let mut input = Self::new_committed_number(value, label, spec, window, cx);
         input.stepper = true;
         input.set_borderless();
+        input
+    }
+    /// A plain numeric field that commits complete edits instead of publishing
+    /// intermediate keystrokes. Sliders and joined steppers share this policy.
+    pub(super) fn new_committed_number(
+        value: i16,
+        label: String,
+        spec: NumberSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new_number(value, label, spec, window, cx);
+        input.commit_number_on_finish = true;
         input
     }
     pub(super) fn new_number(
@@ -123,7 +138,7 @@ impl TextInput {
         input.number = Some((value, spec));
         input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, window, cx| {
             input.selecting = false;
-            if input.stepper && !input.composing() {
+            if input.enabled && input.commit_number_on_finish && !input.composing() {
                 input.commit_number(cx);
             }
             input.restore_number();
@@ -177,7 +192,7 @@ impl TextInput {
             return;
         }
         if let Some((value, spec)) = self.number {
-            let value = if self.stepper {
+            let value = if self.commit_number_on_finish {
                 spec.parse_committed(&self.content).unwrap_or(value)
             } else {
                 value
@@ -282,7 +297,7 @@ impl TextInput {
     }
     fn publish(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some((previous, spec)) = self.number {
-            if !self.stepper
+            if !self.commit_number_on_finish
                 && let Some(value) = spec.parse(&self.content)
                 && value != previous
             {
@@ -347,7 +362,7 @@ impl TextInput {
                 }
                 "enter" if self.settle_on_commit => cx.emit(Settled),
                 "enter" | "escape" if self.number.is_some() => {
-                    if self.stepper && key.key == "enter" {
+                    if self.commit_number_on_finish && key.key == "enter" {
                         self.commit_number(cx);
                     }
                     self.restore_number();
@@ -619,7 +634,7 @@ impl Element for InputLine {
             .max(cursor - (bounds.size.width - ui_px(2.)).max(ui_px(0.)))
             .max(ui_px(0.))
             .min((line.width() - bounds.size.width + ui_px(2.)).max(ui_px(0.)));
-        let center_offset = if input.stepper {
+        let center_offset = if input.commit_number_on_finish {
             ((bounds.size.width - line.width() - ui_px(1.)) / 2.).max(ui_px(0.))
         } else {
             ui_px(0.)
