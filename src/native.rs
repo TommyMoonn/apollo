@@ -226,6 +226,171 @@ pub(crate) fn report_startup_error(message: &str) {
     }
 }
 
+/// Capture the actual client origin rather than minimized/maximized placement.
+#[cfg(windows)]
+pub(crate) fn normal_window_bounds(
+    window: &impl HasWindowHandle,
+) -> Option<(u64, i32, i32, i32, i32)> {
+    use windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::{ClientToScreen, MONITOR_DEFAULTTONULL, MonitorFromWindow},
+        UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsZoomed},
+    };
+    let hwnd = HWND(WindowOwner::from_window(window).ok()?.native_handle() as _);
+    // The HWND is owned by the live GPUI window on this thread.
+    unsafe {
+        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut origin = POINT::default();
+        let mut rect = RECT::default();
+        GetClientRect(hwnd, &mut rect).ok()?;
+        ClientToScreen(hwnd, &mut origin).as_bool().then_some((
+            monitor.0 as u64,
+            origin.x,
+            origin.y,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    }
+}
+
+/// Correct GPUI's initial placement against the current physical monitor work area.
+/// SetWindowPlacement uses workspace coordinates on Windows; SetWindowPos uses screen coordinates.
+#[cfg(windows)]
+pub(crate) fn fit_startup_window(
+    owner: WindowOwner,
+    display: u64,
+    work_width: f32,
+    placement: crate::settings::window::Placement,
+) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::{
+            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER,
+            SetWindowPos,
+        },
+    };
+    let hwnd = HWND(owner.native_handle() as _);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut rect = RECT::default();
+    let mut client = POINT::default();
+    let mut client_rect = RECT::default();
+    // These calls only read the selected live display/window and adjust this window's frame.
+    unsafe {
+        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+            return Ok(());
+        }
+        // The display can disappear between enumeration and opening the window.
+        let selected_display = GetMonitorInfoW(HMONITOR(display as _), &mut info).as_bool();
+        if !selected_display
+            && !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                .as_bool()
+        {
+            return Err(format!(
+                "Could not locate the startup display: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        if !ClientToScreen(hwnd, &mut client).as_bool() {
+            return Err(format!(
+                "Could not locate the startup window: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        GetWindowRect(hwnd, &mut rect).map_err(|e| e.to_string())?;
+        GetClientRect(hwnd, &mut client_rect).map_err(|e| e.to_string())?;
+        let work = info.rcWork;
+        let work_px_width = work.right - work.left;
+        let work_px_height = work.bottom - work.top;
+        if work_px_width <= 0 || work_px_height <= 0 || work_width <= 0. {
+            return Err("The startup display has no usable work area.".to_owned());
+        }
+        let scale = work_px_width as f32 / work_width;
+        let (x, y, width, height) = if selected_display {
+            let frame_width = rect.right - rect.left - (client_rect.right - client_rect.left);
+            let frame_height = rect.bottom - rect.top - (client_rect.bottom - client_rect.top);
+            (
+                work.left + (placement.x * scale).round() as i32 - (client.x - rect.left),
+                work.top + (placement.y * scale).round() as i32 - (client.y - rect.top),
+                (placement.width * scale).round() as i32 + frame_width,
+                (placement.height * scale).round() as i32 + frame_height,
+            )
+        } else {
+            (
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            )
+        };
+        let width = width.clamp(1, work_px_width);
+        let height = height.clamp(1, work_px_height);
+        let x = x.clamp(work.left, work.right - width);
+        let y = y.clamp(work.top, work.bottom - height);
+        if (x, y, width, height)
+            != (
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            )
+        {
+            SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn set_always_on_top(owner: WindowOwner, enabled: bool) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        },
+    };
+    let hwnd = HWND(owner.native_handle() as _);
+    let position = if enabled {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
+    // Change only the native z-order; do not move, resize or steal focus.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(position),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+    }
+    .map_err(|error| format!("Could not change Always on top: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -82,6 +82,20 @@ pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) 
     ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
 }
 
+#[cfg(windows)]
+pub(super) const WINDOW_WIDTH_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::window::MIN_WIDTH as i16,
+    maximum: crate::settings::window::MAX_DIMENSION as i16,
+    step: 1,
+    unit: "px",
+    whole_units: true,
+};
+#[cfg(windows)]
+pub(super) const WINDOW_HEIGHT_SPEC: NumberSpec = NumberSpec {
+    minimum: crate::settings::window::MIN_HEIGHT as i16,
+    ..WINDOW_WIDTH_SPEC
+};
+
 #[cfg(test)]
 mod tests {
     use super::{CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC};

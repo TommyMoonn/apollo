@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod window;
+use window::{RememberedWindow, WindowPreferences};
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ThemePreference {
@@ -488,6 +491,8 @@ pub(crate) struct InterfaceSettings {
     pub(crate) help_tooltips: HelpTooltips,
     #[serde(deserialize_with = "deserialize_source_metadata")]
     pub(crate) show_source_metadata: bool,
+    #[serde(deserialize_with = "deserialize_default")]
+    pub(crate) window: WindowPreferences,
 }
 
 fn deserialize_source_metadata<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -506,6 +511,7 @@ impl Default for InterfaceSettings {
             show_operation_icons: false,
             help_tooltips: HelpTooltips::Default,
             show_source_metadata: true,
+            window: WindowPreferences::default(),
         }
     }
 }
@@ -540,6 +546,12 @@ pub(crate) struct AppSettings {
     surface_treatment: SurfaceTreatment,
     #[serde(default, deserialize_with = "deserialize_default")]
     pub(crate) interface: InterfaceSettings,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    remembered_window: Option<RememberedWindow>,
     #[serde(default, deserialize_with = "deserialize_default")]
     last_operation: crate::app::Operation,
     last_source_directory: Option<PathBuf>,
@@ -547,6 +559,31 @@ pub(crate) struct AppSettings {
 }
 
 impl AppSettings {
+    #[cfg(any(windows, test))]
+    pub(crate) fn remembered_window(&self) -> Option<&RememberedWindow> {
+        self.remembered_window
+            .as_ref()
+            .filter(|g| self.interface.window.remember_geometry && g.valid())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn remember_window(&mut self, geometry: RememberedWindow) {
+        if self.interface.window.remember_geometry && geometry.valid() {
+            self.remembered_window = Some(geometry);
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn update_interface(&mut self, change: impl FnOnce(&mut InterfaceSettings)) {
+        let remembered = self.interface.window.remember_geometry;
+        change(&mut self.interface);
+        if remembered != self.interface.window.remember_geometry
+            || !self.interface.window.remember_geometry
+        {
+            self.remembered_window = None;
+        }
+    }
+
     pub(crate) fn initial_operation(&self) -> crate::app::Operation {
         self.interface
             .default_operation
@@ -863,6 +900,7 @@ mod tests {
             show_operation_icons: true,
             help_tooltips: HelpTooltips::Off,
             show_source_metadata: false,
+            ..InterfaceSettings::default()
         };
         settings.remember_operation(Operation::FrameCapture);
         settings.save(&path).unwrap();
@@ -908,6 +946,68 @@ mod tests {
         assert_eq!(invalid.initial_operation(), Operation::AudioMix);
         let malformed: AppSettings = serde_json::from_str(r#"{"interface": false}"#).unwrap();
         assert_eq!(malformed.interface, InterfaceSettings::default());
+    }
+
+    #[test]
+    fn window_preferences_persist_and_clear_geometry_without_touching_other_categories() {
+        use super::window::{RememberedWindow, WindowSizePreset};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.set_theme(ThemePreference::Light);
+        let geometry = RememberedWindow {
+            display: "monitor".into(),
+            x: 80,
+            y: 120,
+            width: 1100,
+            height: 700,
+        };
+        settings.remember_window(geometry.clone());
+        assert!(settings.remembered_window().is_none());
+        settings.interface.window.remember_geometry = true;
+        settings.interface.window.always_on_top = true;
+        settings.interface.window.size = WindowSizePreset::Custom;
+        settings.interface.window.custom_width = 950;
+        settings.interface.window.custom_height = 750;
+        settings.remember_window(geometry.clone());
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored.remembered_window(), Some(&geometry));
+        assert_eq!(restored.interface.window, settings.interface.window);
+        restored.update_interface(|preferences| preferences.window.remember_geometry = false);
+        restored.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        restored.update_interface(|preferences| preferences.window.remember_geometry = true);
+        assert!(restored.remembered_window().is_none());
+        assert_eq!(restored.interface.window.dimensions(), (950, 750));
+        assert!(restored.interface.window.always_on_top);
+        assert_eq!(restored.theme(), ThemePreference::Light);
+        restored.remember_window(geometry);
+        restored.update_interface(|preferences| *preferences = super::InterfaceSettings::default());
+        assert_eq!(restored.interface, super::InterfaceSettings::default());
+        restored.update_interface(|preferences| preferences.window.remember_geometry = true);
+        assert!(restored.remembered_window().is_none());
+        assert_eq!(restored.theme(), ThemePreference::Light);
+    }
+
+    #[test]
+    fn invalid_window_fields_do_not_discard_other_preferences() {
+        let settings: AppSettings = serde_json::from_str(
+            r#"{
+            "theme":"light", "interface":{"startup_view":"queue","window":{
+                "remember_geometry":true,"size":"custom","custom_width":0,
+                "custom_height":720,"always_on_top":"bad"}},
+            "remembered_window":{"display":"monitor","x":0,"y":0,"width":0,"height":500}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(settings.theme(), ThemePreference::Light);
+        assert_eq!(settings.interface.startup_view, super::StartupView::Queue);
+        assert_eq!(settings.interface.window.dimensions(), (1024, 720));
+        assert!(!settings.interface.window.always_on_top);
+        assert!(settings.remembered_window().is_none());
     }
 
     #[test]
@@ -1361,6 +1461,7 @@ mod tests {
                     "show_operation_icons": false,
                     "help_tooltips": "default",
                     "show_source_metadata": true,
+                    "window": {"remember_geometry": false, "size": "standard", "custom_width": 1024, "custom_height": 640, "always_on_top": false},
                 },
                 "last_operation": "audio_mix",
                 "last_source_directory": source,

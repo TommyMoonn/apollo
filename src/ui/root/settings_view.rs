@@ -3,7 +3,7 @@ use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba, svg}
 
 use crate::settings::{
     self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, ReduceMotion,
-    StartupView, SurfaceTreatment,
+    StartupView, SurfaceTreatment, window::WindowSizePreset,
 };
 use crate::ui::{
     self,
@@ -121,6 +121,25 @@ pub(super) fn default_operation_index(operation: DefaultOperation) -> usize {
         .iter()
         .position(|value| *value == operation)
         .expect("all default operations have a dropdown option")
+}
+
+pub(super) const WINDOW_SIZES: [WindowSizePreset; 4] = [
+    WindowSizePreset::Compact,
+    WindowSizePreset::Standard,
+    WindowSizePreset::Large,
+    WindowSizePreset::Custom,
+];
+pub(super) const WINDOW_SIZE_LABELS: [&str; 4] = [
+    "Compact (800 × 540)",
+    "Standard (1024 × 640)",
+    "Large (1280 × 800)",
+    "Custom",
+];
+pub(super) fn window_size_index(value: WindowSizePreset) -> usize {
+    WINDOW_SIZES
+        .iter()
+        .position(|preset| *preset == value)
+        .expect("all window size presets have an option")
 }
 
 fn section(label: &'static str) -> Div {
@@ -525,6 +544,8 @@ impl ApolloRoot {
                             .update(cx, |picker, cx| picker.close(cx));
                         root.default_operation_dropdown
                             .update(cx, |dropdown, cx| dropdown.close(cx));
+                        root.window_size_dropdown
+                            .update(cx, |dropdown, cx| dropdown.close(cx));
                         if root.settings_page == SettingsPage::Appearance
                             && page != root.settings_page
                         {
@@ -600,8 +621,12 @@ impl ApolloRoot {
                     let selected = value == current;
                     let mut button = Button::new((id, index as u64), label, Tone::Quiet);
                     if self.can_navigate() {
-                        let click = Box::new(cx.listener(move |root, _, _, cx| {
-                            root.change_interface(|preferences| change(preferences, value), cx);
+                        let click = Box::new(cx.listener(move |root, _, window, cx| {
+                            root.change_interface(
+                                |preferences| change(preferences, value),
+                                window,
+                                cx,
+                            );
                         }));
                         button.state = if selected {
                             ActionState::Selected(click)
@@ -622,6 +647,101 @@ impl ApolloRoot {
         )
     }
 
+    fn window_preferences_section(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefs = self.core.settings.interface.window;
+        let enabled = self.can_navigate();
+        let remember = components::toggle_switch(
+            "remember-window",
+            "Remember window size and position",
+            prefs.remember_geometry,
+            enabled.then(|| {
+                Box::new(cx.listener(|root, _, window, cx| {
+                    root.change_interface(
+                        |p| p.window.remember_geometry = !p.window.remember_geometry,
+                        window,
+                        cx,
+                    );
+                })) as _
+            }),
+            palette,
+        );
+        let topmost = components::toggle_switch(
+            "always-on-top",
+            "Always on top",
+            prefs.always_on_top,
+            enabled.then(|| {
+                Box::new(cx.listener(|root, _, window, cx| {
+                    root.change_interface(
+                        |p| p.window.always_on_top = !p.window.always_on_top,
+                        window,
+                        cx,
+                    );
+                })) as _
+            }),
+            palette,
+        );
+        self.window_size_dropdown.update(cx, |dropdown, cx| {
+            dropdown.sync(window_size_index(prefs.size), enabled, palette, cx)
+        });
+        let custom = prefs.size == WindowSizePreset::Custom;
+        self.window_width_input.update(cx, |input, _| {
+            input.sync_number(
+                prefs.custom_width as i16,
+                enabled && custom,
+                palette,
+                window,
+            )
+        });
+        self.window_height_input.update(cx, |input, _| {
+            input.sync_number(
+                prefs.custom_height as i16,
+                enabled && custom,
+                palette,
+                window,
+            )
+        });
+        section("Window")
+            .child(preference_row(
+                "Remember window size and position",
+                Some("Restore the last normal window on launch."),
+                remember,
+                palette,
+            ))
+            .child(preference_row(
+                "Default window size",
+                Some("Used on launch without saved bounds. Excludes the title bar."),
+                self.window_size_dropdown.clone(),
+                palette,
+            ))
+            .children(custom.then(|| {
+                preference_row(
+                    "Custom width (px)",
+                    None,
+                    self.window_width_input.clone(),
+                    palette,
+                )
+            }))
+            .children(custom.then(|| {
+                preference_row(
+                    "Custom height (px)",
+                    None,
+                    self.window_height_input.clone(),
+                    palette,
+                )
+            }))
+            .child(preference_row("Always on top", None, topmost, palette))
+            .children(
+                self.window_preference_error
+                    .as_ref()
+                    .map(|error| components::inline_message(error.clone(), palette)),
+            )
+    }
+
     pub(super) fn interface_surface(
         &self,
         palette: Palette,
@@ -631,9 +751,10 @@ impl ApolloRoot {
         let preferences = self.core.settings.interface;
         let mut reset = Button::new("reset-interface", "Reset interface", Tone::Standard);
         if self.can_navigate() && preferences != InterfaceSettings::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                 root.change_interface(
                     |preferences| *preferences = InterfaceSettings::default(),
+                    window,
                     cx,
                 );
             })));
@@ -671,8 +792,12 @@ impl ApolloRoot {
             "Show operation icons",
             preferences.show_operation_icons,
             if self.can_navigate() {
-                Some(Box::new(cx.listener(|root, _, _, cx| {
-                    root.change_interface(|p| p.show_operation_icons = !p.show_operation_icons, cx);
+                Some(Box::new(cx.listener(|root, _, window, cx| {
+                    root.change_interface(
+                        |p| p.show_operation_icons = !p.show_operation_icons,
+                        window,
+                        cx,
+                    );
                 })))
             } else {
                 None
@@ -684,8 +809,12 @@ impl ApolloRoot {
             "Show source metadata",
             preferences.show_source_metadata,
             if self.can_navigate() {
-                Some(Box::new(cx.listener(|root, _, _, cx| {
-                    root.change_interface(|p| p.show_source_metadata = !p.show_source_metadata, cx);
+                Some(Box::new(cx.listener(|root, _, window, cx| {
+                    root.change_interface(
+                        |p| p.show_source_metadata = !p.show_source_metadata,
+                        window,
+                        cx,
+                    );
                 })))
             } else {
                 None
@@ -729,6 +858,7 @@ impl ApolloRoot {
                         palette,
                     )),
             )
+            .child(self.window_preferences_section(palette, window, cx))
             .child(
                 div()
                     .flex()

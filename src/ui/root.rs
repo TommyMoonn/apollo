@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -34,11 +34,11 @@ use crate::{
     },
     file_dialog::{FileDialogOwner, FileDialogStartError},
     native::{self, WindowOwner},
-    settings::{self, AppSettings, ReduceMotion, ThemePreference},
+    settings::{self, AppSettings, ReduceMotion, ThemePreference, window::RememberedWindow},
 };
 
 use super::{
-    DEFAULT_WINDOW_DIMENSIONS, MINIMUM_CONTENT_DIMENSIONS, batch,
+    MINIMUM_CONTENT_DIMENSIONS, batch,
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, radius_px, ui_px},
     file_intake,
@@ -266,6 +266,13 @@ struct ApolloRoot {
     _typeface_subscription: Subscription,
     default_operation_dropdown: gpui::Entity<super::dropdown::Dropdown>,
     _default_operation_subscription: Subscription,
+    window_size_dropdown: gpui::Entity<super::dropdown::Dropdown>,
+    window_width_input: gpui::Entity<super::text_input::TextInput>,
+    window_height_input: gpui::Entity<super::text_input::TextInput>,
+    _window_preference_subscriptions: [Subscription; 3],
+    _window_bounds_subscription: Option<Subscription>,
+    window_geometry_save: Option<Task<()>>,
+    window_preference_error: Option<String>,
     font_size_input: gpui::Entity<super::text_input::TextInput>,
     _font_size_subscription: Subscription,
     ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
@@ -287,7 +294,13 @@ struct ApolloRoot {
 }
 
 impl ApolloRoot {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings_path: Option<PathBuf>,
+        preferences: AppSettings,
+        settings_error: Option<String>,
+    ) -> Self {
         let (wake, receiver) = background::wake_channel();
         let progress_sender = wake.clone();
         let progress_wake =
@@ -301,13 +314,6 @@ impl ApolloRoot {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let (settings_path, preferences, settings_error) = match settings::settings_path() {
-            Ok(path) => {
-                let (preferences, error) = AppSettings::load(&path);
-                (Some(path), preferences, error)
-            }
-            Err(error) => (None, AppSettings::default(), Some(error)),
-        };
         let themes =
             super::design::themes::ResolvedThemes::load(&preferences, settings_path.as_deref());
         super::design::apply_typeface(preferences.typeface(), cx.text_system());
@@ -411,9 +417,67 @@ impl ApolloRoot {
         let default_operation_subscription = cx.subscribe_in(
             &default_operation_dropdown,
             window,
-            |root, _, selected: &super::dropdown::Selected, _, cx| {
+            |root, _, selected: &super::dropdown::Selected, window, cx| {
                 if let Some(&value) = settings_view::DEFAULT_OPERATIONS.get(selected.0) {
-                    root.change_interface(|preferences| preferences.default_operation = value, cx);
+                    root.change_interface(
+                        |preferences| preferences.default_operation = value,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
+        let window_preferences = preferences.interface.window;
+        let window_size_dropdown = cx.new(|cx| {
+            super::dropdown::Dropdown::new(
+                "Default window size",
+                &settings_view::WINDOW_SIZE_LABELS,
+                settings_view::window_size_index(window_preferences.size),
+                cx,
+            )
+        });
+        let window_size_subscription = cx.subscribe_in(
+            &window_size_dropdown,
+            window,
+            |root, _, selected: &super::dropdown::Selected, window, cx| {
+                if let Some(&value) = settings_view::WINDOW_SIZES.get(selected.0) {
+                    root.change_interface(|p| p.window.size = value, window, cx);
+                }
+            },
+        );
+        let window_width_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                window_preferences.custom_width as i16,
+                "Window width".into(),
+                super::number::WINDOW_WIDTH_SPEC,
+                window,
+                cx,
+            )
+        });
+        let window_height_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                window_preferences.custom_height as i16,
+                "Window height".into(),
+                super::number::WINDOW_HEIGHT_SPEC,
+                window,
+                cx,
+            )
+        });
+        let width_subscription = cx.subscribe_in(
+            &window_width_input,
+            window,
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(value) = changed.0.parse::<u16>() {
+                    root.change_interface(|p| p.window.custom_width = value, window, cx);
+                }
+            },
+        );
+        let height_subscription = cx.subscribe_in(
+            &window_height_input,
+            window,
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(value) = changed.0.parse::<u16>() {
+                    root.change_interface(|p| p.window.custom_height = value, window, cx);
                 }
             },
         );
@@ -472,6 +536,17 @@ impl ApolloRoot {
             _typeface_subscription: typeface_subscription,
             default_operation_dropdown,
             _default_operation_subscription: default_operation_subscription,
+            window_size_dropdown,
+            window_width_input,
+            window_height_input,
+            _window_preference_subscriptions: [
+                window_size_subscription,
+                width_subscription,
+                height_subscription,
+            ],
+            _window_bounds_subscription: None,
+            window_geometry_save: None,
+            window_preference_error: None,
             font_size_input,
             _font_size_subscription: font_size_subscription,
             ui_zoom_input,
@@ -519,6 +594,10 @@ impl ApolloRoot {
                 if window.is_window_active() {
                     root.refresh_os_motion(window, cx);
                 }
+            }));
+        root._window_bounds_subscription =
+            Some(cx.observe_window_bounds(window, |root, window, cx| {
+                root.schedule_window_geometry_save(window, cx);
             }));
         root.retry_discovery();
         let weak = cx.weak_entity();
@@ -3815,6 +3894,7 @@ impl ApolloRoot {
     fn change_interface(
         &mut self,
         change: impl FnOnce(&mut settings::InterfaceSettings),
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_navigate()
@@ -3824,12 +3904,75 @@ impl ApolloRoot {
             return;
         }
         let before = self.core.settings.clone();
-        change(&mut self.core.settings.interface);
+        self.core.settings.update_interface(change);
+        let old = before.interface.window;
+        let new = self.core.settings.interface.window;
+        if old.always_on_top != new.always_on_top {
+            match WindowOwner::from_window(window)
+                .and_then(|owner| native::set_always_on_top(owner, new.always_on_top))
+            {
+                Ok(()) => self.window_preference_error = None,
+                Err(error) => {
+                    self.core.settings.interface.window.always_on_top = old.always_on_top;
+                    self.window_preference_error = Some(error);
+                }
+            }
+        }
+        if old.remember_geometry != new.remember_geometry {
+            self.window_geometry_save = None;
+            if new.remember_geometry {
+                self.capture_window_geometry(window, cx);
+            }
+        }
         if self.core.settings != before {
             components::apply_help_tooltips(self.core.settings.interface.help_tooltips);
             self.persist_changed_settings(&before);
-            cx.notify();
         }
+        cx.notify();
+    }
+
+    fn capture_window_geometry(&mut self, window: &Window, cx: &App) {
+        if !self.core.settings.interface.window.remember_geometry || window.is_fullscreen() {
+            return;
+        }
+        let Some((monitor, x, y, width, height)) = native::normal_window_bounds(window) else {
+            return;
+        };
+        let Some(display) = cx.find_display(gpui::DisplayId::new(monitor)) else {
+            return;
+        };
+        let Ok(id) = display.uuid() else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let work = display.visible_bounds();
+        self.core.settings.remember_window(RememberedWindow {
+            display: id.to_string(),
+            x: (x as f32 / scale - work.origin.x.as_f32()).round() as i32,
+            y: (y as f32 / scale - work.origin.y.as_f32()).round() as i32,
+            width: (width as f32 / scale).round() as u16,
+            height: (height as f32 / scale - title_bar::HEIGHT).round() as u16,
+        });
+    }
+
+    fn schedule_window_geometry_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.core.settings.interface.window.remember_geometry || self.exit != ExitState::Open {
+            return;
+        }
+        // Replace the pending task on each bounds event; no polling or writes during a drag.
+        let timer = cx.background_executor().timer(Duration::from_millis(350));
+        self.window_geometry_save = Some(cx.spawn_in(window, async move |root, cx| {
+            timer.await;
+            let _ = root.update_in(cx, |root, window, cx| {
+                let before = root.core.settings.clone();
+                root.capture_window_geometry(window, cx);
+                let had_error = root.settings_error.is_some();
+                root.persist_changed_settings(&before);
+                if had_error || root.settings_error.is_some() {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn render_operation_button(
@@ -4018,6 +4161,10 @@ impl ApolloRoot {
 
     fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.begin_shutdown() {
+            self.window_geometry_save = None;
+            let before = self.core.settings.clone();
+            self.capture_window_geometry(window, cx);
+            self.persist_changed_settings(&before);
             self.persist_settings();
             self.frame_preview.clear(window);
             self.exit = ExitState::Settling;
@@ -4266,6 +4413,8 @@ impl Render for ApolloRoot {
             self.typeface_picker
                 .update(cx, |picker, cx| picker.close(cx));
             self.default_operation_dropdown
+                .update(cx, |dropdown, cx| dropdown.close(cx));
+            self.window_size_dropdown
                 .update(cx, |dropdown, cx| dropdown.close(cx));
         }
         let landing = route == NavigationState::NoSource;
@@ -5152,30 +5301,102 @@ fn open_root(cx: &mut App) -> Result<(), String> {
             ));
         }
     }
-    let (width, height) = DEFAULT_WINDOW_DIMENSIONS;
+    let (settings_path, preferences, settings_error) = match settings::settings_path() {
+        Ok(path) => {
+            let (preferences, error) = AppSettings::load(&path);
+            (Some(path), preferences, error)
+        }
+        Err(error) => (None, AppSettings::default(), Some(error)),
+    };
+    let window_preferences = preferences.interface.window;
+    let remembered = preferences.remembered_window();
+    let display = remembered
+        .and_then(|saved| {
+            cx.displays().into_iter().find(|display| {
+                display
+                    .uuid()
+                    .is_ok_and(|id| id.to_string() == saved.display)
+            })
+        })
+        .or_else(|| cx.primary_display())
+        .ok_or_else(|| "Could not locate a display for Apollo.".to_owned())?;
+    let work = display.visible_bounds();
+    let display_id = display.id();
+    let placement = settings::window::placement(
+        window_preferences,
+        remembered,
+        &display.uuid().map(|id| id.to_string()).unwrap_or_default(),
+        work.size.width.as_f32(),
+        work.size.height.as_f32(),
+        title_bar::HEIGHT,
+    );
+    let bounds = Bounds {
+        origin: gpui::point(
+            work.origin.x + px(placement.x),
+            work.origin.y + px(placement.y),
+        ),
+        size: size(px(placement.width), px(placement.height)),
+    };
     let (min_width, min_height) = MINIMUM_CONTENT_DIMENSIONS;
-    let bounds = Bounds::centered(None, size(px(width), px(height + title_bar::HEIGHT)), cx);
     let mut icon_result = Ok(());
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // Subpixel glyph rendering requires an opaque native window.
-            window_background: WindowBackgroundAppearance::Opaque,
-            window_min_size: Some(size(px(min_width), px(min_height + title_bar::HEIGHT))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Apollo".into()),
-                appears_transparent: true,
+    let mut owner = None;
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id: Some(display_id),
+                window_background: WindowBackgroundAppearance::Opaque,
+                window_min_size: Some(size(
+                    px(min_width.min(placement.width)),
+                    px((min_height + title_bar::HEIGHT).min(placement.height)),
+                )),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Apollo".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        },
-        |window, cx| {
-            icon_result = native::set_application_icon(window);
-            cx.new(|cx| ApolloRoot::new(window, cx))
-        },
-    )
-    .map_err(|error| format!("Could not open Apollo's window: {error:#}"))?;
+            },
+            |window, cx| {
+                icon_result = native::set_application_icon(window);
+                owner = WindowOwner::from_window(window).ok();
+                cx.new(|cx| ApolloRoot::new(window, cx, settings_path, preferences, settings_error))
+            },
+        )
+        .map_err(|error| format!("Could not open Apollo's window: {error:#}"))?;
     icon_result?;
+    // Native positioning sends synchronous WM_MOVE/WM_SIZE messages. Run outside
+    // the current App borrow so GPUI can settle its viewport and bounds observers.
+    if let Some(owner) = owner {
+        cx.spawn(async move |cx| {
+            let Ok(always_on_top) = handle.update(cx, |root, _, _| {
+                root.core.settings.interface.window.always_on_top
+            }) else {
+                return;
+            };
+            let placement_error = native::fit_startup_window(
+                owner,
+                u64::from(display_id),
+                work.size.width.as_f32(),
+                placement,
+            )
+            .err();
+            let topmost_error = if always_on_top {
+                native::set_always_on_top(owner, true).err()
+            } else {
+                None
+            };
+            let _ = handle.update(cx, |root, window, cx| {
+                if topmost_error.is_some() {
+                    root.core.settings.interface.window.always_on_top = false;
+                }
+                root.window_preference_error = topmost_error.or(placement_error);
+                root.schedule_window_geometry_save(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     cx.activate(true);
     Ok(())
 }
