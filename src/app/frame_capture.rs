@@ -9,7 +9,7 @@ use crate::frame_capture::{
         FrameDirection, FrameIndexCompletion, FrameIndexError, FrameIndexQueryOwner,
         FrameIndexRequest, FrameIndexState, FrameNavigation, FrameNavigator, FrameStep,
     },
-    model::FramePosition,
+    model::{FrameCaptureDefaults, FramePosition},
     preview::{
         FramePreview, PREVIEW_DEBOUNCE, PreviewCompletion, PreviewExtractionError,
         PreviewExtractionOwner, PreviewImage, PreviewRequest, decode_preview_png,
@@ -78,8 +78,22 @@ impl FrameCaptureEditorState {
         source_identity: Option<SourceIdentity>,
         media: &MediaFile,
     ) -> Self {
+        Self::seeded(
+            session_id,
+            source_identity,
+            media,
+            FrameCaptureDefaults::default(),
+        )
+    }
+
+    pub(crate) fn seeded(
+        session_id: u64,
+        source_identity: Option<SourceIdentity>,
+        media: &MediaFile,
+        defaults: FrameCaptureDefaults,
+    ) -> Self {
         Self {
-            selection: FrameCaptureDraft::new(media),
+            selection: FrameCaptureDraft::seeded(media, defaults),
             session_id,
             source_identity,
             preview: FramePreview::default(),

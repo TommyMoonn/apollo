@@ -666,3 +666,49 @@ fn remux_and_extract_seed_new_sources_without_reseeding_retained_drafts() {
         Some(2)
     );
 }
+
+#[test]
+fn frame_capture_defaults_seed_new_sources_but_not_retained_drafts() {
+    use crate::frame_capture::{
+        frame_index::FrameStep,
+        model::{FrameCaptureFormat, FrameTimestamp},
+    };
+    let fixture = Fixture::new();
+    let first = fixture.file("first.mkv");
+    let second = fixture.file("second.mkv");
+    let mut owner = SourceSession::default();
+    let mut seed = crate::settings::operations::OperationDefaults::default();
+    seed.frame_capture.format = FrameCaptureFormat::Jpeg;
+    seed.frame_capture.step = FrameStep::Five;
+    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&first, seed) else {
+        panic!("expected new source")
+    };
+    assert_eq!(
+        owner.complete_probe(pending, Ok(media(&first))),
+        SourceSettlement::Published
+    );
+    let draft = &owner.frame_capture.as_ref().unwrap().selection;
+    assert_eq!(draft.format(), FrameCaptureFormat::Jpeg);
+    assert_eq!(draft.step(), FrameStep::Five);
+    assert_eq!(draft.output_path().extension().unwrap(), "jpg");
+    assert_eq!(
+        draft.displayed_position().display_timestamp(),
+        FrameTimestamp::ZERO
+    );
+    owner
+        .frame_capture
+        .as_mut()
+        .unwrap()
+        .selection
+        .set_step(FrameStep::Two);
+    let retained = owner.frame_capture.as_ref().unwrap().selection.clone();
+    assert_eq!(
+        owner.begin_load(&first, Default::default()),
+        Some(MediaLoadStart::Reused)
+    );
+    assert_eq!(owner.frame_capture.as_ref().unwrap().selection, retained);
+    accept(&mut owner, &second);
+    let draft = &owner.frame_capture.as_ref().unwrap().selection;
+    assert_eq!(draft.format(), FrameCaptureFormat::Png);
+    assert_eq!(draft.step(), FrameStep::One);
+}

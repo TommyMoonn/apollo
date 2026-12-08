@@ -169,6 +169,7 @@ impl BatchItem {
 
 impl BatchSetupState {
     // Shared settings are source-independent, including before inspection settles.
+    #[cfg(any(windows, test))]
     fn shared_editor_media(&self) -> Option<MediaFile> {
         Some(MediaFile {
             path: self.items.first()?.path.clone(),
@@ -202,9 +203,10 @@ impl BatchSetupState {
                 track_policy: self.seed.audio_extract.batch_track_policy,
             });
         }
-        let editor =
-            OperationEditorState::new(0, None, self.shared_editor_media()?, self.operation);
-        batch_defaults_from_editor(&editor)
+        Some(BatchDefaults::FrameCapture {
+            timestamp: FrameTimestamp::ZERO,
+            format: self.seed.frame_capture.format,
+        })
     }
 
     fn initialize_defaults_if_ready(&mut self) {
@@ -481,6 +483,7 @@ impl Application {
             return false;
         };
         let operation = batch.operation;
+        let frame_step = batch.seed.frame_capture.step;
         let defaults = batch.defaults.clone().or_else(|| batch.initial_defaults());
         let (source_identity, media, request) = match target {
             BatchEditTarget::Defaults => {
@@ -517,6 +520,9 @@ impl Application {
             editor.hydrate(request);
         } else if let Some(defaults) = defaults.as_ref() {
             apply_batch_defaults(&mut editor, defaults);
+        }
+        if operation == Operation::FrameCapture {
+            editor.frame_capture.set_step(frame_step);
         }
         if matches!(target, BatchEditTarget::Item(_))
             && operation == Operation::AudioExtract
@@ -930,6 +936,7 @@ impl Application {
     }
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<BatchDefaults> {
     match edit.active_operation {
         Operation::AudioMix => Some(BatchDefaults::AudioMix(AudioMixDefaults {

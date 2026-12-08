@@ -214,6 +214,17 @@ pub enum FrameStep {
 impl FrameStep {
     pub const MAX_CUSTOM: u16 = 100;
 
+    /// Resolve a configured step count to its preset or a validated custom step.
+    pub(crate) fn from_count(count: u16) -> Option<Self> {
+        match count {
+            1 => Some(Self::One),
+            2 => Some(Self::Two),
+            5 => Some(Self::Five),
+            10 => Some(Self::Ten),
+            _ => Self::custom(count),
+        }
+    }
+
     pub fn custom(count: u16) -> Option<Self> {
         (count <= Self::MAX_CUSTOM).then_some(())?;
         std::num::NonZeroU16::new(count).map(Self::Custom)

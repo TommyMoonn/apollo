@@ -3,6 +3,10 @@ use crate::audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, Batc
 use crate::audio_mix::model::{
     AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
 };
+use crate::frame_capture::{
+    frame_index::FrameStep,
+    model::{FrameCaptureDefaults, FrameCaptureFormat},
+};
 use crate::media::container::MediaContainer;
 use crate::remux::model::RemuxDefaults;
 use crate::upscale::model::{
@@ -25,6 +29,12 @@ pub(crate) struct OperationDefaults {
         skip_serializing_if = "audio_extract::is_default"
     )]
     pub(crate) audio_extract: AudioExtractDefaults,
+    #[serde(
+        default,
+        with = "frame_capture",
+        skip_serializing_if = "frame_capture::is_default"
+    )]
+    pub(crate) frame_capture: FrameCaptureDefaults,
 }
 
 impl OperationDefaults {
@@ -251,6 +261,45 @@ mod audio_extract {
     }
 }
 
+mod frame_capture {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+    use serde_json::{Value, json};
+
+    pub(super) fn is_default(prefs: &FrameCaptureDefaults) -> bool {
+        *prefs == FrameCaptureDefaults::default()
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        prefs: &FrameCaptureDefaults,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        json!({
+            "format": match prefs.format { FrameCaptureFormat::Png => "png", FrameCaptureFormat::Jpeg => "jpeg" },
+            "step": prefs.step.count(),
+        }).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<FrameCaptureDefaults, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let mut prefs = FrameCaptureDefaults::default();
+        if value.get("format").and_then(Value::as_str) == Some("jpeg") {
+            prefs.format = FrameCaptureFormat::Jpeg;
+        }
+        if let Some(step) = value
+            .get("step")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .and_then(FrameStep::from_count)
+        {
+            prefs.step = step;
+        }
+        Ok(prefs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +415,56 @@ mod tests {
         assert_eq!(
             malformed.operations.audio_extract.batch_track_policy,
             BatchTrackPolicy::ReviewMultiple
+        );
+    }
+    #[test]
+    fn frame_capture_defaults_validate_round_trip_and_reset_independently() {
+        let mut settings: AppSettings = serde_json::from_str(r#"{"operations":{"remux":{"container":"mp4"},"frame_capture":{"format":"jpeg","step":37}}}"#).unwrap();
+        assert_eq!(
+            settings.operations.frame_capture.format,
+            FrameCaptureFormat::Jpeg
+        );
+        assert_eq!(
+            settings.operations.frame_capture.step,
+            FrameStep::custom(37).unwrap()
+        );
+        let restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored, settings);
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(101),
+            serde_json::json!("5"),
+            serde_json::json!(-1),
+        ] {
+            let parsed: AppSettings = serde_json::from_value(serde_json::json!({"operations":{"frame_capture":{"format":"jpeg","step":invalid}}})).unwrap();
+            assert_eq!(
+                parsed.operations.frame_capture.format,
+                FrameCaptureFormat::Jpeg
+            );
+            assert_eq!(parsed.operations.frame_capture.step, FrameStep::One);
+        }
+        let parsed: AppSettings = serde_json::from_str(
+            r#"{"operations":{"frame_capture":{"format":"unsupported","step":10}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.operations.frame_capture.format,
+            FrameCaptureFormat::Png
+        );
+        assert_eq!(parsed.operations.frame_capture.step, FrameStep::Ten);
+        let maximum: AppSettings =
+            serde_json::from_str(r#"{"operations":{"frame_capture":{"step":100}}}"#).unwrap();
+        assert_eq!(
+            maximum.operations.frame_capture.step,
+            FrameStep::custom(100).unwrap()
+        );
+        settings.operations.frame_capture = FrameCaptureDefaults::default();
+        assert_eq!(settings.operations.remux.container, MediaContainer::Mp4);
+        assert!(
+            serde_json::to_value(settings).unwrap()["operations"]
+                .get("frame_capture")
+                .is_none()
         );
     }
 }

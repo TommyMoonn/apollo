@@ -216,10 +216,11 @@ impl SourceSession {
             .current()
             .map(|media| crate::upscale::draft::UpscaleDraft::seeded(media, defaults.upscale));
         self.frame_capture = self.current_with_identity().map(|(identity, media)| {
-            super::frame_capture::FrameCaptureEditorState::new(
+            super::frame_capture::FrameCaptureEditorState::seeded(
                 self.session_id.expect("published source session"),
                 Some(identity.clone()),
                 media,
+                defaults.frame_capture,
             )
         });
         self.clear_error();

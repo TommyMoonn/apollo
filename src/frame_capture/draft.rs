@@ -3,8 +3,8 @@
 use super::{
     frame_index::FrameStep,
     model::{
-        FrameCaptureFormat, FrameCaptureRequest, FramePosition, FrameTimestamp,
-        FrameTimestampParseError,
+        FrameCaptureDefaults, FrameCaptureFormat, FrameCaptureRequest, FramePosition,
+        FrameTimestamp, FrameTimestampParseError,
     },
     validation::{
         FrameCaptureValidationError, validate_frame_capture_request, validate_frame_position,
@@ -29,11 +29,15 @@ pub struct FrameCaptureDraft {
 
 impl FrameCaptureDraft {
     pub fn new(media: &MediaFile) -> Self {
+        Self::seeded(media, FrameCaptureDefaults::default())
+    }
+
+    pub(crate) fn seeded(media: &MediaFile, defaults: FrameCaptureDefaults) -> Self {
         Self {
             timestamp_text: FrameTimestamp::ZERO.to_string(),
             position: FrameTimestamp::ZERO.into(),
-            step: FrameStep::One,
-            format: FrameCaptureFormat::Png,
+            step: defaults.step,
+            format: defaults.format,
             output_name: OutputNameState::new(
                 &media.path,
                 default_output_stem(&media.path, FrameTimestamp::ZERO),

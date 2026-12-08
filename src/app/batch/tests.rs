@@ -1799,3 +1799,67 @@ fn remux_and_extract_batch_seed_validate_and_preserve_requests() {
         assert_eq!(job.operation(), &request);
     }
 }
+
+#[test]
+fn frame_capture_batch_uses_snapshot_for_format_and_navigation() {
+    use crate::frame_capture::frame_index::FrameStep;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("recording.mkv");
+    fs::write(&path, b"media").unwrap();
+    let mut app = app();
+    let mut seed = app.settings.operations;
+    seed.frame_capture.format = FrameCaptureFormat::Jpeg;
+    seed.frame_capture.step = FrameStep::custom(37).unwrap();
+    app.batch_setup = Some(BatchSetupState {
+        seed,
+        origin: BatchOrigin::NoSource,
+        operation: Operation::FrameCapture,
+        defaults: None,
+        items: vec![BatchItem {
+            id: BatchItemId(0),
+            path: path.clone(),
+            included: true,
+            source: ready_batch_source(media(&path)),
+            operation: None,
+            readiness: BatchReadiness::Inspecting,
+            reason: None,
+            overridden: false,
+        }],
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    // Preferences may change while the batch is retained; its seed is authoritative.
+    app.settings.operations = Default::default();
+    refresh_batch_items(app.batch_setup.as_mut().unwrap(), None);
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert!(!batch.has_custom_settings());
+    let request = batch.items[0].operation.clone().expect("ready capture");
+    let QueuedOperation::FrameCapture(capture) = &request else {
+        panic!("expected capture")
+    };
+    assert_eq!(capture.format, FrameCaptureFormat::Jpeg);
+    assert_eq!(capture.output.extension().unwrap(), "jpg");
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert_eq!(
+        app.shared_defaults_editor().unwrap().frame_capture.format(),
+        FrameCaptureFormat::Jpeg
+    );
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Item(BatchItemId(0))));
+    assert_eq!(
+        app.active_batch_editor().unwrap().frame_capture.step(),
+        seed.frame_capture.step
+    );
+    // Navigation step alone is not a request override.
+    app.batch_edit
+        .as_mut()
+        .unwrap()
+        .frame_capture
+        .set_step(FrameStep::Two);
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.enqueue_batch());
+    assert_eq!(app.queue.scheduler().jobs()[0].operation(), &request);
+}

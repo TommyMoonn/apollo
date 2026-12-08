@@ -7,6 +7,10 @@ use crate::{
     audio_mix::model::{
         AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
     },
+    frame_capture::{
+        frame_index::FrameStep,
+        model::{FrameCaptureDefaults, FrameCaptureFormat},
+    },
     media::container::MediaContainer,
     remux::model::RemuxDefaults,
     ui::{
@@ -36,6 +40,7 @@ pub(super) struct OperationDefaultsControls {
     upscale_quality: [(Entity<TextInput>, Subscription); 4],
     upscale_dimensions: [(Entity<TextInput>, Subscription); 2],
     dimension_error: Option<usize>,
+    frame_step: (Entity<TextInput>, Subscription),
 }
 
 const QUALITY_FIELDS: [(VideoCodec, bool); 4] = [
@@ -48,6 +53,14 @@ const EXTRACT_TRACK_POLICIES: [(BatchTrackPolicy, &str); 2] = [
     (BatchTrackPolicy::ReviewMultiple, "Review multiple"),
     (BatchTrackPolicy::First, "First track"),
 ];
+const FRAME_STEP_SPEC: NumberSpec = NumberSpec {
+    minimum: 1,
+    maximum: FrameStep::MAX_CUSTOM as i16,
+    step: 1,
+    unit: "frames",
+    whole_units: true,
+};
+
 const DIMENSION_LABELS: [&str; 2] = ["Maximum width", "Maximum height"];
 
 fn quality_spec(nvenc: bool) -> NumberSpec {
@@ -264,11 +277,31 @@ impl ApolloRoot {
             });
             (input, subscription)
         });
+        let frame_step = cx.new(|cx| {
+            TextInput::new_committed_number(
+                self.core.settings.operations.frame_capture.step.count() as i16,
+                "Default frame step".into(),
+                FRAME_STEP_SPEC,
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe(&frame_step, |root, _, change: &Changed, cx| {
+            let Some(step) = FRAME_STEP_SPEC
+                .parse(&change.0)
+                .and_then(|count| u16::try_from(count).ok())
+                .and_then(FrameStep::from_count)
+            else {
+                return;
+            };
+            root.change_operation_defaults(|prefs| prefs.frame_capture.step = step, cx);
+        });
         self.operation_defaults_controls = Some(OperationDefaultsControls {
             numbers,
             upscale_quality,
             upscale_dimensions,
             dimension_error: None,
+            frame_step: (frame_step, subscription),
         });
     }
 
@@ -427,6 +460,7 @@ impl ApolloRoot {
             .child(self.upscale_defaults_surface(palette, window, cx))
             .child(self.remux_defaults_surface(palette, window, cx))
             .child(self.extract_defaults_surface(palette, window, cx))
+            .child(self.frame_capture_defaults_surface(palette, window, cx))
     }
 
     fn upscale_defaults_surface(
@@ -698,6 +732,71 @@ impl ApolloRoot {
                 "Batch track selection",
                 Some("Single files select the first track."),
                 tracks,
+                palette,
+            ))
+    }
+
+    fn frame_capture_defaults_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefs = self.core.settings.operations.frame_capture;
+        let formats = self.operation_default_choices(
+            "default-frame-format",
+            [FrameCaptureFormat::Png, FrameCaptureFormat::Jpeg]
+                .map(|format| (format, crate::ui::frame_capture::format_label(format))),
+            prefs.format,
+            |root, format, cx| {
+                root.change_operation_defaults(|prefs| prefs.frame_capture.format = format, cx)
+            },
+            (palette, window),
+            cx,
+        );
+        let input = self
+            .operation_defaults_controls
+            .as_ref()
+            .expect("operation defaults controls initialized")
+            .frame_step
+            .0
+            .clone();
+        input.update(cx, |input, _| {
+            input.sync_number(
+                prefs.step.count() as i16,
+                self.can_navigate(),
+                palette,
+                window,
+            )
+        });
+        let mut reset = Button::new(
+            "reset-frame-defaults",
+            "Reset Frame Capture",
+            Tone::Standard,
+        );
+        if self.can_navigate() && prefs != FrameCaptureDefaults::default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+                root.change_operation_defaults(
+                    |prefs| prefs.frame_capture = FrameCaptureDefaults::default(),
+                    cx,
+                )
+            })));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.related))
+            .child(components::section_header(
+                "Frame Capture",
+                [reset.render(palette, window)],
+            ))
+            .child(preference_row("Output format", None, formats, palette))
+            .child(preference_row(
+                "Default frame step",
+                None,
+                numeric_control(input, FRAME_STEP_SPEC.unit, palette, window),
                 palette,
             ))
     }

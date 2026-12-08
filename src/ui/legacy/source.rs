@@ -152,12 +152,14 @@ impl ApolloApp {
                     .as_ref()
                     .is_some_and(|session| session.session_id == session_id)
                 {
+                    let Some(source_editor) = self.core.source.frame_capture.as_ref() else {
+                        return false;
+                    };
+                    let mut editor =
+                        FrameCaptureEditor::new(session_id, Some(source_identity.clone()), media);
+                    editor.selection = source_editor.selection.clone();
                     self.state.frame_capture = Some(FrameCaptureToolState {
-                        editor: FrameCaptureEditor::new(
-                            session_id,
-                            Some(source_identity.clone()),
-                            media,
-                        ),
+                        editor,
                         picker_error: None,
                         picker_error_details_open: false,
                         media: media.clone(),

@@ -1,5 +1,7 @@
 use std::{cmp::Ordering, fmt, path::PathBuf, str::FromStr, time::Duration};
 
+use super::frame_index::FrameStep;
+
 const MILLIS_PER_SECOND: i64 = 1_000;
 const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
 const MILLIS_PER_HOUR: i64 = 60 * MILLIS_PER_MINUTE;
@@ -20,6 +22,22 @@ impl FrameCaptureFormat {
 
     pub const fn ffmpeg_muxer_name(self) -> &'static str {
         "image2"
+    }
+}
+
+/// Source-independent preferences for newly created capture drafts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameCaptureDefaults {
+    pub(crate) format: FrameCaptureFormat,
+    pub(crate) step: FrameStep,
+}
+
+impl Default for FrameCaptureDefaults {
+    fn default() -> Self {
+        Self {
+            format: FrameCaptureFormat::Png,
+            step: FrameStep::One,
+        }
     }
 }
 
