@@ -23,15 +23,17 @@ use super::ApolloRoot;
 pub(super) enum SettingsPage {
     Appearance,
     Interface,
+    Shortcuts,
 }
 
 impl SettingsPage {
-    const ALL: [Self; 2] = [Self::Appearance, Self::Interface];
+    const ALL: [Self; 3] = [Self::Appearance, Self::Interface, Self::Shortcuts];
 
     fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Interface => "Interface",
+            Self::Shortcuts => "Shortcuts",
         }
     }
 
@@ -39,6 +41,7 @@ impl SettingsPage {
         match self {
             Self::Appearance => IconRole::Appearance,
             Self::Interface => IconRole::Interface,
+            Self::Shortcuts => IconRole::Shortcuts,
         }
     }
 }
@@ -60,7 +63,7 @@ fn preference_label(label: impl IntoElement, description: Option<&str>, palette:
         }))
 }
 
-fn preference_row(
+pub(super) fn preference_row(
     label: impl IntoElement,
     description: Option<&str>,
     control: impl IntoElement,
@@ -144,7 +147,7 @@ pub(super) fn window_size_index(value: WindowSizePreset) -> usize {
         .expect("all window size presets have an option")
 }
 
-fn section(label: &'static str) -> Div {
+pub(super) fn section(label: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -765,7 +768,8 @@ impl ApolloRoot {
         let clearance = Button::new("settings-tab", "Appearance", Tone::Quiet).minimum_height()
             + 2. * (padding + border)
             + ui_px(M.tight);
-        let show_names = named_width + ui_px(M.tight) + 2. * (padding + border) <= available;
+        let gaps = ui_px(M.tight * (SettingsPage::ALL.len() - 1) as f32);
+        let show_names = named_width + gaps + 2. * (padding + border) <= available;
         let tabs = SettingsPage::ALL.map(|page| {
             let selected = self.settings_page == page;
             let mut button = Button::new(page.label(), page.label(), Tone::Quiet);

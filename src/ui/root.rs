@@ -1,9 +1,11 @@
 //! GPUI application root and foreground worker settlement.
 
 mod settings_view;
+mod shortcut_editor;
 mod theme_gallery;
 
 use settings_view::SettingsPage;
+use shortcut_editor::ShortcutEdit;
 
 use std::{
     borrow::Cow,
@@ -214,6 +216,9 @@ struct ApolloRoot {
     core: Application,
     // Registered by the same enabled controls that render each frame.
     shortcut_actions: RefCell<HashMap<Command, ShortcutAction>>,
+    shortcut_edit: Option<ShortcutEdit>,
+    shortcut_focus: HashMap<Command, FocusHandle>,
+    shortcut_reset_focus: FocusHandle,
     entrance: super::design::SurfaceEntrance<SurfaceKey>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
@@ -529,6 +534,12 @@ impl ApolloRoot {
             entrance: Default::default(),
             core,
             shortcut_actions: RefCell::new(HashMap::new()),
+            shortcut_edit: None,
+            shortcut_focus: Command::ALL
+                .into_iter()
+                .map(|command| (command, cx.focus_handle().tab_stop(true).tab_index(0)))
+                .collect(),
+            shortcut_reset_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             picker_focus: None,
             drag_origin: None,
@@ -1107,6 +1118,7 @@ impl ApolloRoot {
         self.exit == ExitState::Open
             && self.pending_batch_operation.is_none()
             && self.theme_remove_id.is_none()
+            && self.shortcut_edit.is_none()
             && !self.queue_cancel_confirming
             && !self.file_dialog.is_pending()
     }
@@ -4377,6 +4389,9 @@ impl ApolloRoot {
         if self.exit != ExitState::Open {
             return;
         }
+        if self.shortcut_edit.is_some() {
+            self.dismiss_shortcut_edit(window, cx);
+        }
         if self.theme_remove_id.is_some() {
             self.resolve_theme_removal(false, window, cx);
         }
@@ -5200,6 +5215,7 @@ impl Render for ApolloRoot {
                 match self.settings_page {
                     SettingsPage::Appearance => self.settings_surface(palette, window, cx),
                     SettingsPage::Interface => self.interface_surface(palette, window, cx),
+                    SettingsPage::Shortcuts => self.shortcuts_surface(palette, window, cx),
                 },
                 div(),
             ),
@@ -5487,6 +5503,8 @@ impl Render for ApolloRoot {
                         root.confirmation_modal.cycle_focus(window, cx);
                         cx.stop_propagation();
                     }
+                } else if root.shortcut_edit.is_some() {
+                    root.handle_shortcut_edit_key(event, window, cx);
                 } else if event.keystroke.key == "tab"
                     && !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
@@ -5518,6 +5536,8 @@ impl Render for ApolloRoot {
                         Some(self.cancel_queue_view(palette, window, cx))
                     } else if let Some(id) = &self.theme_remove_id {
                         Some(self.theme_removal_view(id, palette, window, cx))
+                    } else if self.shortcut_edit.is_some() {
+                        self.shortcut_edit_view(palette, window, cx)
                     } else {
                         self.pending_batch_operation.map(|operation| {
                             self.batch_operation_view(operation, palette, window, cx)

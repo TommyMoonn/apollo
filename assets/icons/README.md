@@ -9,6 +9,7 @@ Lucide 0.468.0 is the default icon pack. Existing SVG files and paths remain unc
 | `Back` | `arrow-left.svg` | Return navigation |
 | `Settings`, `Interface` | `settings.svg` | Settings caption action and Interface tab |
 | `Appearance` | `palette.svg` | Settings tab |
+| `Shortcuts` | `keyboard.svg` | Shortcuts tab |
 | `Expand` | `chevron-down.svg` | Dropdown triggers |
 | `MoveEarlier`, `MoveLater` | `arrow-up.svg`, `arrow-down.svg` | Queue ordering |
 | `Edit` | `pencil.svg` | Queue and batch editing |
@@ -39,7 +40,7 @@ Lucide shares artwork between `Decrease` and `Cancelled`, and between `Warning` 
 - Run the manifest coverage and embedded-asset tests. On Windows run `cargo test --locked --lib ui::icons::tests` to also parse and rasterize the registered SVGs with the pinned GPUI renderer. A passing structural test alone does not certify rendering compatibility.
 - Inspect each glyph at actual control sizes and in both light and dark palettes, including fractional DPI, status tint, optical alignment and hit areas. The picker samples use `OpenFolder`, `Edit`, `Settings`, `Queue` and `Delete` from each candidate pack. Preserve keyboard and accessible labels, and verify restart, fallback and Appearance reset before exposing the pack.
 
-All five families are selectable. An unavailable known preference renders Lucide without overwriting the requested ID; invalid preference values use Lucide. The five `operation-*.svg` files are Apollo-authored outline symbols, not upstream Lucide assets. They are mapped in the default manifest and explicitly shared by all alternate packs; the original pack-specific roles retain direct mappings. This avoids mixing unverified upstream assets or changing the existing pack pins.
+All five families are selectable. An unavailable known preference renders Lucide without overwriting the requested ID; invalid preference values use Lucide. The five `operation-*.svg` files and `keyboard.svg` are Apollo-authored outline symbols, not upstream Lucide assets. They are mapped in the default manifest and explicitly shared by all alternate packs; the original pack-specific roles retain direct mappings. This avoids mixing unverified upstream assets or changing the existing pack pins.
 
 ## Source pins
 

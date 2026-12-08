@@ -39,7 +39,7 @@ const SETTINGS: u8 = 32;
 const EDIT: u8 = 64;
 
 impl Command {
-    const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 19] = [
         Self::OpenFiles,
         Self::Settings,
         Self::OpenQueue,
@@ -84,7 +84,7 @@ impl Command {
         }
     }
 
-    const fn default_binding(self) -> Option<&'static str> {
+    pub(crate) const fn default_binding(self) -> Option<&'static str> {
         match self {
             Self::Back => Some("escape"),
             Self::OpenFiles => Some("ctrl+o"),
@@ -140,7 +140,7 @@ impl ShortcutPreferences {
         self.0.is_empty()
     }
 
-    fn binding(&self, command: Command) -> Option<&str> {
+    pub(crate) fn binding(&self, command: Command) -> Option<&str> {
         match self.0.get(&command) {
             Some(value) => value.as_deref(),
             None => command.default_binding(),
@@ -155,12 +155,9 @@ impl ShortcutPreferences {
         {
             return false;
         }
-        if let Some(value) = value.as_deref()
-            && Command::ALL.into_iter().any(|other| {
-                other != command
-                    && other.scopes() & command.scopes() != 0
-                    && self.binding(other) == Some(value)
-            })
+        if value
+            .as_deref()
+            .is_some_and(|value| !self.conflicts(command, value).is_empty())
         {
             return false;
         }
@@ -170,6 +167,52 @@ impl ShortcutPreferences {
             self.0.insert(command, value);
         }
         true
+    }
+
+    fn conflicts(&self, command: Command, value: &str) -> Vec<Command> {
+        Command::ALL
+            .into_iter()
+            .filter(|other| {
+                *other != command
+                    && other.scopes() & command.scopes() != 0
+                    && self.binding(*other) == Some(value)
+            })
+            .collect()
+    }
+
+    /// Preview an edit without changing any binding. A replacement must be
+    /// explicitly confirmed with the exact conflicting commands displayed.
+    #[cfg(any(windows, test))]
+    pub(crate) fn assign(
+        &mut self,
+        command: Command,
+        value: Option<String>,
+        confirmed: &[Command],
+    ) -> Result<(), AssignmentError> {
+        if command == Command::Back
+            || value
+                .as_deref()
+                .is_some_and(|value| !valid_binding(command, value))
+        {
+            return Err(AssignmentError::Invalid);
+        }
+        let conflicts = value
+            .as_deref()
+            .map_or_else(Vec::new, |value| self.conflicts(command, value));
+        if conflicts != confirmed {
+            return Err(AssignmentError::Conflict(conflicts));
+        }
+        let mut next = self.clone();
+        for other in conflicts {
+            if !next.try_assign(other, None) {
+                return Err(AssignmentError::Invalid);
+            }
+        }
+        if !next.try_assign(command, value) {
+            return Err(AssignmentError::Invalid);
+        }
+        *self = next;
+        Ok(())
     }
 
     #[cfg(any(windows, test))]
@@ -189,6 +232,13 @@ impl ShortcutPreferences {
             .into_iter()
             .find(|command| command.scopes() & scope != 0 && self.binding(*command) == Some(chord))
     }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AssignmentError {
+    Invalid,
+    Conflict(Vec<Command>),
 }
 
 impl<'de> Deserialize<'de> for ShortcutPreferences {
@@ -328,5 +378,78 @@ mod tests {
         assert!(!prefs.try_assign(Command::CopyFrame, Some("alt+f4".into())));
         assert!(!prefs.try_assign(Command::CopyFrame, Some("ctrl+shift+2".into())));
         assert!(prefs.try_assign(Command::CopyFrame, Some("ctrl+shift+n".into())));
+    }
+
+    #[test]
+    fn reassignment_requires_explicit_confirmation_and_clears_only_conflicting_scopes() {
+        let mut prefs = ShortcutPreferences::default();
+        prefs
+            .assign(Command::Remux, Some("ctrl+r".into()), &[])
+            .unwrap();
+        prefs
+            .assign(Command::StartQueue, Some("ctrl+r".into()), &[])
+            .unwrap();
+        let before = prefs.clone();
+        assert_eq!(
+            prefs.assign(Command::Settings, Some("ctrl+r".into()), &[]),
+            Err(AssignmentError::Conflict(vec![
+                Command::Remux,
+                Command::StartQueue
+            ]))
+        );
+        assert_eq!(prefs, before);
+        assert!(
+            prefs
+                .assign(Command::Settings, Some("ctrl+r".into()), &[Command::Remux])
+                .is_err()
+        );
+        assert_eq!(prefs, before);
+        prefs
+            .assign(
+                Command::Settings,
+                Some("ctrl+r".into()),
+                &[Command::Remux, Command::StartQueue],
+            )
+            .unwrap();
+        assert_eq!(prefs.binding(Command::Remux), None);
+        assert_eq!(prefs.binding(Command::StartQueue), None);
+        assert_eq!(prefs.binding(Command::Settings), Some("ctrl+r"));
+        assert_eq!(prefs.binding(Command::OpenFiles), Some("ctrl+o"));
+        assert_eq!(
+            serde_json::from_str::<ShortcutPreferences>(&serde_json::to_string(&prefs).unwrap())
+                .unwrap(),
+            prefs
+        );
+    }
+
+    #[test]
+    fn resetting_a_default_checks_conflicts_and_back_cannot_be_changed() {
+        let mut prefs = ShortcutPreferences::default();
+        prefs.assign(Command::OpenFiles, None, &[]).unwrap();
+        prefs
+            .assign(Command::OpenQueue, Some("ctrl+o".into()), &[])
+            .unwrap();
+        assert_eq!(
+            prefs.assign(
+                Command::OpenFiles,
+                Command::OpenFiles.default_binding().map(str::to_owned),
+                &[]
+            ),
+            Err(AssignmentError::Conflict(vec![Command::OpenQueue]))
+        );
+        assert_eq!(prefs.binding(Command::OpenFiles), None);
+        prefs
+            .assign(
+                Command::OpenFiles,
+                Command::OpenFiles.default_binding().map(str::to_owned),
+                &[Command::OpenQueue],
+            )
+            .unwrap();
+        assert_eq!(prefs, ShortcutPreferences::default());
+        assert_eq!(
+            prefs.assign(Command::Back, None, &[]),
+            Err(AssignmentError::Invalid)
+        );
+        assert_eq!(prefs.binding(Command::Back), Some("escape"));
     }
 }

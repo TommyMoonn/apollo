@@ -37,6 +37,7 @@ lucide_icons! {
     "arrow-left.svg" => [Back],
     "settings.svg" => [Settings, Interface],
     "palette.svg" => [Appearance],
+    "keyboard.svg" => [Shortcuts],
     "chevron-down.svg" => [Expand],
     "arrow-up.svg" => [MoveEarlier],
     "arrow-down.svg" => [MoveLater],
@@ -123,9 +124,10 @@ macro_rules! pack_assets {
     };
 }
 
-// These Apollo-authored operation symbols have no pinned family-specific artwork.
-// Keep the fallback explicit and restricted to the new navigation roles.
-const OPERATION_FALLBACKS: &[(IconRole, &str)] = &[
+// These Apollo-authored symbols have no pinned family-specific artwork.
+// Keep the fallback explicit and restricted to shared navigation roles.
+const SHARED_FALLBACKS: &[(IconRole, &str)] = &[
+    (IconRole::Shortcuts, "Shared Apollo keyboard glyph"),
     (IconRole::AudioMix, "Shared Apollo operation glyph"),
     (IconRole::VideoUpscale, "Shared Apollo operation glyph"),
     (IconRole::Remux, "Shared Apollo operation glyph"),
@@ -165,7 +167,7 @@ static TABLER: IconPack = IconPack {
         "info-circle" => [Unavailable],
         "alert-circle" => [Warning, Error],
     ),
-    fallbacks: OPERATION_FALLBACKS,
+    fallbacks: SHARED_FALLBACKS,
 };
 
 static PHOSPHOR: IconPack = IconPack {
@@ -200,7 +202,7 @@ static PHOSPHOR: IconPack = IconPack {
         "info" => [Unavailable],
         "warning-circle" => [Warning, Error],
     ),
-    fallbacks: OPERATION_FALLBACKS,
+    fallbacks: SHARED_FALLBACKS,
 };
 
 static ICONOIR: IconPack = IconPack {
@@ -235,7 +237,7 @@ static ICONOIR: IconPack = IconPack {
         "info-circle" => [Unavailable],
         "warning-circle" => [Warning, Error],
     ),
-    fallbacks: OPERATION_FALLBACKS,
+    fallbacks: SHARED_FALLBACKS,
 };
 
 static REICON: IconPack = IconPack {
@@ -270,7 +272,7 @@ static REICON: IconPack = IconPack {
         "info-circle" => [Unavailable],
         "alert-circle" => [Warning, Error],
     ),
-    fallbacks: OPERATION_FALLBACKS,
+    fallbacks: SHARED_FALLBACKS,
 };
 
 const PACKS: &[&IconPack] = &[&LUCIDE, &TABLER, &PHOSPHOR, &ICONOIR, &REICON];
@@ -489,11 +491,7 @@ mod tests {
                 if preference != IconPackPreference::Lucide && pack.asset(role).is_some() {
                     assert_ne!(role.path(), LUCIDE.asset(role).unwrap().path);
                 } else if preference != IconPackPreference::Lucide {
-                    assert!(
-                        OPERATION_FALLBACKS
-                            .iter()
-                            .any(|(mapped, _)| *mapped == role)
-                    );
+                    assert!(SHARED_FALLBACKS.iter().any(|(mapped, _)| *mapped == role));
                     assert_eq!(role.path(), LUCIDE.asset(role).unwrap().path);
                 }
             }
