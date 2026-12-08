@@ -775,7 +775,7 @@ impl ApolloRoot {
             .fold(gpui::px(0.), |sum, width| sum + width);
         let clearance = Button::new("settings-tab", "Appearance", Tone::Quiet).minimum_height()
             + 2. * (padding + border)
-            + ui_px(M.tight);
+            + ui_px(M.related);
         let gaps = ui_px(M.tight * (SettingsPage::ALL.len() - 1) as f32);
         let show_names = named_width + gaps + 2. * (padding + border) <= available;
         let tabs = SettingsPage::ALL.map(|page| {

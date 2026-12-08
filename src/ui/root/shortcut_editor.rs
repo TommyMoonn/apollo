@@ -1,12 +1,12 @@
 //! Settings-only keyboard capture and explicit conflict resolution.
-use gpui::{Context, Div, KeyDownEvent, Pixels, Window, div, prelude::*, rgba};
+use gpui::{Context, Div, KeyDownEvent, Pixels, Window, div, prelude::*};
 
 use crate::settings::shortcuts::{
     AssignmentError, BindingError, Command, ShortcutPreferences, binding_error,
 };
 use crate::ui::{
     components::{ActionState, Button, Tone},
-    design::{METRICS as M, Palette, TextRole, ui_px},
+    design::{METRICS as M, Palette, ui_px},
 };
 
 use super::{
@@ -151,12 +151,6 @@ impl ApolloRoot {
             .w_full()
             .min_w_0()
             .gap(ui_px(M.section))
-            .child(
-                TextRole::Secondary
-                    .apply(div())
-                    .text_color(rgba(palette.secondary()))
-                    .child("Select a binding to record a shortcut. Esc is reserved for Back."),
-            )
             .children(
                 ["Application", "Operations", "Queue", "Frame Capture"].map(|name| {
                     section(name).children(

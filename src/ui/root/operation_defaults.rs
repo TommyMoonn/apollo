@@ -26,7 +26,7 @@ pub(super) struct OperationDefaultsControls {
 
 fn number_fields(prefs: AudioMixDefaults) -> [(&'static str, NumberSpec, i16); 4] {
     [
-        ("Default track gain", GAIN_SPEC, prefs.gain.tenths_db()),
+        ("Track gain", GAIN_SPEC, prefs.gain.tenths_db()),
         (
             TARGET_FIELDS[0].label,
             TARGET_FIELDS[0].spec,
@@ -45,16 +45,24 @@ fn number_fields(prefs: AudioMixDefaults) -> [(&'static str, NumberSpec, i16); 4
     ]
 }
 
-fn numeric_control(input: Entity<TextInput>, unit: &'static str, palette: Palette) -> Div {
+fn numeric_control(
+    input: Entity<TextInput>,
+    unit: &'static str,
+    palette: Palette,
+    window: &Window,
+) -> Div {
+    let text = window.text_system();
+    let input_width = ui_px(70.).max(
+        components::text_width(text, TextRole::Control, "-70.0") + ui_px(2. * (M.compact + M.rule)),
+    );
     div()
         .flex()
         .items_center()
         .gap(ui_px(M.tight))
-        .child(div().w(ui_px(84.)).child(input))
+        .child(div().w(input_width).child(input))
         .child(
-            TextRole::Secondary
+            TextRole::Control
                 .apply(div())
-                .w(ui_px(40.))
                 .text_color(rgba(palette.secondary()))
                 .child(unit),
         )
@@ -212,20 +220,29 @@ impl ApolloRoot {
                 )
             });
         }
-        let mut body = section("Audio Mix")
-            .child(
-                TextRole::Secondary
-                    .apply(div())
-                    .text_color(rgba(palette.secondary()))
-                    .child("Defaults for new sources and batches."),
-            )
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.related))
+            .child(components::section_header(
+                "Audio Mix",
+                [reset.render(palette, window)],
+            ))
             .child(preference_row("Track selection", None, tracks, palette))
             .child(preference_row(
                 fields[0].0,
                 None,
-                numeric_control(controls.numbers[0].0.clone(), fields[0].1.unit, palette),
+                numeric_control(
+                    controls.numbers[0].0.clone(),
+                    fields[0].1.unit,
+                    palette,
+                    window,
+                ),
                 palette,
             ))
+            .child(preference_row("Output container", None, container, palette))
             .child(preference_row(
                 "Loudness normalization",
                 None,
@@ -237,18 +254,17 @@ impl ApolloRoot {
                 body = body.child(preference_row(
                     label,
                     None,
-                    numeric_control(controls.numbers[index].0.clone(), spec.unit, palette),
+                    numeric_control(
+                        controls.numbers[index].0.clone(),
+                        spec.unit,
+                        palette,
+                        window,
+                    ),
                     palette,
                 ));
             }
         }
-        body.child(preference_row("Output container", None, container, palette))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(reset.render(palette, window)),
-            )
+        body
     }
 
     pub(super) fn shared_mix_track_defaults(
@@ -297,7 +313,7 @@ impl ApolloRoot {
             .child(preference_row(
                 "Default track gain",
                 None,
-                numeric_control(input.clone(), GAIN_SPEC.unit, palette),
+                numeric_control(input.clone(), GAIN_SPEC.unit, palette, window),
                 palette,
             ))
     }
