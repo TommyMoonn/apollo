@@ -41,10 +41,26 @@ impl SettingsPage {
     }
 }
 
-/// Keep explanatory copy attached to its label, not as a separate form row.
+/// A description belongs to its label, with less spacing than between rows.
+fn preference_label(label: impl IntoElement, description: Option<&str>, palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(ui_px(M.rule))
+        .child(TextRole::Body.apply(div()).child(label))
+        .children(description.map(|text| {
+            TextRole::Secondary
+                .apply(div())
+                .text_color(rgba(palette.secondary()))
+                .whitespace_normal()
+                .child(text.to_owned())
+        }))
+}
+
 fn preference_row(
-    label: &'static str,
-    description: Option<&'static str>,
+    label: impl IntoElement,
+    description: Option<&str>,
     control: impl IntoElement,
     palette: Palette,
 ) -> Div {
@@ -58,23 +74,28 @@ fn preference_row(
         .gap(ui_px(M.related))
         .min_h(ui_px(M.row_height))
         .child(
-            div()
-                .flex()
-                .flex_col()
+            preference_label(label, description, palette)
                 .flex_1()
                 .min_w(ui_px(M.header_identity_min_width))
-                .max_w_full()
-                .gap(ui_px(M.tight))
-                .child(TextRole::Body.apply(div()).child(label))
-                .children(description.map(|text| {
-                    TextRole::Secondary
-                        .apply(div())
-                        .text_color(rgba(palette.secondary()))
-                        .whitespace_normal()
-                        .child(text)
-                })),
+                .max_w_full(),
         )
         .child(div().flex_shrink_0().max_w_full().ml_auto().child(control))
+}
+
+fn preference_group(
+    label: impl IntoElement,
+    description: Option<&str>,
+    content: impl IntoElement,
+    palette: Palette,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .w_full()
+        .gap(ui_px(M.compact))
+        .child(preference_label(label, description, palette))
+        .child(content)
 }
 
 // One ordered mapping for the dropdown labels, selected index and events.
@@ -179,15 +200,19 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
-const SURFACE_PREVIEW_OPACITY: u8 = 80;
+const SURFACE_PREVIEW_OPACITY: u8 = 70;
 
-fn surface_sample(base: Palette, treatment: SurfaceTreatment) -> Div {
-    let palette = base.for_surface_treatment(treatment, SURFACE_PREVIEW_OPACITY);
-    // An illustrative split backdrop stays identical across all three cards.
-    // Paint the real workspace backing over it, then the resolved controls.
+fn surface_sample(base: Palette, palette: Palette) -> Div {
+    // A stripe crossing both controls makes the backing visible or occluded.
+    // Paint the workspace alpha first, exactly as in the application, then
+    // paint ordinary control fills; no preview-only transparency is added.
+    let control_height = ui_px(M.compact_height)
+        .max(gpui::px(TextRole::Secondary.resolve().line_height) + ui_px(2. * M.tight));
+    let stage_height =
+        ui_px(GEOMETRY_SAMPLE_HEIGHT).max(2. * control_height + ui_px(M.compact + 2. * M.related));
     div()
         .w_full()
-        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
+        .h(stage_height)
         .relative()
         .overflow_hidden()
         .rounded(radius_px())
@@ -197,8 +222,8 @@ fn surface_sample(base: Palette, treatment: SurfaceTreatment) -> Div {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right_0()
-                .w(relative(0.5))
+                .left(relative(0.33))
+                .w(relative(0.34))
                 .bg(rgba(base.foreground)),
         )
         .child(
@@ -211,39 +236,37 @@ fn surface_sample(base: Palette, treatment: SurfaceTreatment) -> Div {
                 .flex()
                 .flex_col()
                 .justify_center()
-                .gap(ui_px(M.tight))
+                .gap(ui_px(M.compact))
                 .px(ui_px(M.related))
                 .children(
-                    [(palette.control, false), (palette.control_hover(), true)].map(
-                        |(fill, dropdown)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .h(ui_px(24.))
-                                .px(ui_px(M.tight))
-                                .rounded(radius_px())
-                                .border(ui_px(M.rule))
-                                .border_color(rgba(palette.border()))
-                                .bg(rgba(fill))
-                                .child(
-                                    div()
-                                        .w(relative(0.46))
-                                        .h(ui_px(4.))
-                                        .rounded(radius_px())
-                                        .bg(rgba(palette.foreground)),
+                    [("Input", false), ("Format", true)].map(|(label, dropdown)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(control_height)
+                            .px(ui_px(M.compact))
+                            .rounded(radius_px())
+                            .border(ui_px(M.rule))
+                            .border_color(rgba(palette.border()))
+                            .bg(rgba(palette.control))
+                            .child(
+                                TextRole::Secondary
+                                    .apply(div())
+                                    .text_color(rgba(palette.foreground))
+                                    .truncate()
+                                    .child(label),
+                            )
+                            .when(dropdown, |control| {
+                                control.child(
+                                    svg()
+                                        .path(IconRole::Expand.path())
+                                        .size(ui_px(M.icon_size))
+                                        .flex_shrink_0()
+                                        .text_color(rgba(palette.foreground)),
                                 )
-                                .when(dropdown, |control| {
-                                    control.child(
-                                        svg()
-                                            .path(IconRole::Expand.path())
-                                            .size(ui_px(12.))
-                                            .flex_shrink_0()
-                                            .text_color(rgba(palette.foreground)),
-                                    )
-                                })
-                        },
-                    ),
+                            })
+                    }),
                 ),
         )
 }
@@ -321,14 +344,12 @@ impl ApolloRoot {
                 .w_full()
             }),
         );
-        section("Icons")
-            .child(cards)
-            .children((requested != selected).then(|| {
-                components::inline_message(
-                    "The saved icon pack is unavailable. Using Lucide.",
-                    palette,
-                )
-            }))
+        preference_group(
+            components::heading("Icons"),
+            (requested != selected).then_some("Saved icon pack unavailable. Using Lucide."),
+            cards,
+            palette,
+        )
     }
 
     fn surface_treatment_choices(
@@ -336,7 +357,7 @@ impl ApolloRoot {
         palette: Palette,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let base = self
             .themes
             .effective(
@@ -344,27 +365,42 @@ impl ApolloRoot {
                 window.appearance() == gpui::WindowAppearance::Light,
             )
             .palette;
-        choice_group("Surface treatment", 3, window).children(
-            [
-                (SurfaceTreatment::Solid, "Solid", "Opaque controls"),
-                (SurfaceTreatment::Tinted, "Tinted", "Default treatment"),
-                (SurfaceTreatment::Glass, "Glass", "More translucent"),
-            ]
-            .map(|(treatment, label, description)| {
-                components::preview_choice(
-                    format!("surface-treatment-{label}"),
-                    label,
-                    description,
-                    surface_sample(base, treatment),
-                    self.core.settings.surface_treatment() == treatment,
-                    Some(Box::new(cx.listener(move |root, _, window, cx| {
-                        root.set_surface_treatment_preference(treatment, window, cx);
-                    }))),
-                    palette,
-                )
-                .w_full()
-            }),
-        )
+        let treatments = [
+            (SurfaceTreatment::Solid, "Solid", "Opaque controls"),
+            (SurfaceTreatment::Tinted, "Tinted", "Partly transparent"),
+            (SurfaceTreatment::Glass, "Glass", "More transparent"),
+        ];
+        let previews = treatments.map(|(treatment, _, _)| {
+            base.for_surface_treatment(treatment, SURFACE_PREVIEW_OPACITY)
+        });
+        let contrast_limited = previews[0].control == previews[1].control
+            || previews[1].control == previews[2].control;
+        let description = if contrast_limited {
+            format!(
+                "Preview at {SURFACE_PREVIEW_OPACITY}% opacity. Theme contrast limits transparency."
+            )
+        } else {
+            format!("Preview at {SURFACE_PREVIEW_OPACITY}% window opacity.")
+        };
+        let cards = choice_group("Surface treatment", 3, window).children(
+            treatments.into_iter().zip(previews).map(
+                |((treatment, label, description), preview)| {
+                    components::preview_choice(
+                        format!("surface-treatment-{label}"),
+                        label,
+                        description,
+                        surface_sample(base, preview),
+                        self.core.settings.surface_treatment() == treatment,
+                        Some(Box::new(cx.listener(move |root, _, window, cx| {
+                            root.set_surface_treatment_preference(treatment, window, cx);
+                        }))),
+                        palette,
+                    )
+                    .w_full()
+                },
+            ),
+        );
+        preference_group("Surface treatment", Some(&description), cards, palette)
     }
 
     fn radius_choices(
@@ -800,57 +836,54 @@ impl ApolloRoot {
             slider.sync(opacity, self.background_effects_available, palette);
         });
         let opacity_width = components::text_width(window.text_system(), TextRole::Control, "100%");
-        let window_opacity_row = div()
-            .flex()
-            .flex_wrap()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .justify_between()
-            .gap(ui_px(M.related))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(ui_px(M.compact))
-                    .child(TextRole::Body.apply(div()).child("Window opacity"))
-                    .child(
-                        TextRole::Body
-                            .apply(div())
-                            .text_color(rgba(palette.secondary()))
-                            .child(format!(
-                                "({}–{}%)",
-                                settings::MIN_WINDOW_OPACITY,
-                                settings::MAX_WINDOW_OPACITY
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(ui_px(M.related))
-                    .min_w_0()
-                    .w(ui_px(148. + M.related) + opacity_width)
-                    .max_w_full()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.window_opacity_slider.clone()),
-                    )
-                    .child(
-                        TextRole::Control
-                            .apply(div())
-                            .w(opacity_width)
-                            .flex_shrink_0()
-                            .text_right()
-                            .relative()
-                            .top(components::control_text_offset(window))
-                            .child(format!("{opacity}%")),
-                    ),
-            );
+        let opacity_description = if !self.background_effects_available {
+            Some("Unavailable with DirectComposition disabled.")
+        } else {
+            Some("Surface treatments take effect below 100%.")
+        };
+        let window_opacity_row = preference_row(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_px(M.compact))
+                .child("Window opacity")
+                .child(
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .child(format!(
+                            "({}–{}%)",
+                            settings::MIN_WINDOW_OPACITY,
+                            settings::MAX_WINDOW_OPACITY
+                        )),
+                ),
+            opacity_description,
+            div()
+                .flex()
+                .items_center()
+                .gap(ui_px(M.related))
+                .min_w_0()
+                .w(ui_px(148. + M.related) + opacity_width)
+                .max_w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.window_opacity_slider.clone()),
+                )
+                .child(
+                    TextRole::Control
+                        .apply(div())
+                        .w(opacity_width)
+                        .flex_shrink_0()
+                        .text_right()
+                        .relative()
+                        .top(components::control_text_offset(window))
+                        .child(format!("{opacity}%")),
+                ),
+            palette,
+        );
         let motion_choices = [
             (ReduceMotion::System, "motion-system", "System"),
             (ReduceMotion::Always, "motion-always", "Always"),
@@ -961,25 +994,43 @@ impl ApolloRoot {
             ))
             .child(self.theme_gallery(palette, window, cx))
             .child(self.icon_pack_choices(palette, window, cx))
-            .child(section("Typography").child(typeface_row).child(font_size_row))
-            .child(section("Geometry")
-                .child(ui_zoom_row)
-                .child(TextRole::Body.apply(div()).child("Corners"))
-                .child(self.radius_choices(palette, window, cx))
-                .child(corner_radius_row)
-                .child(TextRole::Body.apply(div()).child("Interface density"))
-                .child(self.density_choices(palette, window, cx)))
-            .child(section("Motion")
-                .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
-                .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette))))
-            .child(section("Window")
-                .child(TextRole::Body.apply(div()).child("Surface treatment"))
-                .child(self.surface_treatment_choices(palette, window, cx))
-                .child(components::inline_message(format!("Previews at {SURFACE_PREVIEW_OPACITY}% window opacity."), palette))
-                .child(window_opacity_row)
-                .children((self.background_effects_available && opacity == settings::MAX_WINDOW_OPACITY).then(|| components::inline_message(
-                    "Translucent surfaces are inactive at 100% window opacity.", palette)))
-                .children((!self.background_effects_available).then(|| components::inline_message(
-                    "Window opacity is unavailable with DirectComposition disabled. The window remains opaque.", palette))))
+            .child(
+                section("Typography")
+                    .child(typeface_row)
+                    .child(font_size_row),
+            )
+            .child(
+                section("Geometry")
+                    .child(ui_zoom_row)
+                    .child(preference_group(
+                        "Corners",
+                        None,
+                        self.radius_choices(palette, window, cx),
+                        palette,
+                    ))
+                    .child(corner_radius_row)
+                    .child(preference_group(
+                        "Interface density",
+                        None,
+                        self.density_choices(palette, window, cx),
+                        palette,
+                    )),
+            )
+            .child(
+                section("Motion")
+                    .child(motion_row(
+                        "Reduce motion",
+                        components::segmented_selector(motion_choices, palette),
+                    ))
+                    .child(motion_row(
+                        "Animation speed",
+                        components::segmented_selector(speed_choices, palette),
+                    )),
+            )
+            .child(
+                section("Window")
+                    .child(window_opacity_row)
+                    .child(self.surface_treatment_choices(palette, window, cx)),
+            )
     }
 }

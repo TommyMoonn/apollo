@@ -636,24 +636,31 @@ mod view {
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
-                            .child(components::section_header(
-                                section.title(),
-                                if section == Section::Finished {
-                                    clear_finished.take()
-                                } else {
-                                    None
-                                },
-                            ))
-                            .children(
-                                (section == Section::Waiting)
-                                    .then(|| edit_unavailable(queue))
-                                    .flatten()
-                                    .map(|reason| {
-                                        TextRole::Secondary
-                                            .apply(div())
-                                            .text_color(rgba(palette.secondary()))
-                                            .child(reason)
-                                    }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .gap(ui_px(M.rule))
+                                    .child(components::section_header(
+                                        section.title(),
+                                        if section == Section::Finished {
+                                            clear_finished.take()
+                                        } else {
+                                            None
+                                        },
+                                    ))
+                                    .children(
+                                        (section == Section::Waiting)
+                                            .then(|| edit_unavailable(queue))
+                                            .flatten()
+                                            .map(|reason| {
+                                                TextRole::Secondary
+                                                    .apply(div())
+                                                    .text_color(rgba(palette.secondary()))
+                                                    .child(reason)
+                                            }),
+                                    ),
                             )
                             .children(section.jobs(jobs).enumerate().map(|(index, job)| {
                                 let active = queue.active_job() == Some(job.id());

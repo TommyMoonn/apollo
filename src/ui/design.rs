@@ -113,12 +113,10 @@ impl Palette {
         (self.background & 0xffffff00) | alpha.min(255)
     }
 
-    /// Keep the window backing and its control surfaces separate. As light glass
-    /// clears, controls retain enough of their own fill to read as controls, but
-    /// no longer appear as opaque white tiles over the desktop. Menus, media and
-    /// primary actions remain opaque. Dark retains its established treatment.
+    /// Adjust text and status contrast for the workspace's native backing.
+    /// Filled control opacity is resolved only by `for_surface_treatment`.
     #[cfg(any(windows, test))]
-    pub(crate) fn for_window_opacity(mut self, opacity: u8) -> Self {
+    fn with_window_contrast(mut self, opacity: u8) -> Self {
         if opacity >= 100 {
             return self;
         }
@@ -149,16 +147,6 @@ impl Palette {
         }
 
         let opacity = opacity.clamp(crate::settings::MIN_WINDOW_OPACITY, 100);
-        let clearing = f32::from(100 - opacity) / 100.;
-        // Sonora-inspired surface weighting, eased in over the first 10%
-        // of transparency to avoid a sudden change at the opaque boundary.
-        let ramp = (clearing / 0.1).min(1.);
-        let fill = (1. - 0.8 * clearing) * (1. - 0.32 * ramp);
-        let alpha = (255. * fill).round() as u32;
-        self.control = (self.control & 0xffffff00) | alpha;
-        self.control_hover = (self.control_hover & 0xffffff00) | alpha;
-        self.control_pressed = (self.control_pressed & 0xffffff00) | alpha;
-
         // Darken semantic text progressively against a darker blurred desktop.
         // Do not fade foreground text or change the user's actual backing alpha.
         let strength =
@@ -189,8 +177,8 @@ impl Palette {
         self
     }
 
-    /// Resolve filled controls separately from native window composition. The
-    /// default path remains exactly the existing per-theme tint policy.
+    /// Resolve filled controls separately from native window composition.
+    /// The three treatments differ in how much of the workspace shows through.
     #[cfg(any(windows, test))]
     pub(crate) fn for_surface_treatment(
         self,
@@ -199,58 +187,67 @@ impl Palette {
     ) -> Self {
         use crate::settings::SurfaceTreatment;
 
-        let mut palette = self.for_window_opacity(opacity);
-        if opacity >= 100 || treatment == SurfaceTreatment::Tinted {
+        let mut palette = self.with_window_contrast(opacity);
+        if opacity >= 100 {
             return palette;
         }
 
         // Dark built-in interaction fills are overlays. Resolve them against
         // the ordinary control before applying a common surface alpha, so the
-        // hover and pressed states remain distinct in both treatments.
+        // hover and pressed states remain distinct in every treatment.
         let fills = [
             self.control,
             composite(self.control_hover, self.control),
             composite(self.control_pressed, self.control),
         ];
-        let alpha = if treatment == SurfaceTreatment::Solid {
-            255
-        } else {
-            let clearing = f32::from(100 - opacity.max(crate::settings::MIN_WINDOW_OPACITY));
-            let ramp = (clearing / 10.).min(1.);
-            let desired = ((palette.control & 255) as f32 * (1. - 0.4 * ramp)).round() as u32;
-            // Keep text readable over light and dark desktop extremes. If a
-            // custom scheme needs more backing, increase all state fills
-            // together instead of replacing its colors or losing feedback.
-            let readable = |alpha| {
-                [0x000000ff, 0xffffffff].into_iter().all(|desktop| {
-                    let backing = composite(self.workspace_background(opacity), desktop);
-                    let [normal, hover, pressed] =
-                        fills.map(|fill| composite((fill & 0xffffff00) | alpha, backing));
-                    let readable = |surface| {
-                        contrast(palette.foreground, surface) >= 4.5
-                            && contrast(palette.secondary, surface) >= 4.5
-                    };
-                    // Filled hover/pressed states replace the normal fill.
-                    // Quiet children instead overlay the ordinary surface.
-                    [
-                        normal,
-                        hover,
-                        pressed,
-                        composite(palette.hover, normal),
-                        composite(palette.pressed, normal),
-                    ]
-                    .into_iter()
-                    .all(readable)
-                        && contrast(palette.foreground, composite(palette.selection, normal)) >= 4.5
-                })
-            };
-            // Prefer the intended glass alpha; use the existing tint alpha or
-            // opaque control fills when extra backing is required.
-            [desired, palette.control & 255, 255]
-                .into_iter()
-                .find(|alpha| readable(*alpha))
-                .unwrap_or(255)
+        // Ease into translucency over the first 10 percentage points. Unlike
+        // the old dark tint, the normal fill must actually let backing through.
+        let ramp = (f32::from(100 - opacity) / 10.).min(1.);
+        let target = |strength: f32| (255. * (1. - strength * ramp)).round() as u32;
+        let tinted = target(0.4);
+        let glass = target(0.85);
+        let midpoint = |a, b| (a + b) / 2;
+        // The fallback ladder is shared: Glass can never be more opaque than
+        // Tinted, even when the intended alpha is unsafe for a custom theme.
+        let candidates: &[u32] = match treatment {
+            SurfaceTreatment::Solid => &[255],
+            SurfaceTreatment::Tinted => &[tinted, midpoint(tinted, 255), 255],
+            SurfaceTreatment::Glass => &[
+                glass,
+                midpoint(glass, tinted),
+                tinted,
+                midpoint(tinted, 255),
+                255,
+            ],
         };
+        let readable = |alpha| {
+            [0x000000ff, 0xffffffff].into_iter().all(|desktop| {
+                let backing = composite(self.workspace_background(opacity), desktop);
+                let [normal, hover, pressed] =
+                    fills.map(|fill| composite((fill & 0xffffff00) | alpha, backing));
+                let readable = |surface| {
+                    contrast(palette.foreground, surface) >= 4.5
+                        && contrast(palette.secondary, surface) >= 4.5
+                };
+                // Filled hover/pressed states replace the normal fill.
+                // Quiet children instead overlay the ordinary surface.
+                [
+                    normal,
+                    hover,
+                    pressed,
+                    composite(palette.hover, normal),
+                    composite(palette.pressed, normal),
+                ]
+                .into_iter()
+                .all(readable)
+                    && contrast(palette.foreground, composite(palette.selection, normal)) >= 4.5
+            })
+        };
+        let alpha = candidates
+            .iter()
+            .copied()
+            .find(|alpha| *alpha == 255 || readable(*alpha))
+            .unwrap_or(255);
         [
             palette.control,
             palette.control_hover,
@@ -1333,21 +1330,17 @@ mod tests {
         for base in [Palette::DARK, Palette::LIGHT] {
             for opacity in crate::settings::MIN_WINDOW_OPACITY..=100 {
                 let tinted = base.for_surface_treatment(Tinted, opacity);
-                assert_eq!(tinted, base.for_window_opacity(opacity));
                 let solid = base.for_surface_treatment(Solid, opacity);
                 let glass = base.for_surface_treatment(Glass, opacity);
                 if opacity == 100 {
                     assert_eq!(solid, base);
+                    assert_eq!(tinted, base);
                     assert_eq!(glass, base);
                     continue;
                 }
                 assert_eq!(solid.control & 255, 255);
-                assert!(
-                    glass.control & 255 < tinted.control & 255,
-                    "{:?} at {opacity}%",
-                    base.polarity
-                );
-                for palette in [solid, glass] {
+                assert!(glass.control & 255 <= tinted.control & 255);
+                for palette in [solid, tinted, glass] {
                     assert_eq!(
                         palette.workspace_background(opacity),
                         base.workspace_background(opacity)
@@ -1389,18 +1382,45 @@ mod tests {
     }
 
     #[test]
+    fn surface_treatment_reveals_distinct_amounts_of_backdrop() {
+        use crate::settings::SurfaceTreatment::*;
+
+        for base in [Palette::DARK, Palette::LIGHT] {
+            for opacity in [70, 80] {
+                // Compare normal controls on the same dark and light backdrop,
+                // including the window backing rather than just their raw alpha.
+                let reveal = |treatment| {
+                    let palette = base.for_surface_treatment(treatment, opacity);
+                    let on_desktop = |desktop| {
+                        let backing = composite(palette.workspace_background(opacity), desktop);
+                        composite(palette.control, backing) >> 24
+                    };
+                    on_desktop(0xffffffff) - on_desktop(0x000000ff)
+                };
+                assert_eq!(reveal(Solid), 0);
+                assert!(reveal(Tinted) >= 10, "{:?} at {opacity}%", base.polarity);
+                assert!(
+                    reveal(Glass) >= reveal(Tinted) + 10,
+                    "{:?} at {opacity}%: tinted {}, glass {}",
+                    base.polarity,
+                    reveal(Tinted),
+                    reveal(Glass)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn translucent_workspace_preserves_opaque_surfaces_and_text_contrast() {
         for base in [Palette::DARK, Palette::LIGHT] {
             assert_eq!(base.workspace_background(100), base.background);
-            assert_eq!(base.for_window_opacity(100), base);
-            let palette = base.for_window_opacity(60);
+            assert_eq!(
+                base.for_surface_treatment(crate::settings::SurfaceTreatment::Tinted, 100),
+                base
+            );
+            let palette = base.for_surface_treatment(crate::settings::SurfaceTreatment::Tinted, 60);
             assert_eq!(palette.workspace_background(60) & 255, 153);
             assert_eq!(palette.background, base.background);
-            if base == Palette::DARK {
-                assert_eq!(palette.control, base.control);
-            } else {
-                assert!(palette.control & 255 < base.control & 255);
-            }
             assert_eq!(palette.popover, base.popover);
             assert_eq!(palette.foreground, base.foreground);
             for desktop in [0x000000ff, 0xffffffff] {
@@ -1416,7 +1436,8 @@ mod tests {
         let base = Palette::DARK;
         let opaque_ink = composite(base.secondary(), base.background);
         for opacity in crate::settings::MIN_WINDOW_OPACITY..100 {
-            let palette = base.for_window_opacity(opacity);
+            let palette =
+                base.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, opacity);
             assert_ne!(palette.secondary(), palette.foreground);
             let bright_backing = composite(palette.workspace_background(opacity), 0xffffffff);
             let dark_backing = composite(palette.workspace_background(opacity), 0x000000ff);
@@ -1428,7 +1449,11 @@ mod tests {
         }
         // In particular, the common 80% setting no longer promotes helper
         // text to almost-white even though the base ink is already readable.
-        assert_eq!(base.for_window_opacity(80).secondary(), opaque_ink);
+        assert_eq!(
+            base.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, 80)
+                .secondary(),
+            opaque_ink
+        );
     }
 
     #[test]
@@ -1436,7 +1461,8 @@ mod tests {
         let base = Palette::LIGHT;
         let mut previous_alpha = 0;
         for opacity in crate::settings::MIN_WINDOW_OPACITY..=100 {
-            let palette = base.for_window_opacity(opacity);
+            let palette =
+                base.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, opacity);
             let alpha = palette.control & 255;
             assert!(alpha >= previous_alpha && alpha > 0);
             previous_alpha = alpha;

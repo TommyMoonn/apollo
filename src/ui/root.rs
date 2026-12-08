@@ -1986,14 +1986,21 @@ impl ApolloRoot {
                     .child(TextRole::Control.apply(div()).child("Codec"))
                     .child(codec_dropdown),
             )
-            .child(row().child(encoder_label).child(encoder_dropdown))
-            .children(match state {
-                EncodingState::Unavailable(reason) => Some(components::inline_message(
-                    format!("NVIDIA NVENC is unavailable: {reason}"),
-                    palette,
-                )),
-                _ => None,
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(ui_px(M.rule))
+                    .child(row().child(encoder_label).child(encoder_dropdown))
+                    .children(match state {
+                        EncodingState::Unavailable(reason) => Some(components::inline_message(
+                            format!("NVIDIA NVENC is unavailable: {reason}"),
+                            palette,
+                        )),
+                        _ => None,
+                    }),
+            )
             .child(row().child(quality_label).child(quality))
             .children(quality_error.map(|message| components::inline_message(message, palette)))
             .children(format_error.map(|message| components::inline_message(message, palette)));

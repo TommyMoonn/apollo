@@ -606,7 +606,7 @@ pub(super) fn preview_choice(
         })
         .flex()
         .flex_col()
-        .gap(ui_px(M.tight))
+        .gap(ui_px(M.compact))
         .w(ui_px(THEME_PREVIEW_WIDTH))
         .max_w_full()
         .min_w_0()
@@ -622,17 +622,24 @@ pub(super) fn preview_choice(
         .bg(rgba(palette.control))
         .child(thumbnail)
         .child(
-            TextRole::Control
-                .apply(div())
-                .truncate()
-                .child(label.to_owned()),
-        )
-        .child(
-            TextRole::Secondary
-                .apply(div())
-                .truncate()
-                .text_color(rgba(palette.secondary()))
-                .child(description.to_owned()),
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(ui_px(M.rule))
+                .child(
+                    TextRole::Control
+                        .apply(div())
+                        .truncate()
+                        .child(label.to_owned()),
+                )
+                .child(
+                    TextRole::Secondary
+                        .apply(div())
+                        .truncate()
+                        .text_color(rgba(palette.secondary()))
+                        .child(description.to_owned()),
+                ),
         );
     if let Some(click) = click {
         card = card
@@ -722,7 +729,7 @@ fn message_block(title: &str, message: &str, palette: Palette) -> Div {
         .flex_col()
         .w_full()
         .min_w_0()
-        .gap(ui_px(M.related))
+        .gap(ui_px(M.tight))
         .child(heading(title.to_owned()).text_color(rgba(palette.foreground)))
         .child(inline_message(message.to_owned(), palette))
 }
@@ -778,11 +785,19 @@ pub fn centered_state(
                     .text_color(rgba(palette.secondary())),
             )
             .child(
-                heading(title)
-                    .text_center()
-                    .text_color(rgba(palette.foreground)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(ui_px(M.tight))
+                    .child(
+                        heading(title)
+                            .text_center()
+                            .text_color(rgba(palette.foreground)),
+                    )
+                    .child(inline_message(message, palette).text_center()),
             )
-            .child(inline_message(message, palette).text_center())
             .children(action.map(|action| div().mt(ui_px(M.tight)).child(action))),
     )
 }

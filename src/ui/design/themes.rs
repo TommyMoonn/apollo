@@ -836,7 +836,8 @@ mod tests {
         assert_eq!(light.primary, 0x18395aff);
         // Polarity, not equality with the built-in background, controls glass.
         for opacity in [60, 80, 100] {
-            let glass = light.for_window_opacity(opacity);
+            let glass =
+                light.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, opacity);
             assert_eq!(glass.chrome_fill(), 0);
             assert_eq!(glass.primary, light.primary);
             assert_eq!(glass.popover, light.popover);
@@ -846,7 +847,11 @@ mod tests {
             );
             assert_eq!(glass.control_hover() & 255, glass.control & 255);
         }
-        assert_eq!(dark.for_window_opacity(60).chrome_fill(), dark.background);
+        assert_eq!(
+            dark.for_surface_treatment(crate::settings::SurfaceTreatment::Glass, 60)
+                .chrome_fill(),
+            dark.background
+        );
     }
 
     #[test]
@@ -858,8 +863,9 @@ mod tests {
             let base = document.palette(polarity).unwrap();
             for opacity in [60, 80, 100] {
                 let tinted = base.for_surface_treatment(Tinted, opacity);
-                assert_eq!(tinted, base.for_window_opacity(opacity));
-                for treatment in [Solid, Glass] {
+                let glass = base.for_surface_treatment(Glass, opacity);
+                assert!(glass.control & 255 <= tinted.control & 255);
+                for treatment in [Solid, Tinted, Glass] {
                     let palette = base.for_surface_treatment(treatment, opacity);
                     assert_eq!(palette.control & 0xffffff00, base.control & 0xffffff00);
                     assert_eq!(palette.primary, base.primary);
@@ -898,7 +904,8 @@ mod tests {
         let palette = base.for_surface_treatment(SurfaceTreatment::Glass, 60);
         // On a bright desktop, the intended glass alpha would lose secondary
         // text contrast. Retain backing without replacing the theme's colors.
-        assert_eq!(palette.control, base.control);
+        assert!(palette.control & 255 > 38);
+        assert_eq!(palette.control & 0xffffff00, base.control & 0xffffff00);
         let backing = composite(palette.workspace_background(60), 0xffffffff);
         let control = composite(palette.control_pressed(), backing);
         assert!(contrast(palette.secondary(), control) >= 4.5);
