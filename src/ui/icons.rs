@@ -1,7 +1,7 @@
 //! Semantic icon roles, immutable pack manifests and GPUI asset resolution.
 //!
-//! The current artwork is Lucide 0.468.0. Feature views never select pack paths.
-use std::cell::RefCell;
+//! Feature views never select pack paths. The default artwork is Lucide 0.468.0.
+use std::{cell::RefCell, sync::OnceLock};
 
 use crate::settings::IconPackPreference;
 
@@ -71,8 +71,12 @@ const FIXED_ASSETS: &[(&str, &[u8])] = &[
     ),
 ];
 
-struct IconPack {
-    id: IconPackPreference,
+pub(super) struct IconPack {
+    pub(super) id: IconPackPreference,
+    #[cfg(windows)]
+    pub(super) label: &'static str,
+    #[cfg(windows)]
+    pub(super) variant: &'static str,
     source: &'static str,
     revision: &'static str,
     notice: &'static str,
@@ -84,6 +88,10 @@ struct IconPack {
 
 static LUCIDE: IconPack = IconPack {
     id: IconPackPreference::Lucide,
+    #[cfg(windows)]
+    label: "Lucide",
+    #[cfg(windows)]
+    variant: "Default",
     source: "https://github.com/lucide-icons/lucide",
     revision: "0.468.0",
     notice: "Lucide and Feather in THIRD_PARTY_NOTICES.md",
@@ -91,10 +99,176 @@ static LUCIDE: IconPack = IconPack {
     fallbacks: &[],
 };
 
-// Only reviewed packs belong here. The other preference IDs are not installed.
-const PACKS: &[&IconPack] = &[&LUCIDE];
+// Each manifest embeds only the glyphs Apollo uses, never an entire icon library.
+macro_rules! pack_assets {
+    ($family:literal, $($file:literal => [$($role:ident),+]),+ $(,)?) => {
+        &[$(IconAsset {
+            roles: &[$(IconRole::$role),+],
+            path: concat!("icons/", $family, "/", $file, ".svg"),
+            bytes: include_bytes!(concat!("../../assets/icons/", $family, "/", $file, ".svg")),
+        }),+]
+    };
+}
+
+static TABLER: IconPack = IconPack {
+    id: IconPackPreference::Tabler,
+    #[cfg(windows)]
+    label: "Tabler",
+    #[cfg(windows)]
+    variant: "Outline",
+    source: "https://github.com/tabler/tabler-icons",
+    revision: "3.55.0 (Iconify blob fb7157659832a2d8bf44c6629d7a56592786c248)",
+    notice: "Tabler in THIRD_PARTY_NOTICES.md",
+    assets: pack_assets!("tabler",
+        "arrow-left" => [Back],
+        "settings" => [Settings],
+        "palette" => [Appearance],
+        "chevron-down" => [Expand],
+        "arrow-up" => [MoveEarlier],
+        "arrow-down" => [MoveLater],
+        "pencil" => [Edit],
+        "trash" => [Delete],
+        "folder-open" => [OpenFolder],
+        "chevron-left" => [Previous],
+        "chevron-right" => [Next],
+        "chevrons-left" => [JumpBackward],
+        "chevrons-right" => [JumpForward],
+        "player-play" => [Play],
+        "player-pause" => [Pause],
+        "copy" => [Copy],
+        "minus" => [Decrease, Cancelled],
+        "plus" => [Increase],
+        "check" => [Completed],
+        "x" => [Failed],
+        "list" => [Queue],
+        "info-circle" => [Unavailable],
+        "alert-circle" => [Warning, Error],
+    ),
+    fallbacks: &[],
+};
+
+static PHOSPHOR: IconPack = IconPack {
+    id: IconPackPreference::Phosphor,
+    #[cfg(windows)]
+    label: "Phosphor",
+    #[cfg(windows)]
+    variant: "Regular",
+    source: "https://github.com/phosphor-icons/core",
+    revision: "2.1.1 (Iconify blob bcf0b7ebcc18a0a451e37fc884ca3166997ea690)",
+    notice: "Phosphor in THIRD_PARTY_NOTICES.md",
+    assets: pack_assets!("phosphor",
+        "arrow-left" => [Back],
+        "gear-six" => [Settings],
+        "palette" => [Appearance],
+        "caret-down" => [Expand],
+        "arrow-up" => [MoveEarlier],
+        "arrow-down" => [MoveLater],
+        "pencil-simple" => [Edit],
+        "trash" => [Delete],
+        "folder-open" => [OpenFolder],
+        "caret-left" => [Previous],
+        "caret-right" => [Next],
+        "caret-double-left" => [JumpBackward],
+        "caret-double-right" => [JumpForward],
+        "play" => [Play],
+        "pause" => [Pause],
+        "copy" => [Copy],
+        "minus" => [Decrease, Cancelled],
+        "plus" => [Increase],
+        "check" => [Completed],
+        "x" => [Failed],
+        "list-bullets" => [Queue],
+        "info" => [Unavailable],
+        "warning-circle" => [Warning, Error],
+    ),
+    fallbacks: &[],
+};
+
+static ICONOIR: IconPack = IconPack {
+    id: IconPackPreference::Iconoir,
+    #[cfg(windows)]
+    label: "Iconoir",
+    #[cfg(windows)]
+    variant: "Outline",
+    source: "https://github.com/iconoir-icons/iconoir",
+    revision: "7.12.2 (Iconify blob a30c7ba9b5f16d55bfbbf14eefd72aa6922bccb1)",
+    notice: "Iconoir in THIRD_PARTY_NOTICES.md",
+    assets: pack_assets!("iconoir",
+        "arrow-left" => [Back],
+        "settings" => [Settings],
+        "palette" => [Appearance],
+        "nav-arrow-down" => [Expand],
+        "arrow-up" => [MoveEarlier],
+        "arrow-down" => [MoveLater],
+        "edit-pencil" => [Edit],
+        "trash" => [Delete],
+        "folder" => [OpenFolder],
+        "nav-arrow-left" => [Previous],
+        "nav-arrow-right" => [Next],
+        "fast-arrow-left" => [JumpBackward],
+        "fast-arrow-right" => [JumpForward],
+        "play" => [Play],
+        "pause" => [Pause],
+        "copy" => [Copy],
+        "minus" => [Decrease, Cancelled],
+        "plus" => [Increase],
+        "check" => [Completed],
+        "xmark" => [Failed],
+        "list" => [Queue],
+        "info-circle" => [Unavailable],
+        "warning-circle" => [Warning, Error],
+    ),
+    fallbacks: &[],
+};
+
+static REICON: IconPack = IconPack {
+    id: IconPackPreference::Reicon,
+    #[cfg(windows)]
+    label: "Reicon",
+    #[cfg(windows)]
+    variant: "Outline",
+    source: "https://github.com/dqev/reicon",
+    revision: "v1.5.0 (data blob 3642a7851b1093d21421f6294b3d002fa341ce67)",
+    notice: "Reicon in THIRD_PARTY_NOTICES.md",
+    assets: pack_assets!("reicon",
+        "arrow-left" => [Back],
+        "setting" => [Settings],
+        "paintbrush" => [Appearance],
+        "chevron-down" => [Expand],
+        "arrow-up" => [MoveEarlier],
+        "arrow-down" => [MoveLater],
+        "edit" => [Edit],
+        "trash9" => [Delete],
+        "folder4" => [OpenFolder],
+        "chevron-left" => [Previous],
+        "chevron-right" => [Next],
+        "arrows-left" => [JumpBackward],
+        "arrows-right" => [JumpForward],
+        "play3" => [Play],
+        "pause3" => [Pause],
+        "copy3" => [Copy],
+        "minus" => [Decrease, Cancelled],
+        "plus" => [Increase],
+        "check" => [Completed],
+        "x" => [Failed],
+        "list3" => [Queue],
+        "info-circle" => [Unavailable],
+        "alert-circle" => [Warning, Error],
+    ),
+    fallbacks: &[],
+};
+
+const PACKS: &[&IconPack] = &[&LUCIDE, &TABLER, &PHOSPHOR, &ICONOIR, &REICON];
 
 impl IconPack {
+    #[cfg(windows)]
+    pub(super) fn preview_path(&self, role: IconRole) -> &'static str {
+        // Only validated packs are exposed to the picker.
+        self.resolve(role)
+            .expect("registered pack covers preview role")
+            .path
+    }
+
     fn asset(&self, role: IconRole) -> Option<IconAsset> {
         self.assets
             .iter()
@@ -186,12 +360,33 @@ thread_local! {
     static ACTIVE_PATHS: RefCell<ResolvedPaths> = RefCell::new(resolved_paths(&LUCIDE));
 }
 
-fn effective_pack(preference: IconPackPreference) -> &'static IconPack {
-    PACKS
+// Validation is performed once per process, not during ordinary view rendering.
+pub(super) fn available_packs() -> &'static [&'static IconPack] {
+    static VALIDATED: OnceLock<Vec<&'static IconPack>> = OnceLock::new();
+    VALIDATED.get_or_init(|| {
+        PACKS
+            .iter()
+            .copied()
+            .filter(|pack| pack.validate().is_ok())
+            .collect()
+    })
+}
+
+fn resolve_pack(packs: &[&'static IconPack], preference: IconPackPreference) -> &'static IconPack {
+    packs
         .iter()
         .copied()
-        .find(|pack| pack.id == preference && pack.validate().is_ok())
+        .find(|pack| pack.id == preference)
         .unwrap_or(&LUCIDE)
+}
+
+fn effective_pack(preference: IconPackPreference) -> &'static IconPack {
+    resolve_pack(available_packs(), preference)
+}
+
+#[cfg(windows)]
+pub(super) fn effective_preference(preference: IconPackPreference) -> IconPackPreference {
+    effective_pack(preference).id
 }
 
 pub(super) fn apply_pack(preference: IconPackPreference) {
@@ -260,24 +455,37 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_preferences_use_lucide_without_changing_fixed_assets() {
-        for preference in [
+    fn selecting_each_pack_resolves_its_own_artwork_and_preserves_fixed_assets() {
+        let preferences = [
             IconPackPreference::Lucide,
             IconPackPreference::Tabler,
             IconPackPreference::Phosphor,
             IconPackPreference::Iconoir,
             IconPackPreference::Reicon,
-        ] {
+        ];
+        assert_eq!(available_packs().len(), preferences.len());
+        for preference in preferences {
+            let pack = effective_pack(preference);
+            assert_eq!(pack.id, preference);
             apply_pack(preference);
-            assert_eq!(effective_pack(preference).id, IconPackPreference::Lucide);
             for &role in IconRole::ALL {
-                assert_eq!(role.path(), LUCIDE.asset(role).unwrap().path);
+                let asset = pack.asset(role).expect("all shipped roles map directly");
+                assert_eq!(role.path(), asset.path);
+                if preference != IconPackPreference::Lucide {
+                    assert_ne!(role.path(), LUCIDE.asset(role).unwrap().path);
+                }
             }
-            assert_eq!(IconRole::Edit.path(), "icons/pencil.svg");
-            assert_eq!(IconRole::Warning.path(), "icons/alert-circle.svg");
-            assert_eq!(IconRole::Cancelled.path(), "icons/minus.svg");
             assert_eq!(asset_bytes(SPINNER_PATH), Some(FIXED_ASSETS[1].1));
         }
+        apply_pack(IconPackPreference::Lucide);
+        assert_eq!(IconRole::Edit.path(), "icons/pencil.svg");
+    }
+
+    #[test]
+    fn unavailable_pack_resolves_to_lucide() {
+        let pack = resolve_pack(&[&LUCIDE], IconPackPreference::Reicon);
+        assert_eq!(pack.id, IconPackPreference::Lucide);
+        assert_eq!(resolved_paths(pack), resolved_paths(&LUCIDE));
     }
 
     #[test]

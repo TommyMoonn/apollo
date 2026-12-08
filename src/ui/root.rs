@@ -3612,6 +3612,23 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn set_icon_pack_preference(
+        &mut self,
+        preference: settings::IconPackPreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_icon_pack(preference);
+        if self.core.settings == before {
+            return;
+        }
+        super::icons::apply_pack(preference);
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
     fn window_background(&self) -> settings::WindowBackground {
         self.core
             .settings

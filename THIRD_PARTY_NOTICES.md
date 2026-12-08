@@ -159,6 +159,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Alternate icon packs (MIT)
+
+The alternate SVGs are embedded in `assets/icons/<family>/`. They retain the selected upstream path geometry, with standalone SVG wrappers, inherited paint attributes, and `currentColor` for GPUI tinting. The exact source data and variant pins are recorded in [the asset manifest notes](assets/icons/README.md).
+
+- Tabler: https://github.com/tabler/tabler-icons/blob/master/LICENSE
+- Phosphor: https://github.com/phosphor-icons/core/blob/main/LICENSE
+- Iconoir: https://github.com/iconoir-icons/iconoir/blob/main/LICENSE
+- Reicon: https://github.com/dqev/reicon/blob/v1.5.0/LICENSE
+
+```
+MIT License
+
+Copyright (c) 2020-2026 Paweł Kuna (Tabler)
+Copyright (c) 2023 Phosphor Icons
+Copyright (c) 2021 Luca Burgio (Iconoir)
+Copyright (c) 2025 REICON
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Rust dependency inventory
 
 The following table records the pre-GPUI locked Windows x64 runtime dependency inventory, plus the direct GPUI packages pinned to Zed v1.29.3 (commit `d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7`). GPUI's complete transitive graph and corresponding notices must be reconciled against the resolved lockfile before distributing the migrated application. License expressions are reproduced from package metadata.

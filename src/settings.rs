@@ -514,6 +514,11 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn set_icon_pack(&mut self, preference: IconPackPreference) {
+        self.icon_pack = preference;
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn animation_speed(&self) -> u8 {
         self.animation_speed.0
     }
@@ -1071,10 +1076,8 @@ mod tests {
             ("iconoir", IconPackPreference::Iconoir),
             ("reicon", IconPackPreference::Reicon),
         ] {
-            let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
-                "icon_pack": id,
-            }))
-            .unwrap();
+            let mut settings = AppSettings::default();
+            settings.set_icon_pack(preference);
             assert_eq!(settings.icon_pack(), preference);
             assert_eq!(
                 settings.appearance_is_default(),

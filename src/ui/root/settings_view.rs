@@ -1,5 +1,5 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba};
+use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba, svg};
 
 use crate::settings::{self, InterfaceDensity, ReduceMotion};
 use crate::ui::{
@@ -9,7 +9,7 @@ use crate::ui::{
         DensityMetrics, METRICS as M, Palette, RadiusChoice, TextRole, preview_radius_px,
         radius_px, ui_px,
     },
-    shell,
+    icons, shell,
 };
 
 use super::ApolloRoot;
@@ -101,7 +101,9 @@ fn choice_group(label: &'static str, count: u16, window: &Window) -> Stateful<Di
     };
     let columns = if fits(count) {
         count
-    } else if count == 4 && fits(2) {
+    } else if count >= 5 && fits(3) {
+        3
+    } else if count >= 4 && fits(2) {
         2
     } else {
         1
@@ -119,6 +121,59 @@ fn choice_group(label: &'static str, count: u16, window: &Window) -> Stateful<Di
 }
 
 impl ApolloRoot {
+    fn icon_pack_choices(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
+        let requested = self.core.settings.icon_pack();
+        let selected = icons::effective_preference(requested);
+        let packs = icons::available_packs();
+        let cards = choice_group("Icon pack", packs.len() as u16, window).children(
+            packs.iter().map(|pack| {
+                let preference = pack.id;
+                let sample = preview_stage(palette)
+                    .h(ui_px(64.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(ui_px(M.tight))
+                    .children(
+                        [
+                            IconRole::OpenFolder,
+                            IconRole::Edit,
+                            IconRole::Settings,
+                            IconRole::Queue,
+                            IconRole::Delete,
+                        ]
+                        .map(|role| {
+                            svg()
+                                .path(pack.preview_path(role))
+                                .size(ui_px(18.))
+                                .flex_shrink_0()
+                                .text_color(rgba(palette.foreground))
+                        }),
+                    );
+                components::preview_choice(
+                    format!("icon-pack-{:?}", preference),
+                    pack.label,
+                    pack.variant,
+                    sample,
+                    selected == preference,
+                    Some(Box::new(cx.listener(move |root, _, window, cx| {
+                        root.set_icon_pack_preference(preference, window, cx);
+                    }))),
+                    palette,
+                )
+                .w_full()
+            }),
+        );
+        section("Icons")
+            .child(cards)
+            .children((requested != selected).then(|| {
+                components::inline_message(
+                    "The saved icon pack is unavailable. Using Lucide.",
+                    palette,
+                )
+            }))
+    }
+
     fn radius_choices(
         &self,
         palette: Palette,
@@ -527,6 +582,7 @@ impl ApolloRoot {
                 [reset.render(palette, window)],
             ))
             .child(self.theme_gallery(palette, window, cx))
+            .child(self.icon_pack_choices(palette, window, cx))
             .child(section("Typography").child(typeface_row).child(font_size_row))
             .child(section("Geometry")
                 .child(ui_zoom_row)
