@@ -1,7 +1,7 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
 use gpui::{
-    Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, relative,
-    rgba, svg,
+    BoxShadow, Context, Div, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    relative, rgba, svg,
 };
 
 use crate::settings::{
@@ -249,6 +249,41 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
+// The desktop and both material samples use the same coordinate space. Only
+// Acrylic includes the rear window; Mica samples the wallpaper on its own.
+fn preview_wallpaper() -> Div {
+    div().relative().w_full().h_full().bg(linear_gradient(
+        135.,
+        linear_color_stop(rgba(0x303030ff), 0.),
+        linear_color_stop(rgba(0xc0c0c0ff), 1.),
+    ))
+}
+
+fn preview_rear_window(softened: bool) -> Div {
+    let window = div()
+        .absolute()
+        .left(relative(0.025))
+        .top(relative(0.035))
+        .w(relative(0.55))
+        .h(relative(0.72))
+        .rounded(ui_px(5.));
+    if softened {
+        // A shadow-only quad is a soft-edged silhouette, not a blur pass over
+        // the live UI. GPUI's existing shadow shader filters the rectangle.
+        window.shadow(vec![
+            BoxShadow::new(gpui::px(0.), gpui::px(0.), rgba(0xe0e0e0ff).into())
+                .blur_radius(ui_px(12.)),
+        ])
+    } else {
+        window
+            .overflow_hidden()
+            .bg(rgba(0xe0e0e0ff))
+            .border(ui_px(M.rule))
+            .border_color(rgba(0x969696ff))
+            .child(div().h(ui_px(13.)).bg(rgba(0xbcbcbcff)))
+    }
+}
+
 fn window_preview(
     palette: Palette,
     background: settings::WindowBackground,
@@ -268,13 +303,7 @@ fn window_preview(
     };
     let description =
         format!("Illustrative material preview: {label}, contrast increased {contrast}%");
-    // Keep the reference desktop identical in every mode. Only the material
-    // beneath the sample window's tint changes.
-    let desktop = linear_gradient(
-        135.,
-        linear_color_stop(rgba(0x202020ff), 0.),
-        linear_color_stop(rgba(0xe8e8e8ff), 1.),
-    );
+    let inset = ui_px(M.focal);
     let control_height = ui_px(M.compact_height)
         .max(gpui::px(TextRole::Control.resolve().line_height) + ui_px(2. * M.tight));
     let sample_control = |value: &'static str, dropdown: bool| {
@@ -377,27 +406,63 @@ fn window_preview(
         .id("window-preview")
         .role(gpui::Role::Image)
         .aria_label(description)
+        .relative()
         .min_w_0()
         .min_h(ui_px(220.))
         .flex()
         .flex_col()
         .overflow_hidden()
         .rounded(radius_px())
-        .bg(desktop)
-        .p(ui_px(M.focal))
+        .p(inset)
         .child(
             div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h_full()
+                .child(preview_wallpaper().child(preview_rear_window(false))),
+        )
+        .child(
+            div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_auto()
                 .min_w_0()
                 .overflow_hidden()
                 .rounded(radius_px())
-                // Mica samples wallpaper rather than live desktop content.
-                // Approximate its quieter material response within the window
-                // only, below the same opacity-controlled tint used by Blur.
+                .bg(rgba(palette.background))
+                .when(background.mode != BackgroundMode::Opaque, |surface| {
+                    surface.child(
+                        // Extend back to the desktop bounds before clipping to
+                        // the sample window, so the rear silhouette stays aligned.
+                        div()
+                            .absolute()
+                            .top(-inset)
+                            .bottom(-inset)
+                            .left(-inset)
+                            .right(-inset)
+                            .child(
+                                preview_wallpaper().when(
+                                    background.mode == BackgroundMode::Blurred,
+                                    |wallpaper| wallpaper.child(preview_rear_window(true)),
+                                ),
+                            ),
+                    )
+                })
                 .when(background.mode == BackgroundMode::Mica, |surface| {
-                    surface.bg(rgba(0x848484cc))
+                    // Mica is a subdued wallpaper-derived material, not a
+                    // more heavily blurred image of other windows.
+                    surface.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h_full()
+                            .bg(rgba((palette.background & 0xffffff00) | 0xb8)),
+                    )
                 })
                 .child(sample),
         )
