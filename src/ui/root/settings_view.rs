@@ -256,12 +256,10 @@ fn window_preview(
 ) -> Stateful<Div> {
     use settings::BackgroundMode;
 
-    // A material swatch, not a screenshot of the native compositor. Blur keeps
-    // a broad luminance transition; Mica uses a quieter wallpaper-derived wash.
-    let (material, dark, light) = match background.mode {
-        BackgroundMode::Opaque => ("Opaque", 0x202020ff, 0xe8e8e8ff),
-        BackgroundMode::Blurred => ("Blur", 0x202020ff, 0xe8e8e8ff),
-        BackgroundMode::Mica => ("Mica", 0x686868ff, 0x969696ff),
+    let material = match background.mode {
+        BackgroundMode::Opaque => "Opaque",
+        BackgroundMode::Blurred => "Blur",
+        BackgroundMode::Mica => "Mica",
     };
     let label = if background.mode == BackgroundMode::Opaque {
         material.to_owned()
@@ -270,10 +268,12 @@ fn window_preview(
     };
     let description =
         format!("Illustrative material preview: {label}, contrast increased {contrast}%");
+    // Keep the reference desktop identical in every mode. Only the material
+    // beneath the sample window's tint changes.
     let desktop = linear_gradient(
         135.,
-        linear_color_stop(rgba(dark), 0.),
-        linear_color_stop(rgba(light), 1.),
+        linear_color_stop(rgba(0x202020ff), 0.),
+        linear_color_stop(rgba(0xe8e8e8ff), 1.),
     );
     let control_height = ui_px(M.compact_height)
         .max(gpui::px(TextRole::Control.resolve().line_height) + ui_px(2. * M.tight));
@@ -308,6 +308,71 @@ fn window_preview(
                 )
             })
     };
+    let sample = div()
+        .flex()
+        .flex_col()
+        .flex_auto()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(radius_px())
+        .border(ui_px(M.rule))
+        .border_color(rgba(palette.border()))
+        .bg(rgba(palette.workspace_background(background.opacity)))
+        .text_color(rgba(palette.foreground))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_px(M.compact))
+                .px(ui_px(M.related))
+                .py(ui_px(M.compact))
+                .border_b(ui_px(M.rule))
+                .border_color(rgba(palette.separator()))
+                .child(TextRole::Control.apply(div()).child("Apollo"))
+                .child(
+                    TextRole::Secondary
+                        .apply(div())
+                        .text_color(rgba(palette.secondary()))
+                        .truncate()
+                        .child(label),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .justify_center()
+                .gap(ui_px(M.compact))
+                .p(ui_px(M.related))
+                .child(sample_control("clip.mkv", false))
+                .child(sample_control("MP4", true))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_px(M.compact))
+                        .child(
+                            div()
+                                .w(relative(0.34))
+                                .h(ui_px(4.))
+                                .rounded(radius_px())
+                                .bg(rgba(palette.track())),
+                        )
+                        .child(
+                            TextRole::Control
+                                .apply(div())
+                                .px(ui_px(M.compact))
+                                .py(ui_px(M.tight))
+                                .rounded(radius_px())
+                                .bg(rgba(palette.primary))
+                                .text_color(rgba(palette.primary_foreground))
+                                .child("Queue"),
+                        ),
+                ),
+        );
     div()
         .id("window-preview")
         .role(gpui::Role::Image)
@@ -328,64 +393,13 @@ fn window_preview(
                 .min_w_0()
                 .overflow_hidden()
                 .rounded(radius_px())
-                .border(ui_px(M.rule))
-                .border_color(rgba(palette.border()))
-                .bg(rgba(palette.workspace_background(background.opacity)))
-                .text_color(rgba(palette.foreground))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(ui_px(M.compact))
-                        .px(ui_px(M.related))
-                        .py(ui_px(M.compact))
-                        .border_b(ui_px(M.rule))
-                        .border_color(rgba(palette.separator()))
-                        .child(TextRole::Control.apply(div()).child("Apollo"))
-                        .child(
-                            TextRole::Secondary
-                                .apply(div())
-                                .text_color(rgba(palette.secondary()))
-                                .truncate()
-                                .child(label),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .justify_center()
-                        .gap(ui_px(M.compact))
-                        .p(ui_px(M.related))
-                        .child(sample_control("clip.mkv", false))
-                        .child(sample_control("MP4", true))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(ui_px(M.compact))
-                                .child(
-                                    div()
-                                        .w(relative(0.34))
-                                        .h(ui_px(4.))
-                                        .rounded(radius_px())
-                                        .bg(rgba(palette.track())),
-                                )
-                                .child(
-                                    TextRole::Control
-                                        .apply(div())
-                                        .px(ui_px(M.compact))
-                                        .py(ui_px(M.tight))
-                                        .rounded(radius_px())
-                                        .bg(rgba(palette.primary))
-                                        .text_color(rgba(palette.primary_foreground))
-                                        .child("Queue"),
-                                ),
-                        ),
-                ),
+                // Mica samples wallpaper rather than live desktop content.
+                // Approximate its quieter material response within the window
+                // only, below the same opacity-controlled tint used by Blur.
+                .when(background.mode == BackgroundMode::Mica, |surface| {
+                    surface.bg(rgba(0x848484cc))
+                })
+                .child(sample),
         )
 }
 
@@ -507,7 +521,7 @@ impl ApolloRoot {
         let mut controls = div()
             .flex()
             .flex_col()
-            .justify_center()
+            .justify_start()
             .min_w_0()
             .gap(ui_px(M.related))
             .child(preference_row(
