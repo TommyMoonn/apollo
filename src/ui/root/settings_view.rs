@@ -449,7 +449,7 @@ fn window_preview(
 fn choice_group(label: &'static str, count: u16, window: &Window) -> Stateful<Div> {
     // Match the shared page inset; switch to equal-width tracks rather than
     // leaving unused space beside fixed-width cards at larger window sizes.
-    let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+    let available = shell::content_width(window);
     let fits = |columns: u16| {
         ui_px(f32::from(columns) * GEOMETRY_CARD_MIN_WIDTH + f32::from(columns - 1) * M.compact)
             <= available
@@ -660,7 +660,7 @@ impl ApolloRoot {
         // Reserve room for the miniature and a complete preference row. Measure
         // the complete shared slider at the active font size, rather than
         // switching to a single column at an arbitrary viewport width.
-        let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+        let available = shell::content_width(window);
         let preview_width = available * 0.4;
         let text = window.text_system();
         let label_width = [
@@ -811,7 +811,7 @@ impl ApolloRoot {
     ) -> (Div, gpui::Pixels) {
         let padding = ui_px(components::SEGMENTED_PADDING);
         let border = ui_px(M.rule);
-        let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+        let available = shell::content_width(window);
         let named_width = SettingsPage::ALL
             .iter()
             .map(|page| {
@@ -1198,6 +1198,18 @@ impl ApolloRoot {
             &self.ui_zoom_input,
             cx,
         );
+        let constrained = self.core.settings.constrain_content_width();
+        let content_width_switch = components::toggle_switch(
+            "constrain-content-width",
+            "Constrain content width",
+            constrained,
+            self.can_navigate().then(|| {
+                Box::new(cx.listener(move |root, _, window, cx| {
+                    root.set_content_width_preference(!constrained, window, cx);
+                })) as _
+            }),
+            palette,
+        );
         let corner_radius_row = slider_row(
             "Corner radius",
             CORNER_RADIUS_SPEC,
@@ -1310,6 +1322,12 @@ impl ApolloRoot {
             .child(
                 section("Geometry")
                     .child(ui_zoom_row)
+                    .child(preference_row(
+                        "Constrain content width",
+                        Some("Center content within 960 px at 100% zoom."),
+                        content_width_switch,
+                        palette,
+                    ))
                     .child(preference_group(
                         "Corners",
                         None,

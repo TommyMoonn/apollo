@@ -585,6 +585,12 @@ pub(crate) struct AppSettings {
     font_size: FontSize,
     #[serde(default, deserialize_with = "deserialize_ui_zoom")]
     ui_zoom: UiZoom,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    constrain_content_width: bool,
     #[serde(default, deserialize_with = "deserialize_corner_radius")]
     corner_radius: CornerRadius,
     // Disambiguates explicit Custom from a matching preset; older settings
@@ -748,6 +754,16 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn constrain_content_width(&self) -> bool {
+        self.constrain_content_width
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_constrain_content_width(&mut self, enabled: bool) {
+        self.constrain_content_width = enabled;
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn corner_radius(&self) -> u8 {
         self.corner_radius.0
     }
@@ -884,6 +900,7 @@ impl AppSettings {
             && self.typeface == TypefacePreference::default()
             && self.font_size == FontSize::default()
             && self.ui_zoom == UiZoom::default()
+            && !self.constrain_content_width
             && self.corner_radius == CornerRadius::default()
             && !self.corner_radius_custom
             && self.interface_density == InterfaceDensity::default()
@@ -903,6 +920,7 @@ impl AppSettings {
         self.typeface = TypefacePreference::default();
         self.font_size = FontSize::default();
         self.ui_zoom = UiZoom::default();
+        self.constrain_content_width = false;
         self.corner_radius = CornerRadius::default();
         self.corner_radius_custom = false;
         self.interface_density = InterfaceDensity::default();
@@ -1587,6 +1605,34 @@ mod tests {
             assert_eq!(settings.font_size(), 24);
             assert_eq!(settings.theme(), ThemePreference::Light);
         }
+    }
+
+    #[test]
+    fn content_width_preference_defaults_off_and_round_trips() {
+        for json in [
+            serde_json::json!({}),
+            serde_json::json!({"constrain_content_width": "invalid", "font_size": 18}),
+        ] {
+            let settings: AppSettings = serde_json::from_value(json).unwrap();
+            assert!(!settings.constrain_content_width());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        assert!(!settings.constrain_content_width());
+        settings.set_constrain_content_width(true);
+        assert!(!settings.appearance_is_default());
+        settings.save(&path).unwrap();
+        let (mut restored, error) = AppSettings::load(&path);
+        assert_eq!(error, None);
+        assert_eq!(restored, settings);
+        assert!(restored.constrain_content_width());
+        restored.set_constrain_content_width(false);
+        restored.save(&path).unwrap();
+        assert!(!AppSettings::load(&path).0.constrain_content_width());
+        restored.set_constrain_content_width(true);
+        restored.reset_appearance();
+        assert!(restored.appearance_is_default());
     }
 
     #[test]

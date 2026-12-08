@@ -608,8 +608,7 @@ mod view {
                 Section::Waiting => waiting_width,
                 Section::Finished => finished_width,
             };
-            window.viewport_size().width
-                < actions + ui_px(2. * (M.inset + M.rule) + M.related + 140.)
+            shell::content_width(window) < actions + ui_px(M.related + 140.)
         };
         let mut active_cancel = active_cancel;
         let mut clear_finished = clear_finished;

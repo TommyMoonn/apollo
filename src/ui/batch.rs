@@ -28,6 +28,7 @@ mod view {
         ui::{
             components::{self, ActionState, Button, IconRole, Tone},
             design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
+            shell,
         },
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
@@ -72,7 +73,7 @@ mod view {
             let mut toggle = Button::new("measure-toggle", TOGGLES[0], Tone::Standard);
             toggle.alternate_labels = TOGGLES;
             let toggle = toggle.measured_width(window);
-            let content_width = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
+            let content_width = shell::content_width(window);
             let status_space = content_width
                 - edit
                 - toggle

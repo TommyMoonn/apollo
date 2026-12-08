@@ -2,14 +2,32 @@
 //! body space; otherwise the page itself is the only scroll owner.
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{Div, SharedString, Stateful, div, prelude::*, px, rgba};
+use gpui::{Div, Pixels, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 
 use super::{
     components,
-    design::{EntranceFrame, METRICS as M, Palette, TextRole, ui_px},
+    design::{
+        EntranceFrame, METRICS as M, Palette, TextRole, page_content_limit, page_content_width,
+        ui_px,
+    },
     motion::SmoothScroll,
     title_bar,
 };
+
+/// The same usable width used by the centered page column and its responsive children.
+pub(super) fn content_width(window: &Window) -> Pixels {
+    px(page_content_width(f32::from(window.viewport_size().width)))
+}
+
+/// The shared column includes its insets; the width token describes usable content.
+pub(super) fn content_column() -> Div {
+    let column = div().flex().flex_col().w_full().min_w_0().p(ui_px(M.inset));
+    if let Some(limit) = page_content_limit() {
+        column.max_w(px(limit) + ui_px(2. * M.inset))
+    } else {
+        column
+    }
+}
 
 /// One identity geometry for navigable surfaces, independent of title role or
 /// the presence of metadata. Actions reflow as a group rather than moving the back arrow.
@@ -159,11 +177,7 @@ pub fn page(
         body.into_any_element()
     };
     let has_footer = footer.is_some();
-    let content = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .p(ui_px(M.inset))
+    let content = content_column()
         .when(scroll_page && clearance > px(0.), |content| {
             content.pt(ui_px(M.inset).max(clearance + overlay_inset))
         })
@@ -210,11 +224,14 @@ pub fn page(
             }
         })
         .id("shell-page")
-        .size_full();
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center();
     if scroll_page {
         let page = scroll
             .track(page.overflow_y_scroll())
-            .child(content.min_h_full());
+            .child(content.min_h_full().flex_shrink_0());
         // Short windows scroll the entire page. Leading clearance keeps the
         // header reachable at the initial scroll position.
         if let Some(strip) = overlay {

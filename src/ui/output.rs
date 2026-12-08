@@ -2,6 +2,7 @@
 use super::{
     components,
     design::{METRICS as M, Palette, TextRole, ui_px},
+    shell,
     text_input::TextInput,
 };
 use gpui::{Div, Entity, Stateful, Window, div, prelude::*};
@@ -42,7 +43,7 @@ impl OutputRow<'_> {
                 )
             })
             .fold(ui_px(0.), |a, b| a.max(b));
-        let narrow = window.viewport_size().width < ui_px(560.);
+        let narrow = shell::content_width(window) < ui_px(560. - 2. * M.inset);
         let filename = div()
             .flex()
             .items_center()

@@ -341,6 +341,7 @@ impl ApolloRoot {
         super::design::apply_typeface(preferences.typeface(), cx.text_system());
         super::design::apply_font_size(preferences.font_size());
         super::design::apply_ui_zoom(preferences.ui_zoom());
+        super::design::apply_content_width_constraint(preferences.constrain_content_width());
         super::design::apply_corner_radius(preferences.corner_radius());
         super::design::apply_density(preferences.interface_density());
         super::icons::apply_pack(preferences.icon_pack());
@@ -1492,8 +1493,9 @@ impl ApolloRoot {
                 + components::text_width(window.text_system(), TextRole::Secondary, "dB")
                 + ui_px(2. * (M.compact + M.rule) + M.tight),
         );
-        let narrow = window.viewport_size().width
-            < (ui_px(480.) + gain_width - ui_px(super::theme::TRACK_GAIN_CONTROL_WIDTH));
+        let narrow = shell::content_width(window)
+            < (ui_px(480. - 2. * M.inset) + gain_width
+                - ui_px(super::theme::TRACK_GAIN_CONTROL_WIDTH));
         let rows = controls
             .tracks
             .iter()
@@ -1828,7 +1830,7 @@ impl ApolloRoot {
                     }
                 }),
             ));
-        let narrow = window.viewport_size().width < ui_px(480.);
+        let narrow = shell::content_width(window) < ui_px(480. - 2. * M.inset);
         let mut text_error = None;
         if target.is_custom() {
             if self
@@ -2655,8 +2657,7 @@ impl ApolloRoot {
             scrubber.sync(value, maximum, enabled, palette)
         });
         // Reserve source geometry independently of the accepted image dimensions.
-        let preview_width = (f32::from(window.viewport_size().width) / super::design::zoom_scale()
-            - M.inset * 2.
+        let preview_width = (f32::from(shell::content_width(window)) / super::design::zoom_scale()
             - M.related)
             .max(1.);
         let preview_size =
@@ -3878,6 +3879,23 @@ impl ApolloRoot {
             return;
         }
         super::design::apply_ui_zoom(self.core.settings.ui_zoom());
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
+    fn set_content_width_preference(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() || self.core.settings.constrain_content_width() == enabled {
+            return;
+        }
+        let before = self.core.settings.clone();
+        self.core.settings.set_constrain_content_width(enabled);
+        super::design::apply_content_width_constraint(enabled);
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -5453,15 +5471,20 @@ impl Render for ApolloRoot {
             )
         } else {
             self.entrance.settle();
-            div().id("exit-page").size_full().overflow_y_scroll().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_h_full()
-                    .justify_center()
-                    .p(ui_px(M.inset))
-                    .child(self.exit_view(palette, window, cx)),
-            )
+            div()
+                .id("exit-page")
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .overflow_y_scroll()
+                .child(
+                    shell::content_column()
+                        .min_h_full()
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(self.exit_view(palette, window, cx)),
+                )
         };
 
         // Settings can cover Queue and its retained shell; editors must still

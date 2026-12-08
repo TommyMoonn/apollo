@@ -520,6 +520,7 @@ thread_local! {
     static EFFECTIVE_MOTION: std::cell::Cell<MotionPolicy> = const { std::cell::Cell::new(MotionPolicy::resolve(crate::settings::DEFAULT_ANIMATION_SPEED, false)) };
     static EFFECTIVE_DENSITY: std::cell::Cell<crate::settings::InterfaceDensity> = const { std::cell::Cell::new(crate::settings::InterfaceDensity::Standard) };
     static EFFECTIVE_CORNER_RADIUS: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_CORNER_RADIUS) };
+    static CONSTRAIN_CONTENT_WIDTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_UI_ZOOM) };
     static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
     static EFFECTIVE_TYPEFACE: std::cell::RefCell<Arc<str>> =
@@ -912,6 +913,7 @@ pub const SPINNER_CYCLE_MS: u64 = 900;
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
     pub inset: f32,
+    pub content_max_width: f32,
     pub tight: f32,
     pub compact: f32,
     pub related: f32,
@@ -936,6 +938,7 @@ pub struct Metrics {
 
 pub const METRICS: Metrics = Metrics {
     inset: 28.,
+    content_max_width: 960.,
     tight: 4.,
     compact: 7.,
     related: 11.,
@@ -957,6 +960,30 @@ pub const METRICS: Metrics = Metrics {
     state_content_max_width: 420.,
     state_icon_size: 24.,
 };
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_content_width_constraint(enabled: bool) {
+    CONSTRAIN_CONTENT_WIDTH.with(|current| current.set(enabled));
+}
+
+/// Optional usable-width cap in scaled logical pixels. Both shell layout and
+/// responsive measurements resolve the same preference.
+#[cfg(any(windows, test))]
+pub(super) fn page_content_limit() -> Option<f32> {
+    CONSTRAIN_CONTENT_WIDTH.with(|enabled| {
+        enabled
+            .get()
+            .then(|| METRICS.content_max_width * zoom_scale())
+    })
+}
+
+/// Usable page width, excluding the unscaled root border and scaled page insets.
+#[cfg(any(windows, test))]
+pub(super) fn page_content_width(viewport_width: f32) -> f32 {
+    let available =
+        (viewport_width - 2. * METRICS.rule - 2. * METRICS.inset * zoom_scale()).max(0.);
+    page_content_limit().map_or(available, |limit| available.min(limit))
+}
 
 pub const SURFACE_MOTION_MS: u64 = 300;
 pub const DETAIL_MOTION_MS: u64 = 180;
@@ -1445,6 +1472,30 @@ mod tests {
         }
         apply_ui_zoom(100);
         apply_font_size(14);
+    }
+
+    #[test]
+    fn page_width_respects_viewport_and_zoom() {
+        for zoom in [80, 100, 150] {
+            apply_ui_zoom(zoom);
+            let scale = zoom_scale();
+            let padding = 2. * METRICS.inset * scale + 2. * METRICS.rule;
+            let cap = 960. * scale;
+            for enabled in [false, true, false] {
+                apply_content_width_constraint(enabled);
+                assert_eq!(page_content_limit(), enabled.then_some(cap));
+                for (viewport, expected) in [
+                    (0., 0.),
+                    (padding, 0.),
+                    (padding + 320. * scale, 320. * scale),
+                    (padding + cap, cap),
+                    (3840., if enabled { cap } else { 3840. - padding }),
+                ] {
+                    assert!((page_content_width(viewport) - expected).abs() < 0.001);
+                }
+            }
+        }
+        apply_ui_zoom(100);
     }
 
     #[test]
