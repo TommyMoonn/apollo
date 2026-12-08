@@ -24,6 +24,7 @@ pub(super) struct TextInput {
     placeholder: Option<SharedString>,
     bordered: bool,
     stepper: bool,
+    joined_field: bool,
     commit_number_on_finish: bool,
     number_edited: bool,
     number: Option<(i16, NumberSpec)>,
@@ -53,6 +54,7 @@ impl TextInput {
             placeholder: None,
             bordered: true,
             stepper: false,
+            joined_field: false,
             commit_number_on_finish: false,
             number_edited: false,
             number: None,
@@ -80,6 +82,10 @@ impl TextInput {
     }
     pub(super) fn set_borderless(&mut self) {
         self.bordered = false;
+    }
+    pub(super) fn set_joined_field(&mut self) {
+        self.set_borderless();
+        self.joined_field = true;
     }
     pub(super) fn new_timestamp(
         value: String,
@@ -120,7 +126,7 @@ impl TextInput {
     ) -> Self {
         let mut input = Self::new_committed_number(value, label, spec, window, cx);
         input.stepper = true;
-        input.set_borderless();
+        input.set_joined_field();
         input
     }
     /// A plain numeric field that commits complete edits instead of publishing
@@ -670,7 +676,7 @@ impl Element for InputLine {
             .max(cursor - (bounds.size.width - ui_px(2.)).max(ui_px(0.)))
             .max(ui_px(0.))
             .min((line.width() - bounds.size.width + ui_px(2.)).max(ui_px(0.)));
-        let center_offset = if input.commit_number_on_finish {
+        let center_offset = if input.commit_number_on_finish || input.joined_field {
             ((bounds.size.width - line.width() - ui_px(1.)) / 2.).max(ui_px(0.))
         } else {
             ui_px(0.)
@@ -765,6 +771,7 @@ impl Render for TextInput {
         }
         let palette = self.palette;
         let bordered = self.bordered;
+        let joined = self.joined_field;
         let field = TextRole::Control
             .apply(div())
             .id(if self.number.is_some() {
@@ -788,7 +795,11 @@ impl Render for TextInput {
             .items_center()
             .min_w_0()
             .w_full()
-            .min_h(ui_px(M.compact_height))
+            .min_h(if joined {
+                components::control_height() - ui_px(2. * M.rule)
+            } else {
+                ui_px(M.compact_height)
+            })
             .px(ui_px(M.compact))
             .py(ui_px(M.tight))
             .when(bordered, |element| {
@@ -817,6 +828,9 @@ impl Render for TextInput {
                     .cursor(CursorStyle::IBeam)
                     .when(bordered, |element| {
                         element.focus(move |style| style.border_color(rgba(palette.foreground)))
+                    })
+                    .when(joined, |element| {
+                        element.focus_visible(move |style| style.bg(rgba(palette.control_hover())))
                     })
                     .on_key_down(cx.listener(Self::key))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -852,35 +866,13 @@ impl Render for TextInput {
                     input.step_number(true, window, cx);
                 })));
         }
-        let height = decrement.minimum_height() - ui_px(2. * M.rule);
-        let width = ui_px(48.).max(
-            components::text_width(
-                window.text_system(),
-                TextRole::Control,
-                &spec.format(spec.maximum),
-            ) + ui_px(2. * M.compact + 2.),
-        );
-        let divider = || {
-            div()
-                .w(ui_px(M.rule))
-                .h(height)
-                .flex_shrink_0()
-                .bg(rgba(palette.separator()))
-        };
-        div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .rounded(radius_px())
-            .border(ui_px(M.rule))
-            .border_color(rgba(palette.border()))
-            .bg(rgba(palette.control))
-            .overflow_hidden()
-            .child(decrement.render_joined_icon(IconRole::Decrease, palette, window))
-            .child(divider())
-            .child(div().w(width).flex_shrink_0().child(field.min_h(height)))
-            .child(divider())
-            .child(increment.render_joined_icon(IconRole::Increase, palette, window))
-            .into_any_element()
+        components::number_stepper(
+            decrement.render_joined_icon(IconRole::Decrease, palette, window),
+            field,
+            increment.render_joined_icon(IconRole::Increase, palette, window),
+            palette,
+            window,
+        )
+        .into_any_element()
     }
 }

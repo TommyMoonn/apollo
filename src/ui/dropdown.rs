@@ -8,7 +8,7 @@ use gpui::{
 
 use super::{
     components::{self, ActionState, Button, IconRole, Tone},
-    design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
+    design::{METRICS as M, Palette, TextRole, inset_radius_px, radius_px, ui_px},
 };
 
 pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
@@ -56,7 +56,7 @@ pub(super) fn menu_option(
             .py(ui_px(M.tight - M.rule))
             .border(ui_px(M.rule))
             .border_color(rgba(0))
-            .rounded(radius_px())
+            .rounded(inset_radius_px(M.tight + M.rule))
             .bg(rgba(if selected || highlighted {
                 selected_fill
             } else {

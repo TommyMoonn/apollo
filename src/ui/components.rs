@@ -12,7 +12,8 @@ use gpui::{
 };
 
 use super::design::{
-    METRICS as M, Palette, TextRole, checkbox_radius_px, effective_motion, radius_px, ui_px,
+    METRICS as M, Palette, TextRole, checkbox_radius_px, effective_motion, inset_radius_px,
+    radius_px, ui_px,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,6 +412,83 @@ pub(super) fn control_height() -> Pixels {
         .max(px(TextRole::Control.resolve().line_height) + ui_px(2. * (M.tight + M.rule)))
 }
 
+/// All settings steppers use one measured editor width, including signed
+/// fractional values. Longer custom dimensions can scroll within the editor.
+pub(super) fn number_editor_width(window: &Window) -> Pixels {
+    ui_px(56.).max(
+        text_width(window.text_system(), TextRole::Control, "-70.0") + ui_px(2. * M.compact + 2.),
+    )
+}
+
+/// Shared numeric unit column. Reserve the widest unit in the group so the
+/// control bodies line up, and align the unit text to the trailing edge.
+pub(super) fn number_unit_width(window: &Window, units: &[&str]) -> Pixels {
+    units.iter().fold(px(0.), |width, unit| {
+        width.max(text_width(window.text_system(), TextRole::Control, unit))
+    })
+}
+
+pub(super) fn number_with_unit(
+    control: impl IntoElement,
+    unit: &'static str,
+    unit_width: Pixels,
+    palette: Palette,
+    window: &Window,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(ui_px(M.tight))
+        .child(control)
+        .child(
+            TextRole::Control
+                .apply(div())
+                .w(unit_width)
+                .text_right()
+                .relative()
+                .top(control_text_offset(window))
+                .text_color(rgba(palette.secondary()))
+                .child(unit),
+        )
+}
+
+/// The shared joined shell keeps the field and both buttons the same size.
+pub(super) fn number_stepper(
+    decrement: Stateful<Div>,
+    field: impl IntoElement,
+    increment: Stateful<Div>,
+    palette: Palette,
+    window: &Window,
+) -> Div {
+    let height = control_height() - ui_px(2. * M.rule);
+    let divider = || {
+        div()
+            .w(ui_px(M.rule))
+            .h(height)
+            .flex_shrink_0()
+            .bg(rgba(palette.separator()))
+    };
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(radius_px())
+        .border(ui_px(M.rule))
+        .border_color(rgba(palette.border()))
+        .bg(rgba(palette.control))
+        .overflow_hidden()
+        .child(decrement.rounded(inset_radius_px(M.rule)))
+        .child(divider())
+        .child(
+            div()
+                .w(number_editor_width(window))
+                .flex_shrink_0()
+                .child(field),
+        )
+        .child(divider())
+        .child(increment.rounded(inset_radius_px(M.rule)))
+}
+
 pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     div()
         .flex()
@@ -439,7 +517,11 @@ pub(super) fn segmented_selector(
         .border(ui_px(M.rule))
         .border_color(rgba(palette.border()))
         .bg(rgba(palette.control))
-        .children(items)
+        .children(
+            items
+                .into_iter()
+                .map(|item| item.rounded(inset_radius_px(SEGMENTED_PADDING + M.rule))),
+        )
 }
 
 /// Paint-only entry feedback. Keep element identity stable across policy changes;

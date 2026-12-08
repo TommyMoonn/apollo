@@ -1,27 +1,23 @@
 //! Source-independent operation preference controls.
-use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, rgba};
+use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*};
 
 use crate::{
     app::{
         NavigationState,
         dialogs::{DialogOutcome, FileDialogRequest},
     },
-    audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy},
+    audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
     audio_mix::model::{
         AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
     },
-    frame_capture::{
-        frame_index::FrameStep,
-        model::{FrameCaptureDefaults, FrameCaptureFormat},
-    },
+    frame_capture::{frame_index::FrameStep, model::FrameCaptureFormat},
     media::container::MediaContainer,
-    remux::model::RemuxDefaults,
     settings::operations::OutputDestination,
     ui::{
         audio_mix::{GAIN_SPEC, TARGET_FIELDS},
         components::{self, ActionState, Button, Tone},
-        design::{METRICS as M, Palette, TextRole, ui_px},
-        number::NumberSpec,
+        design::{METRICS as M, Palette, ui_px},
+        number::{NumberSpec, step_even_dimension},
         text_input::{Changed, Settled, TextInput},
         upscale::{codec_label, encoder_option_label, target_label},
     },
@@ -112,26 +108,21 @@ fn number_fields(prefs: AudioMixDefaults) -> [(&'static str, NumberSpec, i16); 4
 }
 
 fn numeric_control(
-    input: Entity<TextInput>,
+    input: impl IntoElement,
     unit: &'static str,
     palette: Palette,
     window: &Window,
 ) -> Div {
-    let text = window.text_system();
-    let input_width = ui_px(70.).max(
-        components::text_width(text, TextRole::Control, "-70.0") + ui_px(2. * (M.compact + M.rule)),
-    );
-    div()
-        .flex()
-        .items_center()
-        .gap(ui_px(M.tight))
-        .child(div().w(input_width).child(input))
-        .child(
-            TextRole::Control
-                .apply(div())
-                .text_color(rgba(palette.secondary()))
-                .child(unit),
-        )
+    components::number_with_unit(
+        input,
+        unit,
+        components::number_unit_width(
+            window,
+            &["dB", "LUFS", "dBTP", "LU", "px", "CRF", "CQ", "frames"],
+        ),
+        palette,
+        window,
+    )
 }
 
 impl ApolloRoot {
@@ -175,8 +166,7 @@ impl ApolloRoot {
         let fields = number_fields(self.core.settings.operations.audio_mix);
         let numbers = std::array::from_fn(|index| {
             let (label, spec, value) = fields[index];
-            let input =
-                cx.new(|cx| TextInput::new_committed_number(value, label.into(), spec, window, cx));
+            let input = cx.new(|cx| TextInput::new_stepper(value, label.into(), spec, window, cx));
             let subscription = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
                 let Some(value) = spec.parse(&change.0) else {
                     return;
@@ -208,7 +198,7 @@ impl ApolloRoot {
                 "CPU quality"
             };
             let input = cx.new(|cx| {
-                TextInput::new_committed_number(
+                TextInput::new_stepper(
                     quality_value(prefs, codec, nvenc),
                     label.into(),
                     spec,
@@ -238,12 +228,14 @@ impl ApolloRoot {
         let (width, height) = prefs.target.boundary();
         let upscale_dimensions = std::array::from_fn(|index| {
             let input = cx.new(|cx| {
-                TextInput::new_settled_text(
+                let mut field = TextInput::new_settled_text(
                     [width, height][index].to_string(),
                     DIMENSION_LABELS[index],
                     window,
                     cx,
-                )
+                );
+                field.set_joined_field();
+                field
             });
             let subscription = cx.subscribe(&input, move |root, input, _: &Settled, cx| {
                 let target = root.core.settings.operations.upscale.target;
@@ -282,7 +274,7 @@ impl ApolloRoot {
             (input, subscription)
         });
         let frame_step = cx.new(|cx| {
-            TextInput::new_committed_number(
+            TextInput::new_stepper(
                 self.core.settings.operations.frame_capture.step.count() as i16,
                 "Default frame step".into(),
                 FRAME_STEP_SPEC,
@@ -387,12 +379,6 @@ impl ApolloRoot {
             }),
             palette,
         );
-        let mut reset = Button::new("reset-mix-defaults", "Reset Audio Mix", Tone::Standard);
-        if self.can_navigate() && prefs != AudioMixDefaults::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                root.change_mix_defaults(|p| *p = AudioMixDefaults::default(), cx)
-            })));
-        }
         let enabled = self.can_navigate();
         let controls = self
             .operation_defaults_controls
@@ -416,10 +402,7 @@ impl ApolloRoot {
             .w_full()
             .min_w_0()
             .gap(ui_px(M.related))
-            .child(components::section_header(
-                "Audio Mix",
-                [reset.render(palette, window)],
-            ))
+            .child(components::heading("Audio Mix"))
             .child(preference_row("Track selection", None, tracks, palette))
             .child(preference_row(
                 fields[0].0,
@@ -459,14 +442,18 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.section))
+            .gap(ui_px(M.section / 2.))
             .child(self.common_output_surface(palette, window, cx))
+            .child(components::separator(palette))
             .child(body)
+            .child(components::separator(palette))
             .child(self.upscale_defaults_surface(palette, window, cx))
+            .child(components::separator(palette))
             .child(self.remux_defaults_surface(palette, window, cx))
+            .child(components::separator(palette))
             .child(self.extract_defaults_surface(palette, window, cx))
+            .child(components::separator(palette))
             .child(self.frame_capture_defaults_surface(palette, window, cx))
-            .child(self.operation_reset_action(palette, window, cx))
     }
 
     fn common_output_surface(
@@ -590,77 +577,35 @@ impl ApolloRoot {
         }
     }
 
-    fn operation_reset_action(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> Div {
-        let mut reset = Button::new(
-            "reset-all-operation-defaults",
-            "Reset all operation defaults",
-            Tone::Standard,
-        );
-        if self.can_navigate()
-            && (!self.core.settings.operations.is_default()
-                || !self.core.settings.output_defaults.is_default())
-        {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                if !root.can_navigate()
-                    || !matches!(root.core.navigation(), NavigationState::Settings { .. })
-                    || root.settings_page != SettingsPage::Operations
-                {
-                    return;
-                }
-                root.previous_focus = window.focused(cx);
-                root.reset_operations_confirming = true;
-                root.confirmation_modal.focus_cancel(window, cx);
-                cx.notify();
-            })));
-        }
-        div()
-            .flex()
-            .justify_end()
-            .child(reset.render(palette, window))
-    }
-
-    pub(super) fn resolve_operation_reset(
-        &mut self,
-        confirmed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !std::mem::take(&mut self.reset_operations_confirming) {
+    fn step_upscale_dimension(&mut self, index: usize, increase: bool, cx: &mut Context<Self>) {
+        let target = self.core.settings.operations.upscale.target;
+        if !target.is_custom() || !self.can_navigate() {
             return;
         }
-        if confirmed {
-            let before = self.core.settings.clone();
-            self.core.settings.reset_operation_defaults();
-            self.output_folder_error = None;
-            self.resolved_output_folder = None;
-            self.persist_changed_settings(&before);
+        let (width, height) = target.boundary();
+        let mut dimensions = [width, height];
+        let Some(next) = step_even_dimension(dimensions[index], increase) else {
+            return;
+        };
+        dimensions[index] = next;
+        let target = UpscaleTarget::Custom {
+            max_width: dimensions[0],
+            max_height: dimensions[1],
+        };
+        if validate_target_boundary(target).is_err() {
+            return;
         }
-        let focus = self
-            .previous_focus
-            .take()
-            .filter(|_| !confirmed)
-            .unwrap_or_else(|| self.focus.clone());
-        window.focus(&focus, cx);
+        self.change_upscale_defaults(|prefs| prefs.target = target, cx);
+        if let Some(controls) = self.operation_defaults_controls.as_mut() {
+            controls.dimension_error = None;
+            controls.upscale_dimensions[index]
+                .0
+                .update(cx, |input, cx| {
+                    input.restore_text(&next.to_string());
+                    cx.notify();
+                });
+        }
         cx.notify();
-    }
-
-    pub(super) fn operation_reset_view(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Deferred {
-        let mut cancel = Button::new("cancel-reset-operations", "Cancel", Tone::Standard);
-        cancel.state =
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_operation_reset(false, window, cx)
-            })));
-        let mut reset = Button::new("confirm-reset-operations", "Reset defaults", Tone::Primary);
-        reset.state =
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_operation_reset(true, window, cx)
-            })));
-        self.confirmation_modal.render("Reset operation defaults?", "Restore factory defaults for new files and batches. Existing drafts and queued jobs stay unchanged.", cancel, reset, palette, window)
     }
 
     fn upscale_defaults_surface(
@@ -747,15 +692,6 @@ impl ApolloRoot {
             }
             _ => None,
         };
-        let mut reset = Button::new("reset-upscale-defaults", "Reset Upscale", Tone::Standard);
-        if self.can_navigate() && prefs != UpscaleDefaults::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                root.change_upscale_defaults(|prefs| *prefs = UpscaleDefaults::default(), cx);
-                if let Some(controls) = root.operation_defaults_controls.as_mut() {
-                    controls.dimension_error = None;
-                }
-            })));
-        }
         let controls = self
             .operation_defaults_controls
             .as_ref()
@@ -767,10 +703,7 @@ impl ApolloRoot {
             .w_full()
             .min_w_0()
             .gap(ui_px(M.related))
-            .child(components::section_header(
-                "Upscale",
-                [reset.render(palette, window)],
-            ))
+            .child(components::heading("Upscale"))
             .child(preference_row("Target resolution", None, targets, palette));
         for (index, (input, _)) in controls.upscale_dimensions.iter().enumerate() {
             let custom = prefs.target.is_custom();
@@ -785,10 +718,42 @@ impl ApolloRoot {
             if custom {
                 let hint = (controls.dimension_error == Some(index))
                     .then_some("Enter a positive even number of pixels.");
+                let value = [max_width, max_height][index];
+                let decrease_label = format!("Decrease {}", DIMENSION_LABELS[index]);
+                let increase_label = format!("Increase {}", DIMENSION_LABELS[index]);
+                let mut decrease = Button::new(
+                    ("default-dimension-decrease", index),
+                    &decrease_label,
+                    Tone::Quiet,
+                );
+                let mut increase = Button::new(
+                    ("default-dimension-increase", index),
+                    &increase_label,
+                    Tone::Quiet,
+                );
+                if enabled && step_even_dimension(value, false).is_some() {
+                    decrease.state =
+                        ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                            root.step_upscale_dimension(index, false, cx)
+                        })));
+                }
+                if enabled && step_even_dimension(value, true).is_some() {
+                    increase.state =
+                        ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
+                            root.step_upscale_dimension(index, true, cx)
+                        })));
+                }
+                let stepper = components::number_stepper(
+                    decrease.render_joined_icon(components::IconRole::Decrease, palette, window),
+                    input.clone(),
+                    increase.render_joined_icon(components::IconRole::Increase, palette, window),
+                    palette,
+                    window,
+                );
                 body = body.child(preference_row(
                     DIMENSION_LABELS[index],
                     hint,
-                    numeric_control(input.clone(), "px", palette, window),
+                    numeric_control(stepper, "px", palette, window),
                     palette,
                 ));
             }
@@ -850,22 +815,13 @@ impl ApolloRoot {
             (palette, window),
             cx,
         );
-        let mut reset = Button::new("reset-remux-defaults", "Reset Remux", Tone::Standard);
-        if self.can_navigate() && prefs != RemuxDefaults::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                root.change_operation_defaults(|prefs| prefs.remux = RemuxDefaults::default(), cx)
-            })));
-        }
         div()
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
             .gap(ui_px(M.related))
-            .child(components::section_header(
-                "Remux",
-                [reset.render(palette, window)],
-            ))
+            .child(components::heading("Remux"))
             .child(preference_row("Output container", None, container, palette))
     }
 
@@ -904,29 +860,13 @@ impl ApolloRoot {
             (palette, window),
             cx,
         );
-        let mut reset = Button::new(
-            "reset-extract-defaults",
-            "Reset Audio Extract",
-            Tone::Standard,
-        );
-        if self.can_navigate() && prefs != AudioExtractDefaults::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                root.change_operation_defaults(
-                    |prefs| prefs.audio_extract = AudioExtractDefaults::default(),
-                    cx,
-                )
-            })));
-        }
         div()
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
             .gap(ui_px(M.related))
-            .child(components::section_header(
-                "Audio Extract",
-                [reset.render(palette, window)],
-            ))
+            .child(components::heading("Audio Extract"))
             .child(preference_row("Output format", None, formats, palette))
             .child(preference_row(
                 "Batch track selection",
@@ -969,29 +909,13 @@ impl ApolloRoot {
                 window,
             )
         });
-        let mut reset = Button::new(
-            "reset-frame-defaults",
-            "Reset Frame Capture",
-            Tone::Standard,
-        );
-        if self.can_navigate() && prefs != FrameCaptureDefaults::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                root.change_operation_defaults(
-                    |prefs| prefs.frame_capture = FrameCaptureDefaults::default(),
-                    cx,
-                )
-            })));
-        }
         div()
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
             .gap(ui_px(M.related))
-            .child(components::section_header(
-                "Frame Capture",
-                [reset.render(palette, window)],
-            ))
+            .child(components::heading("Frame Capture"))
             .child(preference_row("Output format", None, formats, palette))
             .child(preference_row(
                 "Default frame step",
@@ -1075,7 +999,15 @@ impl ApolloRoot {
             .child(preference_row(
                 "Default track gain",
                 None,
-                numeric_control(input.clone(), GAIN_SPEC.unit, palette, window),
+                components::number_with_unit(
+                    div()
+                        .w(ui_px(70.).max(components::number_editor_width(window)))
+                        .child(input.clone()),
+                    GAIN_SPEC.unit,
+                    components::number_unit_width(window, &[GAIN_SPEC.unit]),
+                    palette,
+                    window,
+                ),
                 palette,
             ))
     }

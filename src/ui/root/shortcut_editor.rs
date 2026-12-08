@@ -1,11 +1,9 @@
 //! Settings-only keyboard capture and explicit conflict resolution.
 use gpui::{Context, Div, KeyDownEvent, Pixels, Window, div, prelude::*};
 
-use crate::settings::shortcuts::{
-    AssignmentError, BindingError, Command, ShortcutPreferences, binding_error,
-};
+use crate::settings::shortcuts::{AssignmentError, BindingError, Command, binding_error};
 use crate::ui::{
-    components::{ActionState, Button, Tone},
+    components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, ui_px},
 };
 
@@ -121,19 +119,6 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> Div {
         let prefs = &self.core.settings.shortcuts;
-        let enabled = self.can_navigate();
-        let mut reset = Button::new("reset-shortcuts", "Reset shortcuts", Tone::Standard);
-        if enabled && !prefs.is_default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                if root.can_navigate() {
-                    let before = root.core.settings.clone();
-                    root.core.settings.shortcuts = ShortcutPreferences::default();
-                    root.persist_changed_settings(&before);
-                    window.focus(&root.shortcut_focus[&Command::OpenFiles], cx);
-                    cx.notify();
-                }
-            })));
-        }
         // Reserve the largest displayed binding, keeping a compact baseline
         // and allowing the rows to wrap at narrow window sizes.
         let binding_width = Command::ALL.into_iter().fold(
@@ -150,27 +135,25 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.section))
+            .gap(ui_px(M.section / 2.))
             .children(
-                ["Application", "Operations", "Queue", "Frame Capture"].map(|name| {
-                    section(name).children(
-                        Command::ALL
+                ["Application", "Operations", "Queue", "Frame Capture"]
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(index, name)| {
+                        let group = section(name).children(
+                            Command::ALL
+                                .into_iter()
+                                .filter(|command| group(*command) == name)
+                                .map(|command| {
+                                    self.shortcut_row(command, binding_width, palette, window, cx)
+                                }),
+                        );
+                        (index != 0)
+                            .then(|| components::separator(palette))
                             .into_iter()
-                            .filter(|command| group(*command) == name)
-                            .map(|command| {
-                                self.shortcut_row(command, binding_width, palette, window, cx)
-                            }),
-                    )
-                }),
-            )
-            .child(
-                div().flex().justify_end().child(
-                    reset
-                        .render(palette, window)
-                        .when(enabled && !prefs.is_default(), |button| {
-                            button.track_focus(&self.shortcut_reset_focus)
-                        }),
-                ),
+                            .chain([group])
+                    }),
             )
     }
 
@@ -186,7 +169,6 @@ impl ApolloRoot {
         let enabled = self.can_navigate() && command != Command::Back;
         let label = binding_label(prefs.binding(command));
         let mut bind = Button::new(("shortcut-bind", command as u64), &label, Tone::Standard);
-        let mut reset = Button::new(("shortcut-reset", command as u64), "Reset", Tone::Quiet);
         if enabled {
             bind.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                 if root.can_navigate() {
@@ -198,20 +180,6 @@ impl ApolloRoot {
                     cx.notify();
                 }
             })));
-            if prefs.binding(command) != command.default_binding() {
-                reset.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                        if root.can_navigate() {
-                            root.apply_shortcut_edit(
-                                command,
-                                command.default_binding().map(str::to_owned),
-                                &[],
-                                window,
-                                cx,
-                            );
-                        }
-                    })));
-            }
         }
         let controls = div()
             .flex()
@@ -228,11 +196,6 @@ impl ApolloRoot {
                     .when(enabled, |button| {
                         button.track_focus(&self.shortcut_focus[&command])
                     }),
-            )
-            .child(
-                reset
-                    .render(palette, window)
-                    .aria_label(format!("Reset {} shortcut", command_label(command))),
             );
         preference_row(command_label(command), None, controls, palette)
     }

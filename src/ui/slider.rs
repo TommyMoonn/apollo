@@ -45,7 +45,7 @@ mod view {
     use super::{NumberSpec, SliderRange};
     use crate::ui::{
         components,
-        design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
+        design::{METRICS as M, Palette, radius_px, ui_px},
         motion::{PointerDrag, detail_spring},
         text_input::{Changed, TextInput},
     };
@@ -133,8 +133,7 @@ mod view {
             if !enabled {
                 self.cancel_drag();
             }
-            // Typography and zoom commit only on release, so a parent redraw
-            // must not overwrite their in-progress track value.
+            // A parent redraw must not overwrite an in-progress track value.
             if !self.drag.active() {
                 self.value = self.range.clamp(value);
             }
@@ -248,20 +247,15 @@ mod view {
     // All appearance sliders reserve the same track, three-digit editor and
     // unit slot at the effective font size. Unit changes cannot move the track.
     fn editor_width(window: &Window) -> Pixels {
-        ui_px(52.).max(
-            components::text_width(window.text_system(), TextRole::Control, "150")
-                + ui_px(2. * (M.compact + M.rule) + 2.),
-        )
+        components::number_editor_width(window)
     }
 
     fn unit_width(window: &Window) -> Pixels {
-        components::text_width(window.text_system(), TextRole::Control, "px").max(
-            components::text_width(window.text_system(), TextRole::Control, "%"),
-        )
+        components::number_unit_width(window, &["px", "%"])
     }
 
     pub(in crate::ui) fn control_width(window: &Window) -> Pixels {
-        ui_px(TRACK_WIDTH + M.related + M.tight) + editor_width(window) + unit_width(window)
+        ui_px(TRACK_WIDTH + 2. * M.tight) + editor_width(window) + unit_width(window)
     }
 
     impl Render for Slider {
@@ -390,27 +384,20 @@ mod view {
             div()
                 .flex()
                 .items_center()
-                .gap(ui_px(M.related))
+                .gap(ui_px(M.tight))
                 .w(control_width(window))
                 .max_w_full()
                 .min_w_0()
                 .child(div().flex_1().min_w_0().child(track))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .gap(ui_px(M.tight))
-                        .child(div().w(editor_width(window)).child(self.input.clone()))
-                        .child(
-                            TextRole::Control
-                                .apply(div())
-                                .w(unit_width(window))
-                                .relative()
-                                .top(components::control_text_offset(window))
-                                .text_color(rgba(palette.secondary()))
-                                .child(self.unit),
-                        ),
+                    components::number_with_unit(
+                        div().w(editor_width(window)).child(self.input.clone()),
+                        self.unit,
+                        unit_width(window),
+                        palette,
+                        window,
+                    )
+                    .flex_shrink_0(),
                 )
         }
     }

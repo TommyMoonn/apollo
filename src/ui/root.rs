@@ -224,7 +224,6 @@ struct ApolloRoot {
     shortcut_edit: Option<ShortcutEdit>,
     shortcut_space_down: bool,
     shortcut_focus: HashMap<Command, FocusHandle>,
-    shortcut_reset_focus: FocusHandle,
     entrance: super::design::SurfaceEntrance<SurfaceKey>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
@@ -277,7 +276,6 @@ struct ApolloRoot {
     theme_message: Option<String>,
     theme_export_id: Option<String>,
     theme_remove_id: Option<String>,
-    reset_operations_confirming: bool,
     output_folder_error: Option<String>,
     resolved_output_folder: Option<PathBuf>,
     settings_error: Option<String>,
@@ -293,9 +291,9 @@ struct ApolloRoot {
     _window_bounds_subscription: Option<Subscription>,
     window_geometry_save: Option<Task<()>>,
     window_preference_error: Option<String>,
-    font_size_slider: gpui::Entity<super::slider::Slider>,
+    font_size_input: gpui::Entity<super::text_input::TextInput>,
     _font_size_subscription: Subscription,
-    ui_zoom_slider: gpui::Entity<super::slider::Slider>,
+    ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
     _ui_zoom_subscription: Subscription,
     corner_radius_slider: gpui::Entity<super::slider::Slider>,
     _corner_radius_subscription: Subscription,
@@ -350,41 +348,39 @@ impl ApolloRoot {
         let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
         cx.set_reduce_motion(reduced);
         super::design::apply_motion(preferences.animation_speed(), reduced);
-        let font_size_slider = cx.new(|cx| {
-            super::slider::Slider::new(
-                "font-size-slider",
-                "Font size",
+        let font_size_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                i16::from(preferences.font_size()),
+                "Font size".into(),
                 super::number::FONT_SIZE_SPEC,
-                preferences.font_size(),
                 window,
                 cx,
             )
         });
         let font_size_subscription = cx.subscribe_in(
-            &font_size_slider,
+            &font_size_input,
             window,
-            |root, _, changed: &super::slider::SliderChanged, window, cx| {
-                if changed.settled {
-                    root.set_font_size_preference(changed.value, window, cx);
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(value) = changed.0.parse::<u8>() {
+                    root.set_font_size_preference(value, window, cx);
                 }
             },
         );
-        let ui_zoom_slider = cx.new(|cx| {
-            super::slider::Slider::new(
-                "ui-zoom-slider",
-                "UI zoom",
+        let ui_zoom_input = cx.new(|cx| {
+            super::text_input::TextInput::new_stepper(
+                i16::from(preferences.ui_zoom()),
+                "UI zoom".into(),
                 super::number::UI_ZOOM_SPEC,
-                preferences.ui_zoom(),
                 window,
                 cx,
             )
         });
         let ui_zoom_subscription = cx.subscribe_in(
-            &ui_zoom_slider,
+            &ui_zoom_input,
             window,
-            |root, _, changed: &super::slider::SliderChanged, window, cx| {
-                if changed.settled {
-                    root.set_ui_zoom_preference(changed.value, window, cx);
+            |root, _, changed: &super::text_input::Changed, window, cx| {
+                if let Ok(value) = changed.0.parse::<u8>() {
+                    root.set_ui_zoom_preference(value, window, cx);
                 }
             },
         );
@@ -550,7 +546,6 @@ impl ApolloRoot {
                 .into_iter()
                 .map(|command| (command, cx.focus_handle().tab_stop(true).tab_index(0)))
                 .collect(),
-            shortcut_reset_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             picker_focus: None,
             drag_origin: None,
@@ -591,7 +586,6 @@ impl ApolloRoot {
             theme_message: None,
             theme_export_id: None,
             theme_remove_id: None,
-            reset_operations_confirming: false,
             output_folder_error: None,
             resolved_output_folder: None,
             settings_error,
@@ -611,9 +605,9 @@ impl ApolloRoot {
             _window_bounds_subscription: None,
             window_geometry_save: None,
             window_preference_error: None,
-            font_size_slider,
+            font_size_input,
             _font_size_subscription: font_size_subscription,
-            ui_zoom_slider,
+            ui_zoom_input,
             _ui_zoom_subscription: ui_zoom_subscription,
             corner_radius_slider,
             _corner_radius_subscription: corner_radius_subscription,
@@ -1141,7 +1135,6 @@ impl ApolloRoot {
         self.exit == ExitState::Open
             && self.pending_batch_operation.is_none()
             && self.theme_remove_id.is_none()
-            && !self.reset_operations_confirming
             && self.shortcut_edit.is_none()
             && !self.queue_cancel_confirming
             && !self.file_dialog.is_pending()
@@ -3954,8 +3947,6 @@ impl ApolloRoot {
 
     fn cancel_appearance_drags(&self, cx: &mut Context<Self>) {
         for slider in [
-            &self.font_size_slider,
-            &self.ui_zoom_slider,
             &self.corner_radius_slider,
             &self.window_opacity_slider,
             &self.contrast_slider,
@@ -4191,30 +4182,6 @@ impl ApolloRoot {
         }
     }
 
-    fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.core.settings.appearance_is_default() {
-            return;
-        }
-        self.cancel_appearance_drags(cx);
-        self.restore_translucency_focus(window, cx);
-        let before = self.core.settings.clone();
-        self.core.settings.reset_appearance();
-        self.reload_themes();
-        self.theme_message = None;
-        self.apply_window_background(window);
-        self.refresh_os_motion(window, cx);
-        super::design::apply_corner_radius(self.core.settings.corner_radius());
-        super::design::apply_density(self.core.settings.interface_density());
-        super::icons::apply_pack(self.core.settings.icon_pack());
-        super::design::apply_ui_zoom(self.core.settings.ui_zoom());
-        super::design::apply_font_size(self.core.settings.font_size());
-        super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
-        cx.set_window_appearance(native_window_appearance(ThemePreference::Dark));
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
     fn change_interface(
         &mut self,
         change: impl FnOnce(&mut settings::InterfaceSettings),
@@ -4444,9 +4411,6 @@ impl ApolloRoot {
         }
         if self.shortcut_edit.is_some() {
             self.dismiss_shortcut_edit(window, cx);
-        }
-        if self.reset_operations_confirming {
-            self.resolve_operation_reset(false, window, cx);
         }
         if self.theme_remove_id.is_some() {
             self.resolve_theme_removal(false, window, cx);
@@ -5565,15 +5529,12 @@ impl Render for ApolloRoot {
                     || root.exit == ExitState::Confirming
                     || root.queue_cancel_confirming
                     || root.theme_remove_id.is_some()
-                    || root.reset_operations_confirming
                 {
                     if event.keystroke.key == "escape" {
                         if root.pending_batch_operation.is_some() {
                             root.resolve_batch_operation(false, window, cx);
                         } else if root.exit == ExitState::Confirming {
                             root.dismiss_close(window, cx);
-                        } else if root.reset_operations_confirming {
-                            root.resolve_operation_reset(false, window, cx);
                         } else if root.theme_remove_id.is_some() {
                             root.resolve_theme_removal(false, window, cx);
                         } else {
@@ -5619,8 +5580,6 @@ impl Render for ApolloRoot {
                         Some(self.exit_confirmation_view(palette, window, cx))
                     } else if self.queue_cancel_confirming {
                         Some(self.cancel_queue_view(palette, window, cx))
-                    } else if self.reset_operations_confirming {
-                        Some(self.operation_reset_view(palette, window, cx))
                     } else if let Some(id) = &self.theme_remove_id {
                         Some(self.theme_removal_view(id, palette, window, cx))
                     } else if self.shortcut_edit.is_some() {

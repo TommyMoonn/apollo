@@ -12,7 +12,8 @@ use crate::ui::{
     self,
     components::{self, ActionState, Button, IconRole, Tone},
     design::{
-        DensityMetrics, METRICS as M, Palette, TextRole, preview_radius_px, radius_px, ui_px,
+        DensityMetrics, METRICS as M, Palette, TextRole, inset_radius_px, preview_radius_px,
+        radius_px, ui_px,
     },
     icons, shell,
 };
@@ -763,7 +764,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Div, gpui::Pixels) {
-        let padding = ui_px(2. * M.rule);
+        let padding = ui_px(components::SEGMENTED_PADDING);
         let border = ui_px(M.rule);
         let available = window.viewport_size().width - ui_px(2. * (M.inset + M.rule));
         let named_width = SettingsPage::ALL
@@ -820,7 +821,9 @@ impl ApolloRoot {
             } else {
                 button.render_icon(page.icon(), palette, window)
             };
-            tab.role(gpui::Role::Tab).aria_selected(selected)
+            tab.rounded(inset_radius_px(components::SEGMENTED_PADDING + M.rule))
+                .role(gpui::Role::Tab)
+                .aria_selected(selected)
         });
         let strip = div()
             .id("settings-tabs")
@@ -996,16 +999,6 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> Div {
         let preferences = self.core.settings.interface;
-        let mut reset = Button::new("reset-interface", "Reset interface", Tone::Standard);
-        if self.can_navigate() && preferences != InterfaceSettings::default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.change_interface(
-                    |preferences| *preferences = InterfaceSettings::default(),
-                    window,
-                    cx,
-                );
-            })));
-        }
         let startup = self.interface_choices(
             "startup-view",
             [(StartupView::Home, "Home"), (StartupView::Queue, "Queue")],
@@ -1073,7 +1066,7 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.section))
+            .gap(ui_px(M.section / 2.))
             .child(
                 section("Navigation")
                     .child(preference_row(
@@ -1089,6 +1082,7 @@ impl ApolloRoot {
                         palette,
                     )),
             )
+            .child(components::separator(palette))
             .child(
                 section("Presentation")
                     .child(preference_row("Show operation icons", None, icons, palette))
@@ -1105,13 +1099,8 @@ impl ApolloRoot {
                         palette,
                     )),
             )
+            .child(components::separator(palette))
             .child(self.window_preferences_section(palette, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(reset.render(palette, window)),
-            )
     }
 
     pub(super) fn settings_surface(
@@ -1120,13 +1109,6 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut reset = Button::new("reset-appearance", "Reset appearance", Tone::Standard);
-        if !self.core.settings.appearance_is_default() {
-            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.reset_appearance(window, cx);
-            })));
-        }
-
         let slider_row = |label: &'static str,
                           value: u8,
                           slider: &gpui::Entity<ui::slider::Slider>,
@@ -1136,16 +1118,39 @@ impl ApolloRoot {
             });
             preference_row(label, None, slider.clone(), palette)
         };
-        let font_size_row = slider_row(
+        let stepper_row = |label: &'static str,
+                           value: u8,
+                           input: &gpui::Entity<ui::text_input::TextInput>,
+                           unit: &'static str,
+                           cx: &mut Context<Self>| {
+            input.update(cx, |input, _| {
+                input.sync_number(i16::from(value), self.can_navigate(), palette, window);
+            });
+            preference_row(
+                label,
+                None,
+                components::number_with_unit(
+                    input.clone(),
+                    unit,
+                    components::number_unit_width(window, &["px", "%"]),
+                    palette,
+                    window,
+                ),
+                palette,
+            )
+        };
+        let font_size_row = stepper_row(
             "Font size",
             self.core.settings.font_size(),
-            &self.font_size_slider,
+            &self.font_size_input,
+            "px",
             cx,
         );
-        let ui_zoom_row = slider_row(
+        let ui_zoom_row = stepper_row(
             "UI zoom",
             self.core.settings.ui_zoom(),
-            &self.ui_zoom_slider,
+            &self.ui_zoom_input,
+            "%",
             cx,
         );
         let corner_radius_row = slider_row(
@@ -1257,18 +1262,17 @@ impl ApolloRoot {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(ui_px(M.section))
-            .child(components::section_header(
-                "Appearance",
-                [reset.render(palette, window)],
-            ))
+            .gap(ui_px(M.section / 2.))
             .child(self.theme_gallery(palette, window, cx))
+            .child(components::separator(palette))
             .child(self.icon_pack_choices(palette, window, cx))
+            .child(components::separator(palette))
             .child(
                 section("Typography")
                     .child(typeface_row)
                     .child(font_size_row),
             )
+            .child(components::separator(palette))
             .child(
                 section("Geometry")
                     .child(ui_zoom_row)
@@ -1286,6 +1290,7 @@ impl ApolloRoot {
                         palette,
                     )),
             )
+            .child(components::separator(palette))
             .child(
                 section("Motion")
                     .child(motion_row(
@@ -1297,6 +1302,7 @@ impl ApolloRoot {
                         components::segmented_selector(speed_choices, palette),
                     )),
             )
+            .child(components::separator(palette))
             .child(self.window_appearance_section(palette, window, cx))
     }
 }

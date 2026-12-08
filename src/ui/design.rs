@@ -41,14 +41,14 @@ pub struct Palette {
 impl Palette {
     pub const DARK: Self = Self {
         polarity: ThemePolarity::Dark,
-        primary: 0xffffffff,
+        primary: 0xf2f2f2ff,
         primary_foreground: 0x000000ff,
-        progress: 0xffffffff,
+        progress: 0xf2f2f2ff,
         control_hover: 0xffffff0e,
         control_pressed: 0xffffff1c,
         modal_scrim: 0x00000099,
         background: 0x000000ff,
-        foreground: 0xffffffff,
+        foreground: 0xf2f2f2ff,
         control: 0x000000ff,
         popover: 0x000000ff,
         caption_separator: 0xffffff2e,
@@ -61,8 +61,8 @@ impl Palette {
         hover: 0xffffff0e,
         pressed: 0xffffff1c,
         disabled: 0xffffff57,
-        primary_hover: 0xffffffe0,
-        primary_pressed: 0xffffffc2,
+        primary_hover: 0xf2f2f2e0,
+        primary_pressed: 0xf2f2f2c2,
         destructive_border: 0x7e3030ff,
         status_positive: 0x16a34aff,
         status_negative: 0xdc2626ff,
@@ -607,6 +607,19 @@ fn effective_corner_radius() -> f32 {
 #[cfg(windows)]
 pub(super) fn radius_px() -> gpui::Pixels {
     gpui::px(effective_corner_radius())
+}
+
+/// Concentric corners for an inset highlight. GPUI caps both radii at the
+/// painted bounds; subtracting the inset preserves that relationship even
+/// when a large configured radius turns the outer control into a capsule.
+#[cfg(any(windows, test))]
+fn inset_radius(inset: f32) -> f32 {
+    (effective_corner_radius() - inset * zoom_scale()).max(0.)
+}
+
+#[cfg(windows)]
+pub(super) fn inset_radius_px(inset: f32) -> gpui::Pixels {
+    gpui::px(inset_radius(inset))
 }
 
 /// Checkboxes use a proportional inner mark. Both fixed-size shapes are bounded;
@@ -1304,6 +1317,20 @@ mod tests {
         }
         apply_font_size(14);
         set_effective_typeface(FONT_FAMILY);
+    }
+
+    #[test]
+    fn nested_highlights_use_concentric_scaled_corners() {
+        for zoom in [80, 100, 150] {
+            apply_ui_zoom(zoom);
+            for radius in [0, 2, 4, 12, 24] {
+                apply_corner_radius(radius);
+                let expected = (f32::from(radius) - 3.).max(0.) * zoom_scale();
+                assert!((inset_radius(3.) - expected).abs() < 0.001);
+            }
+        }
+        apply_ui_zoom(100);
+        apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
     }
 
     #[test]

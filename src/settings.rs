@@ -876,7 +876,7 @@ impl AppSettings {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn appearance_is_default(&self) -> bool {
         self.theme == ThemePreference::default()
             && self.dark_theme == ThemeId::default()
@@ -895,7 +895,7 @@ impl AppSettings {
             && self.contrast == ContrastLevel::default()
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn reset_appearance(&mut self) {
         self.theme = ThemePreference::default();
         self.dark_theme = ThemeId::default();
@@ -944,7 +944,7 @@ impl AppSettings {
         true
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn reset_operation_defaults(&mut self) {
         self.operations = Default::default();
         self.output_defaults = Default::default();

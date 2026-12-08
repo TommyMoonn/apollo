@@ -112,11 +112,33 @@ pub(super) const WINDOW_HEIGHT_SPEC: NumberSpec = NumberSpec {
     ..WINDOW_WIDTH_SPEC
 };
 
+/// Upscale boundaries use the full positive-even u32 domain, not NumberSpec's
+/// signed fixed-precision range. Never overflow or admit a zero boundary.
+#[cfg(any(windows, test))]
+pub(super) fn step_even_dimension(value: u32, increase: bool) -> Option<u32> {
+    let next = if increase {
+        value.checked_add(2)
+    } else {
+        value.checked_sub(2)
+    }?;
+    (next > 0 && next.is_multiple_of(2)).then_some(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC,
     };
+
+    #[test]
+    fn dimension_steps_preserve_positive_even_bounds_without_overflow() {
+        use super::step_even_dimension;
+        assert_eq!(step_even_dimension(3840, true), Some(3842));
+        assert_eq!(step_even_dimension(3840, false), Some(3838));
+        assert_eq!(step_even_dimension(2, false), None);
+        assert_eq!(step_even_dimension(u32::MAX - 1, true), None);
+        assert_eq!(step_even_dimension(3841, true), None);
+    }
 
     #[test]
     fn appearance_percentage_edits_clamp_and_reject_invalid_drafts() {
