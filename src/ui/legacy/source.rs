@@ -194,7 +194,11 @@ impl ApolloApp {
         self.core.queue_confirmation = None;
         self.core.operation_action_error = None;
         self.state.intake_error_details_open = false;
-        match self.core.source.begin_load(path) {
+        match self
+            .core
+            .source
+            .begin_load(path, self.core.settings.operations)
+        {
             Some(MediaLoadStart::Reused) => {
                 let operation = self.core.active_operation().unwrap_or(Operation::AudioMix);
                 if self.activate_cached_source(operation) {

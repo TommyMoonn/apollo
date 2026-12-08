@@ -2,8 +2,8 @@
 
 use super::{
     model::{
-        AudioMixRequest, LoudnessNormalization, LoudnessTargets, OutputContainer,
-        SelectedAudioTrack, TrackGain,
+        AudioMixDefaults, AudioMixRequest, LoudnessNormalization, LoudnessTargets, OutputContainer,
+        SelectedAudioTrack, TrackGain, TrackPolicy,
     },
     validation::{AudioMixValidationError, validate_audio_mix_request},
 };
@@ -30,35 +30,44 @@ pub struct AudioMixDraft {
 }
 
 impl AudioMixDraft {
-    /// New Audio Mix sessions begin with every probed audio stream selected and MP4 output.
+    /// Factory Audio Mix defaults select every probed audio stream and MP4 output.
     pub fn new(media: &MediaFile) -> Self {
-        let mut state = Self::with_defaults(media);
+        Self::seeded(media, AudioMixDefaults::default())
+    }
+
+    pub fn seeded(media: &MediaFile, defaults: AudioMixDefaults) -> Self {
+        let mut state = Self::with_defaults(media, defaults);
         let _ = state.validation(media);
         state
     }
 
-    fn with_defaults(media: &MediaFile) -> Self {
+    fn with_defaults(media: &MediaFile, defaults: AudioMixDefaults) -> Self {
         Self {
             selected_streams: media
                 .audio_streams
                 .iter()
+                .take(if defaults.track_policy == TrackPolicy::First {
+                    1
+                } else {
+                    media.audio_streams.len()
+                })
                 .map(|stream| stream.stream_index)
                 .collect(),
             track_gains: media
                 .audio_streams
                 .iter()
-                .map(|stream| (stream.stream_index, TrackGain::default()))
+                .map(|stream| (stream.stream_index, defaults.gain))
                 .collect(),
-            normalization_enabled: false,
-            normalization_targets: LoudnessTargets::default(),
-            container: OutputContainer::Mp4,
+            normalization_enabled: defaults.normalization_enabled,
+            normalization_targets: defaults.targets,
+            container: defaults.container,
             output_name: OutputNameState::new(&media.path, default_output_stem(&media.path)),
             ready_validation: AudioMixReadyValidationCache::default(),
         }
     }
 
     pub fn from_request(media: &MediaFile, request: &AudioMixRequest) -> Self {
-        let mut state = Self::with_defaults(media);
+        let mut state = Self::with_defaults(media, AudioMixDefaults::default());
         state.selected_streams = request
             .selected_tracks
             .iter()
@@ -364,6 +373,7 @@ pub(crate) mod tests {
 
     use crate::audio_mix::model::{
         LoudnessNormalization, LoudnessTargets, OutputContainer, SelectedAudioTrack, TrackGain,
+        TrackPolicy,
     };
     use crate::audio_mix::validation::AudioMixValidationError;
 
@@ -420,6 +430,52 @@ pub(crate) mod tests {
         assert!(state.is_selected(1));
         assert!(state.is_selected(4));
         assert!(state.is_selected(9));
+    }
+
+    #[test]
+    fn seeded_mix_uses_source_relative_track_policy_and_supported_targets() {
+        let media = media();
+        assert_eq!(
+            AudioMixDraft::new(&media),
+            AudioMixDraft::seeded(&media, AudioMixDefaults::default())
+        );
+        let defaults = AudioMixDefaults {
+            track_policy: TrackPolicy::First,
+            gain: TrackGain::from_tenths_db(-35),
+            normalization_enabled: true,
+            targets: LoudnessTargets::from_tenths(-205, -12, 75),
+            container: OutputContainer::Mkv,
+        };
+        let mut draft = AudioMixDraft::seeded(&media, defaults);
+        let request = draft.validated_request(&media).unwrap();
+        assert_eq!(
+            request.selected_tracks,
+            vec![SelectedAudioTrack::new(1, defaults.gain)]
+        );
+        assert_eq!(
+            request.normalization,
+            LoudnessNormalization::Enabled(defaults.targets)
+        );
+        assert_eq!(request.output.extension().unwrap(), "mkv");
+        draft.select_all(&media);
+        assert!(
+            draft
+                .request(&media)
+                .selected_tracks
+                .iter()
+                .all(|track| track.gain == defaults.gain)
+        );
+        let mut incompatible = media;
+        incompatible.audio_streams[0].channels = Some(6);
+        incompatible.audio_streams[0].channel_layout = Some("5.1".into());
+        let draft = AudioMixDraft::seeded(&incompatible, defaults);
+        assert!(matches!(
+            draft.validated_request(&incompatible),
+            Err(AudioMixValidationError::UnsupportedChannelLayout {
+                stream_index: 1,
+                ..
+            })
+        ));
     }
 
     #[test]

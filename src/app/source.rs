@@ -22,6 +22,7 @@ pub(crate) struct SourceSession {
     error: Option<MediaError>,
     session_id: Option<u64>,
     next_session_id: u64,
+    pending_defaults: crate::settings::operations::OperationDefaults,
     pub(crate) audio_extract: Option<crate::audio_extract::draft::AudioExtractDraft>,
     pub(crate) remux: Option<crate::remux::draft::RemuxDraft>,
     pub(crate) audio_mix: Option<crate::audio_mix::draft::AudioMixDraft>,
@@ -99,11 +100,18 @@ impl SourceSession {
         self.next_session_id
     }
 
-    pub(crate) fn begin_load(&mut self, path: &Path) -> Option<MediaLoadStart> {
+    pub(crate) fn begin_load(
+        &mut self,
+        path: &Path,
+        defaults: crate::settings::operations::OperationDefaults,
+    ) -> Option<MediaLoadStart> {
         self.clear_error();
         self.inspection = None;
         match self.intake.begin_load(path) {
-            Ok(start) => Some(start),
+            Ok(start) => {
+                self.pending_defaults = defaults;
+                Some(start)
+            }
             Err(error) => {
                 self.set_error(MediaError::from_intake_error(&error));
                 None
@@ -182,7 +190,7 @@ impl SourceSession {
     ) -> SourceSettlement {
         match self.intake.complete_probe(request, result) {
             Ok(MediaProbeDisposition::Published) => {
-                self.publish();
+                self.publish(self.pending_defaults);
                 SourceSettlement::Published
             }
             Ok(MediaProbeDisposition::Retired) => SourceSettlement::Unchanged,
@@ -193,7 +201,7 @@ impl SourceSession {
         }
     }
 
-    fn publish(&mut self) {
+    fn publish(&mut self, defaults: crate::settings::operations::OperationDefaults) {
         self.session_id = Some(self.allocate_session_id());
         self.audio_extract = self
             .current()
@@ -201,7 +209,7 @@ impl SourceSession {
         self.remux = self.current().map(crate::remux::draft::RemuxDraft::new);
         self.audio_mix = self
             .current()
-            .map(crate::audio_mix::draft::AudioMixDraft::new);
+            .map(|media| crate::audio_mix::draft::AudioMixDraft::seeded(media, defaults.audio_mix));
         self.upscale = self.current().map(crate::upscale::draft::UpscaleDraft::new);
         self.frame_capture = self.current_with_identity().map(|(identity, media)| {
             super::frame_capture::FrameCaptureEditorState::new(
@@ -216,7 +224,7 @@ impl SourceSession {
     pub(crate) fn restore(&mut self, identity: SourceIdentity, media: MediaFile) {
         self.inspection = None;
         self.intake.restore_retained(identity, media);
-        self.publish();
+        self.publish(Default::default());
     }
 
     pub(crate) fn close(&mut self) {
@@ -283,7 +291,7 @@ impl super::Application {
         }
         self.queue_confirmation = None;
         self.operation_action_error = None;
-        match self.source.begin_load(path) {
+        match self.source.begin_load(path, self.settings.operations) {
             Some(MediaLoadStart::Reused) => self.source_published(),
             Some(MediaLoadStart::Probe(request)) => {
                 self.source.start_inspection(tools, request, wake)

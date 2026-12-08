@@ -241,6 +241,35 @@ pub struct AudioMixRequest {
     pub container: OutputContainer,
 }
 
+/// Source-relative track selection, not a stream index carried between files.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TrackPolicy {
+    #[default]
+    All,
+    First,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioMixDefaults {
+    pub track_policy: TrackPolicy,
+    pub gain: TrackGain,
+    pub normalization_enabled: bool,
+    pub targets: LoudnessTargets,
+    pub container: OutputContainer,
+}
+
+impl Default for AudioMixDefaults {
+    fn default() -> Self {
+        Self {
+            track_policy: TrackPolicy::All,
+            gain: TrackGain::ZERO,
+            normalization_enabled: false,
+            targets: LoudnessTargets::default(),
+            container: OutputContainer::Mp4,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputContainer {
     Mp4,

@@ -474,6 +474,7 @@ fn batch_append_picker_failure_is_visible_and_never_leaks_to_intake() {
         QueuedOperation::Remux(crate::remux::draft::RemuxDraft::new(&source).request(&source));
     let mut app = app();
     app.core.batch_setup = Some(BatchSetupState {
+        seed: Default::default(),
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: Some(BatchDefaults::Remux {
@@ -521,6 +522,7 @@ fn batch_append_picker_respects_cancellation_and_original_batch_identity() {
         QueuedOperation::Remux(crate::remux::draft::RemuxDraft::new(&source).request(&source));
     let mut app = app();
     app.core.batch_setup = Some(BatchSetupState {
+        seed: Default::default(),
         origin: BatchOrigin::NoSource,
         operation: Operation::Remux,
         defaults: Some(BatchDefaults::Remux {
@@ -672,6 +674,7 @@ fn output_dialogs_are_isolated_between_queue_batch_and_normal_drafts() {
     assert!(app.finish_queue_edit());
     let source = media(&path);
     app.core.batch_setup = Some(BatchSetupState {
+        seed: Default::default(),
         origin: BatchOrigin::SourceWorkspace {
             active_operation: Operation::AudioMix,
         },

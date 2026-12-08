@@ -252,6 +252,7 @@ fn pending_capabilities_settle_in_the_existing_workspace_without_reset() {
     assert_workspace(&app.core, Operation::VideoUpscale);
     // Batch defaults and overrides cannot bypass the pending capability gate.
     app.core.batch_setup = Some(BatchSetupState {
+        seed: Default::default(),
         origin: BatchOrigin::SourceWorkspace {
             active_operation: Operation::VideoUpscale,
         },
@@ -1043,6 +1044,7 @@ fn normal_queue_and_batch_drafts_round_trip_each_operation_without_mutating_othe
         );
 
         app.core.batch_setup = Some(BatchSetupState {
+            seed: Default::default(),
             origin: BatchOrigin::Queue {
                 origin: ShellOrigin::SourceWorkspace {
                     active_operation: Operation::FrameCapture,

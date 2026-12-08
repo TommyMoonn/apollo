@@ -24,16 +24,23 @@ pub(super) enum SettingsPage {
     Appearance,
     Interface,
     Shortcuts,
+    Operations,
 }
 
 impl SettingsPage {
-    const ALL: [Self; 3] = [Self::Appearance, Self::Interface, Self::Shortcuts];
+    const ALL: [Self; 4] = [
+        Self::Appearance,
+        Self::Interface,
+        Self::Shortcuts,
+        Self::Operations,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Interface => "Interface",
             Self::Shortcuts => "Shortcuts",
+            Self::Operations => "Operations",
         }
     }
 
@@ -42,6 +49,7 @@ impl SettingsPage {
             Self::Appearance => IconRole::Appearance,
             Self::Interface => IconRole::Interface,
             Self::Shortcuts => IconRole::Shortcuts,
+            Self::Operations => IconRole::AudioMix,
         }
     }
 }

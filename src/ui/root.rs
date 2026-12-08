@@ -1,5 +1,6 @@
 //! GPUI application root and foreground worker settlement.
 
+mod operation_defaults;
 mod settings_view;
 mod shortcut_editor;
 mod theme_gallery;
@@ -174,6 +175,10 @@ struct MixerTrackControl {
 struct MixerControls {
     session: u64,
     tracks: Vec<MixerTrackControl>,
+    shared_gain: Option<(
+        gpui::Entity<super::text_input::TextInput>,
+        gpui::Subscription,
+    )>,
     targets: Vec<(
         gpui::Entity<super::text_input::TextInput>,
         gpui::Subscription,
@@ -256,6 +261,7 @@ struct ApolloRoot {
     batch_scroll: SmoothScroll,
     batch_whole_page_scroll: Rc<Cell<bool>>,
     mixer_controls: Option<MixerControls>,
+    operation_defaults_controls: Option<operation_defaults::OperationDefaultsControls>,
     upscale_controls: Option<UpscaleControls>,
     upscale_encoding_controls: Option<UpscaleEncodingControls>,
     upscale_quality: Option<UpscaleQualityControl>,
@@ -566,6 +572,7 @@ impl ApolloRoot {
             batch_scroll: SmoothScroll::vertical(cx.entity_id()),
             batch_whole_page_scroll: Rc::new(Cell::new(true)),
             mixer_controls: None,
+            operation_defaults_controls: None,
             upscale_controls: None,
             upscale_encoding_controls: None,
             upscale_quality: None,
@@ -1392,9 +1399,25 @@ impl ApolloRoot {
                     (input, subscription)
                 })
                 .collect();
+            let shared_gain = self.core.shared_defaults_editor().map(|edit| {
+                let gain = cx.new(|cx| {
+                    TextInput::new_gain(edit.mix_gain, "Default track gain".into(), window, cx)
+                });
+                let subscription = cx.subscribe(&gain, move |root, _, change: &Changed, cx| {
+                    if root.can_navigate()
+                        && let Some(value) = parse_track_gain(&change.0)
+                        && let Some(edit) = root.core.shared_defaults_editor_mut(session)
+                    {
+                        edit.mix_gain = value;
+                        cx.notify();
+                    }
+                });
+                (gain, subscription)
+            });
             self.mixer_controls = Some(MixerControls {
                 session,
                 tracks,
+                shared_gain,
                 targets,
             });
         }
@@ -2958,16 +2981,18 @@ impl ApolloRoot {
                 .shared_timestamp
                 .as_ref()
                 .is_some_and(|field| field.session == session && !field.input.read(cx).composing()),
-            Operation::AudioMix => {
-                !edit.audio_mix.normalization_enabled()
-                    || self.mixer_controls.as_ref().is_some_and(|controls| {
-                        controls.session == session
-                            && controls
-                                .targets
-                                .iter()
-                                .all(|(input, _)| !input.read(cx).composing())
-                    })
-            }
+            Operation::AudioMix => self.mixer_controls.as_ref().is_some_and(|controls| {
+                controls.session == session
+                    && controls
+                        .shared_gain
+                        .as_ref()
+                        .is_some_and(|(input, _)| !input.read(cx).composing())
+                    && (!edit.audio_mix.normalization_enabled()
+                        || controls
+                            .targets
+                            .iter()
+                            .all(|(input, _)| !input.read(cx).composing()))
+            }),
             _ => true,
         }
     }
@@ -3003,6 +3028,8 @@ impl ApolloRoot {
         match operation {
             Operation::AudioMix => {
                 body = body
+                    .child(self.shared_mix_track_defaults(palette, window, cx))
+                    .child(components::separator(palette))
                     .child(self.mixer_normalization(palette, window, cx))
                     .child(components::separator(palette));
             }
@@ -5226,6 +5253,9 @@ impl Render for ApolloRoot {
                     SettingsPage::Appearance => self.settings_surface(palette, window, cx),
                     SettingsPage::Interface => self.interface_surface(palette, window, cx),
                     SettingsPage::Shortcuts => self.shortcuts_surface(palette, window, cx),
+                    SettingsPage::Operations => {
+                        self.operation_defaults_surface(palette, window, cx)
+                    }
                 },
                 div(),
             ),
@@ -5833,7 +5863,9 @@ mod tests {
             "ffmpeg", "ffprobe",
         )));
         for outcome in ["failure", "cancel", "success"] {
-            let Some(MediaLoadStart::Probe(request)) = core.source.begin_load(&path) else {
+            let Some(MediaLoadStart::Probe(request)) =
+                core.source.begin_load(&path, core.settings.operations)
+            else {
                 panic!("expected a fresh probe")
             };
             let (sender, receiver) = mpsc::sync_channel(1);

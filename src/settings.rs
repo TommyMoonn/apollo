@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod operations;
 pub(crate) mod shortcuts;
 pub(crate) mod window;
 use window::{RememberedWindow, WindowPreferences};
@@ -623,6 +624,12 @@ pub(crate) struct AppSettings {
         skip_serializing_if = "shortcuts::ShortcutPreferences::is_default"
     )]
     pub(crate) shortcuts: shortcuts::ShortcutPreferences,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "operations::OperationDefaults::is_default"
+    )]
+    pub(crate) operations: operations::OperationDefaults,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }

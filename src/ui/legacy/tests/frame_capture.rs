@@ -515,6 +515,7 @@ fn batch_frame_capture_defaults_stay_simple_while_item_override_owns_precision_s
     let request = FrameCaptureDraft::new(&source).request(&source).unwrap();
     let mut app = app();
     app.core.batch_setup = Some(BatchSetupState {
+        seed: Default::default(),
         origin: BatchOrigin::NoSource,
         operation: Operation::FrameCapture,
         defaults: Some(BatchDefaults::FrameCapture {

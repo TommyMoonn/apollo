@@ -45,7 +45,7 @@ fn media(path: &Path) -> MediaFile {
     .unwrap()
 }
 fn request(owner: &mut SourceSession, path: &Path) -> MediaIntakeRequest {
-    match owner.begin_load(path) {
+    match owner.begin_load(path, Default::default()) {
         Some(MediaLoadStart::Probe(request)) => request,
         other => panic!("expected new inspection, got {other:?}"),
     }
@@ -185,7 +185,10 @@ fn unchanged_source_reuses_session_and_changed_source_requires_new_inspection() 
     let mut owner = SourceSession::default();
     accept(&mut owner, &path);
     let original = owner.session_id();
-    assert_eq!(owner.begin_load(&path), Some(MediaLoadStart::Reused));
+    assert_eq!(
+        owner.begin_load(&path, Default::default()),
+        Some(MediaLoadStart::Reused)
+    );
     assert_eq!(owner.session_id(), original);
     fs::write(&path, b"different length").unwrap();
     let pending = request(&mut owner, &path);
@@ -474,4 +477,81 @@ fn queue_add_files_reusing_source_keeps_queue_and_original_operation() {
     app.return_from_queue();
     assert_eq!(app.active_operation(), Some(Operation::Remux));
     assert_eq!(app.source.current().unwrap().path, source);
+}
+
+#[test]
+fn new_source_seeds_defaults_without_rewriting_retained_drafts_or_queued_requests() {
+    use crate::{
+        app::{Operation, queue::QueueSubmission},
+        audio_mix::model::{OutputContainer, TrackGain, TrackPolicy},
+        queue::QueuedOperation,
+    };
+    let fixture = Fixture::new();
+    let first = fixture.file("first.mkv");
+    let second = fixture.file("second.mkv");
+    let mut app = ready_application(&fixture);
+    app.settings.operations.audio_mix.track_policy = TrackPolicy::First;
+    app.settings.operations.audio_mix.gain = TrackGain::from_tenths_db(-35);
+    app.settings.operations.audio_mix.container = OutputContainer::Mkv;
+    let seed = app.settings.operations;
+    let Some(MediaLoadStart::Probe(pending)) = app.source.begin_load(&first, seed) else {
+        panic!("expected new source")
+    };
+    app.settings.operations = Default::default();
+    let probed = |path: &Path| {
+        parse_ffprobe_json(
+            path,
+            include_bytes!("../../../tests/fixtures/ffprobe/multiple_audio.json"),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        app.source.complete_probe(pending, Ok(probed(&first))),
+        SourceSettlement::Published
+    );
+    app.source_published();
+    let session = app.source.session_id().unwrap();
+    let original = app
+        .source
+        .audio_mix
+        .as_ref()
+        .unwrap()
+        .request(app.source.current().unwrap());
+    assert_eq!(original.selected_tracks.len(), 1);
+    assert_eq!(original.selected_tracks[0].gain, seed.audio_mix.gain);
+    assert_eq!(original.container, OutputContainer::Mkv);
+    assert!(app.submit_operation(
+        Operation::AudioMix,
+        session,
+        QueueSubmission::AddToQueue,
+        || panic!("stopped queue must not launch")
+    ));
+    assert_eq!(
+        app.source.begin_load(&first, app.settings.operations),
+        Some(MediaLoadStart::Reused)
+    );
+    assert_eq!(
+        app.source
+            .audio_mix
+            .as_ref()
+            .unwrap()
+            .request(app.source.current().unwrap()),
+        original
+    );
+    let Some(MediaLoadStart::Probe(pending)) =
+        app.source.begin_load(&second, app.settings.operations)
+    else {
+        panic!("expected replacement source")
+    };
+    assert_eq!(
+        app.source.complete_probe(pending, Ok(probed(&second))),
+        SourceSettlement::Published
+    );
+    let draft = app.source.audio_mix.as_ref().unwrap();
+    assert_eq!(draft.selected_count(), 3);
+    assert_eq!(draft.container(), OutputContainer::Mp4);
+    assert_eq!(
+        app.queue.scheduler().jobs()[0].operation(),
+        &QueuedOperation::AudioMix(original)
+    );
 }

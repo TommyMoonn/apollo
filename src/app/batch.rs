@@ -2,13 +2,14 @@
 use super::{Application, BatchOrigin, NavigationState, Operation, editor::OperationEditorState};
 use crate::{
     audio_extract::model::AudioExtractFormat,
-    audio_mix::model::{LoudnessNormalization, OutputContainer},
+    audio_mix::{draft::AudioMixDraft, model::AudioMixDefaults},
     frame_capture::model::{FrameCaptureFormat, FrameTimestamp},
     media::{
         batch::BatchInspectionOwner, container::MediaContainer, error::MediaError,
         intake::SourceIdentity, model::MediaFile,
     },
     queue::{BatchEnqueueError, QueuedOperation},
+    settings::operations::OperationDefaults,
     upscale::{
         draft::UpscaleEncoderCapabilities,
         model::{UpscaleEncoderSettings, UpscaleTarget, VideoCodec},
@@ -49,10 +50,7 @@ pub(crate) enum BatchSourceState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BatchDefaults {
-    AudioMix {
-        container: OutputContainer,
-        normalization: LoudnessNormalization,
-    },
+    AudioMix(AudioMixDefaults),
     Upscale {
         target: UpscaleTarget,
         codec: VideoCodec,
@@ -73,7 +71,7 @@ pub(crate) enum BatchDefaults {
 impl BatchDefaults {
     pub(crate) const fn operation(&self) -> Operation {
         match self {
-            Self::AudioMix { .. } => Operation::AudioMix,
+            Self::AudioMix(_) => Operation::AudioMix,
             Self::Upscale { .. } => Operation::VideoUpscale,
             Self::Remux { .. } => Operation::Remux,
             Self::AudioExtract { .. } => Operation::AudioExtract,
@@ -99,6 +97,8 @@ pub(crate) struct BatchSetupState {
     pub(crate) origin: BatchOrigin,
     pub(crate) operation: Operation,
     pub(crate) defaults: Option<BatchDefaults>,
+    // Capture at batch creation, including before the first probe finishes.
+    pub(crate) seed: OperationDefaults,
     pub(crate) items: Vec<BatchItem>,
     pub(crate) error: Option<String>,
     pub(crate) append_error: Option<MediaError>,
@@ -179,6 +179,9 @@ impl BatchSetupState {
     }
 
     fn initial_defaults(&self) -> Option<BatchDefaults> {
+        if self.operation == Operation::AudioMix {
+            return Some(BatchDefaults::AudioMix(self.seed.audio_mix));
+        }
         let editor =
             OperationEditorState::new(0, None, self.shared_editor_media()?, self.operation);
         batch_defaults_from_editor(&editor)
@@ -319,6 +322,7 @@ impl Application {
             origin,
             operation,
             defaults: None,
+            seed: self.settings.operations,
             items,
             error: None,
             append_error: None,
@@ -380,7 +384,6 @@ impl Application {
                 }
             }
         }
-        batch.initialize_defaults_if_ready();
         refresh_batch_items(batch, capabilities);
         self.refresh_batch_admission();
         if complete {
@@ -458,7 +461,7 @@ impl Application {
             return false;
         };
         let operation = batch.operation;
-        let defaults = batch.defaults.clone();
+        let defaults = batch.defaults.clone().or_else(|| batch.initial_defaults());
         let (source_identity, media, request) = match target {
             BatchEditTarget::Defaults => {
                 let Some(media) = batch.shared_editor_media() else {
@@ -780,7 +783,6 @@ impl Application {
             for item in &mut batch.items {
                 item.overridden = false;
             }
-            batch.initialize_defaults_if_ready();
             refresh_batch_items(batch, capabilities);
             self.refresh_batch_admission();
         }
@@ -909,14 +911,13 @@ impl Application {
 
 pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<BatchDefaults> {
     match edit.active_operation {
-        Operation::AudioMix => Some(BatchDefaults::AudioMix {
+        Operation::AudioMix => Some(BatchDefaults::AudioMix(AudioMixDefaults {
+            track_policy: edit.mix_track_policy,
+            gain: edit.mix_gain,
             container: edit.audio_mix.container(),
-            normalization: if edit.audio_mix.normalization_enabled() {
-                LoudnessNormalization::Enabled(edit.audio_mix.normalization_targets())
-            } else {
-                LoudnessNormalization::Off
-            },
-        }),
+            normalization_enabled: edit.audio_mix.normalization_enabled(),
+            targets: edit.audio_mix.normalization_targets(),
+        })),
         Operation::VideoUpscale => {
             let target = edit.upscale.target();
             crate::upscale::sizing::validate_target_boundary(target).ok()?;
@@ -946,20 +947,10 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
 fn apply_batch_defaults(edit: &mut OperationEditorState, defaults: &BatchDefaults) {
     let media = &edit.media;
     match defaults {
-        BatchDefaults::AudioMix {
-            container,
-            normalization,
-        } => {
-            edit.audio_mix.set_container(media, *container);
-            match normalization {
-                LoudnessNormalization::Off => {
-                    edit.audio_mix.set_normalization_enabled(false);
-                }
-                LoudnessNormalization::Enabled(targets) => {
-                    edit.audio_mix.set_normalization_enabled(true);
-                    let _ = edit.audio_mix.set_normalization_targets(*targets);
-                }
-            }
+        BatchDefaults::AudioMix(prefs) => {
+            edit.mix_track_policy = prefs.track_policy;
+            edit.mix_gain = prefs.gain;
+            edit.audio_mix = AudioMixDraft::seeded(media, *prefs);
         }
         BatchDefaults::Upscale {
             target,
@@ -996,6 +987,7 @@ pub(crate) fn refresh_batch_items(
     batch: &mut BatchSetupState,
     capabilities: Option<UpscaleEncoderCapabilities<'_>>,
 ) {
+    batch.initialize_defaults_if_ready();
     for item in &mut batch.items {
         refresh_batch_item(item, batch.operation, batch.defaults.as_ref(), capabilities);
     }

@@ -2,7 +2,10 @@
 use super::{Operation, frame_capture::FrameCaptureEditorState};
 use crate::{
     audio_extract::draft::AudioExtractDraft,
-    audio_mix::draft::AudioMixDraft,
+    audio_mix::{
+        draft::AudioMixDraft,
+        model::{TrackGain, TrackPolicy},
+    },
     media::{error::MediaError, intake::SourceIdentity, model::MediaFile},
     queue::QueuedOperation,
     remux::draft::RemuxDraft,
@@ -15,6 +18,9 @@ pub(crate) struct OperationEditorState {
     pub(crate) media: MediaFile,
     pub(crate) active_operation: Operation,
     pub(crate) audio_mix: AudioMixDraft,
+    // Source-independent selection and gain used only by the shared batch editor.
+    pub(crate) mix_track_policy: TrackPolicy,
+    pub(crate) mix_gain: TrackGain,
     pub(crate) upscale: UpscaleDraft,
     pub(crate) remux: RemuxDraft,
     pub(crate) audio_extract: AudioExtractDraft,
@@ -34,6 +40,8 @@ impl OperationEditorState {
             session_id,
             active_operation,
             audio_mix: AudioMixDraft::new(&media),
+            mix_track_policy: TrackPolicy::default(),
+            mix_gain: TrackGain::ZERO,
             upscale: UpscaleDraft::new(&media),
             remux: RemuxDraft::new(&media),
             audio_extract: AudioExtractDraft::new(&media),
