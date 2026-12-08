@@ -1,4 +1,11 @@
 //! Application integration with the existing queue scheduler.
+
+// Internal foundation until U09.2 wires intake and U09.3 wires Start.
+#[allow(
+    dead_code,
+    reason = "U09.1 internal entry lifecycle; intake and Start follow in U09.2/U09.3"
+)]
+pub(crate) mod entries;
 use super::{
     Application, NavigationState, Operation, QueueEditOrigin, editor::OperationEditorState,
 };
@@ -63,6 +70,7 @@ struct QueueExecutionEvent {
 
 pub(crate) struct QueueWorkflow {
     scheduler: MediaQueue,
+    pub(crate) entries: entries::QueueEntries,
     sender: mpsc::Sender<QueueExecutionEvent>,
     receiver: mpsc::Receiver<QueueExecutionEvent>,
 }
@@ -72,6 +80,7 @@ impl Default for QueueWorkflow {
         let (sender, receiver) = mpsc::channel();
         Self {
             scheduler: MediaQueue::new(),
+            entries: entries::QueueEntries::default(),
             sender,
             receiver,
         }
@@ -101,7 +110,9 @@ impl QueueWorkflow {
     }
 
     pub(crate) fn cancel(&mut self) -> bool {
-        self.scheduler.cancel_queue()
+        let changed = self.scheduler.cancel_queue();
+        self.entries.reconcile_scheduler(&self.scheduler);
+        changed
     }
 
     fn start(
@@ -144,6 +155,7 @@ impl QueueWorkflow {
         self.scheduler.poll(tools, capabilities_ready, |job_id| {
             queue_execution_wake(job_id, sender.clone(), wake())
         });
+        self.entries.reconcile_scheduler(&self.scheduler);
     }
 }
 
@@ -309,7 +321,7 @@ impl Application {
         if action != QueueAction::None {
             self.queue_action_error = None;
         }
-        match action {
+        let effect = match action {
             QueueAction::AddFiles
                 if self.queue_origin().is_some() && self.batch_origin().is_some() =>
             {
@@ -442,7 +454,11 @@ impl Application {
                 Returned
             }
             QueueAction::None => Handled(false),
-        }
+        };
+        self.queue
+            .entries
+            .reconcile_scheduler(&self.queue.scheduler);
+        effect
     }
 
     fn record_queue_mutation(&mut self, result: Result<bool, QueueMutationError>) -> bool {

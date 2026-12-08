@@ -9,6 +9,7 @@ use crate::{
     media::{error::MediaError, intake::SourceIdentity, model::MediaFile},
     queue::QueuedOperation,
     remux::draft::RemuxDraft,
+    settings::operations::OperationDefaults,
     upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities},
 };
 
@@ -38,17 +39,38 @@ impl OperationEditorState {
         media: MediaFile,
         active_operation: Operation,
     ) -> Self {
+        Self::seeded(
+            session_id,
+            source_identity,
+            media,
+            active_operation,
+            OperationDefaults::default(),
+        )
+    }
+
+    pub(crate) fn seeded(
+        session_id: u64,
+        source_identity: Option<SourceIdentity>,
+        media: MediaFile,
+        active_operation: Operation,
+        defaults: OperationDefaults,
+    ) -> Self {
         Self {
             session_id,
             active_operation,
-            audio_mix: AudioMixDraft::new(&media),
+            audio_mix: AudioMixDraft::seeded(&media, defaults.audio_mix),
             mix_track_policy: TrackPolicy::default(),
             mix_gain: TrackGain::ZERO,
-            upscale: UpscaleDraft::new(&media),
-            remux: RemuxDraft::new(&media),
-            audio_extract: AudioExtractDraft::new(&media),
+            upscale: UpscaleDraft::seeded(&media, defaults.upscale),
+            remux: RemuxDraft::seeded(&media, defaults.remux),
+            audio_extract: AudioExtractDraft::seeded(&media, defaults.audio_extract),
             extract_batch_track_policy: BatchTrackPolicy::default(),
-            frame_capture: FrameCaptureEditorState::new(session_id, source_identity, &media),
+            frame_capture: FrameCaptureEditorState::seeded(
+                session_id,
+                source_identity,
+                &media,
+                defaults.frame_capture,
+            ),
             media,
             error: None,
             error_details_open: false,
