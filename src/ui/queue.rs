@@ -45,8 +45,9 @@ impl Section {
 }
 
 #[cfg(any(windows, test))]
-fn summary(jobs: &[QueuedJob]) -> String {
+fn summary(jobs: &[QueuedJob], pending_entries: usize) -> String {
     let [processing, waiting, finished] = Section::ALL.map(|section| section.jobs(jobs).count());
+    let waiting = waiting + pending_entries;
     format!("{processing} processing · {waiting} waiting · {finished} finished")
 }
 
@@ -468,15 +469,27 @@ mod view {
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
 
+    pub(crate) struct HeaderState {
+        pub pending_entries: usize,
+        pub back: Stateful<Div>,
+        pub add: Stateful<Div>,
+        pub scheduler_actions: Div,
+        pub controls: Controls,
+    }
+
     pub(crate) fn header(
         queue: &MediaQueue,
-        back: Stateful<Div>,
-        add: Stateful<Div>,
-        scheduler_actions: Div,
-        controls: Controls,
+        state: HeaderState,
         palette: Palette,
         window: &Window,
     ) -> Div {
+        let HeaderState {
+            pending_entries,
+            back,
+            add,
+            scheduler_actions,
+            controls,
+        } = state;
         let status = div()
             .flex()
             .items_center()
@@ -507,7 +520,7 @@ mod view {
                 Some(back),
                 "Queue",
                 TextRole::PageTitle,
-                Some(summary(queue.jobs())),
+                Some(summary(queue.jobs(), pending_entries)),
                 Some(status),
                 div()
                     .flex()
@@ -536,6 +549,7 @@ mod view {
 
     pub(crate) fn body(
         queue: &MediaQueue,
+        pending_entries: &[(String, String)],
         state: BodyState<'_>,
         palette: Palette,
         window: &Window,
@@ -550,7 +564,7 @@ mod view {
             row_error,
         } = state;
         let jobs = queue.jobs();
-        if jobs.is_empty() {
+        if jobs.is_empty() && pending_entries.is_empty() {
             return div()
                 .flex()
                 .flex_col()
@@ -624,7 +638,10 @@ mod view {
             .children(
                 Section::ALL
                     .into_iter()
-                    .filter(|section| section.jobs(jobs).next().is_some())
+                    .filter(|section| {
+                        section.jobs(jobs).next().is_some()
+                            || (*section == Section::Waiting && !pending_entries.is_empty())
+                    })
                     .enumerate()
                     .map(|(section_index, section)| {
                         let count = section.jobs(jobs).count();
@@ -661,6 +678,43 @@ mod view {
                                             }),
                                     ),
                             )
+                            .children(if section == Section::Waiting {
+                                pending_entries
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, (name, status))| {
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(ui_px(density_metrics().row_gap))
+                                            .when(index > 0, |row| {
+                                                row.child(components::separator(palette))
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(ui_px(M.related))
+                                                    .child(
+                                                        TextRole::Body
+                                                            .apply(div())
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(name.clone()),
+                                                    )
+                                                    .child(
+                                                        TextRole::Status
+                                                            .apply(div())
+                                                            .flex_shrink_0()
+                                                            .child(status.clone()),
+                                                    ),
+                                            )
+                                    })
+                                    .collect::<Vec<_>>()
+                            } else {
+                                Vec::new()
+                            })
                             .children(section.jobs(jobs).enumerate().map(|(index, job)| {
                                 let active = queue.active_job() == Some(job.id());
                                 let cancelling = active && queue.cancellation_pending();
@@ -1087,7 +1141,7 @@ mod view {
     }
 }
 #[cfg(windows)]
-pub(crate) use view::{BodyState, body, header};
+pub(crate) use view::{BodyState, HeaderState, body, header};
 
 #[cfg(test)]
 mod tests {
@@ -1242,7 +1296,7 @@ mod tests {
         assert_eq!(ids(Section::Processing), [2]);
         assert_eq!(ids(Section::Waiting), [4, 3]);
         assert_eq!(ids(Section::Finished), [1, 5, 6]);
-        assert_eq!(summary(&jobs), "1 processing · 2 waiting · 3 finished");
+        assert_eq!(summary(&jobs, 0), "1 processing · 2 waiting · 3 finished");
         assert!(
             failure_details(&jobs[4])
                 .unwrap()
@@ -1270,17 +1324,18 @@ mod tests {
         assert!(allowed(&jobs[1]).is_empty());
         assert!(allowed(&jobs[2]).is_empty());
         assert!(failure_details(&jobs[0]).is_none());
-        assert_eq!(summary(&[]), "0 processing · 0 waiting · 0 finished");
+        assert_eq!(summary(&[], 0), "0 processing · 0 waiting · 0 finished");
+        assert_eq!(summary(&[], 3), "0 processing · 3 waiting · 0 finished");
         assert_eq!(
-            summary(&jobs[0..1]),
+            summary(&jobs[0..1], 0),
             "0 processing · 0 waiting · 1 finished"
         );
         assert_eq!(
-            summary(&jobs[1..2]),
+            summary(&jobs[1..2], 0),
             "0 processing · 1 waiting · 0 finished"
         );
         assert_eq!(
-            summary(&jobs[2..3]),
+            summary(&jobs[2..3], 0),
             "1 processing · 0 waiting · 0 finished"
         );
         assert_eq!(Section::Waiting.title(), "Waiting");

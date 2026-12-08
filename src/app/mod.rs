@@ -64,6 +64,8 @@ impl Application {
         self.queue.cancel();
         self.frame_work.begin_shutdown();
         self.cancel_batch_inspection_for_shutdown();
+        #[cfg(any(windows, test))]
+        self.queue.cancel_inspection();
         true
     }
 
@@ -81,7 +83,19 @@ impl Application {
             && frame_settled
             && !self.source.is_inspecting()
             && !self.batch_inspecting()
+            && !self.queue_is_inspecting()
             && !self.discovery.is_pending()
+    }
+
+    fn queue_is_inspecting(&self) -> bool {
+        #[cfg(any(windows, test))]
+        {
+            self.queue.is_inspecting()
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            false
+        }
     }
 
     pub(crate) fn shutdown_failure(&self) -> Option<&crate::queue::QueueJobFailure> {

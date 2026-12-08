@@ -289,8 +289,8 @@ fn external_paths_share_transactional_source_admission_and_preserve_queued_jobs(
 }
 
 #[test]
-fn multiple_external_paths_retain_batch_order_and_restore_previous_source_on_back() {
-    use crate::app::{NavigationState, Operation, dialogs::InputDialogOrigin};
+fn multiple_external_paths_open_queue_in_order_and_restore_previous_source_on_back() {
+    use crate::app::{NavigationState, Operation, ShellOrigin, dialogs::InputDialogOrigin};
     let fixture = Fixture::new();
     let original = fixture.file("accepted.mkv");
     let paths = vec![fixture.file("first.mkv"), fixture.file("second.mp4")];
@@ -299,25 +299,80 @@ fn multiple_external_paths_retain_batch_order_and_restore_previous_source_on_bac
     app.enter_workspace(Operation::AudioExtract);
     let id = app.source.session_id();
     app.accept_source_paths(InputDialogOrigin::capture(&app), paths.clone(), || {});
-    assert_eq!(app.navigation(), NavigationState::BatchSetup);
-    let batch = app.batch_setup.as_ref().unwrap();
+    let origin = ShellOrigin::SourceWorkspace {
+        active_operation: Operation::AudioExtract,
+    };
+    assert_eq!(app.navigation(), NavigationState::Queue { origin });
+    assert_eq!(app.queue.pending_entry_count(), 2);
     assert_eq!(
-        batch
-            .items
-            .iter()
-            .map(|item| &item.path)
+        app.queue
+            .pending_entry_rows(None)
+            .into_iter()
+            .map(|(name, _)| name)
             .collect::<Vec<_>>(),
-        paths.iter().collect::<Vec<_>>()
+        vec!["first.mkv", "second.mp4"]
     );
-    let origin = batch.origin;
-    assert!(!app.can_accept_source_paths());
-    app.return_from_batch(origin);
+    // Queue imports can continue while their independent inspections are pending.
+    assert!(app.can_accept_source_paths());
+    app.return_from_queue();
     assert_eq!(app.active_operation(), Some(Operation::AudioExtract));
     assert_eq!(app.source.current().unwrap().path, original);
     assert_eq!(app.source.session_id(), id);
+    assert_eq!(app.queue.pending_entry_count(), 2);
     assert!(app.batch_setup.is_none());
-    assert!(!app.batch_inspecting());
     assert!(app.queue.scheduler().jobs().is_empty());
+}
+
+#[test]
+fn queue_intake_remains_available_while_source_inspection_is_pending() {
+    use crate::app::{Operation, dialogs::InputDialogOrigin};
+    let fixture = Fixture::new();
+    let source_path = fixture.file("source.mkv");
+    let queued_path = fixture.file("queued.mkv");
+    let mut app = ready_application(&fixture);
+    let pending = request(&mut app.source, &source_path);
+    let (_sender, receiver) = mpsc::channel();
+    app.source.attach_inspection(pending, receiver);
+    app.enter_workspace(Operation::AudioExtract);
+
+    assert!(app.source.is_inspecting());
+    assert!(!app.can_accept_source_paths());
+    assert!(app.enter_queue());
+    assert!(app.can_accept_source_paths());
+
+    app.accept_source_paths(InputDialogOrigin::capture(&app), vec![queued_path], || {});
+    assert_eq!(app.queue.pending_entry_count(), 1);
+    assert!(app.source.is_inspecting());
+}
+
+#[test]
+fn queue_picker_origin_survives_source_inspection_settlement() {
+    use crate::app::{NavigationState, Operation, ShellOrigin, dialogs::InputDialogOrigin};
+    let fixture = Fixture::new();
+    let source_path = fixture.file("source.mkv");
+    let queued_path = fixture.file("queued.mkv");
+    let mut app = ready_application(&fixture);
+    let pending = request(&mut app.source, &source_path);
+    let (sender, receiver) = mpsc::channel();
+    app.source.attach_inspection(pending, receiver);
+    app.enter_workspace(Operation::AudioExtract);
+    assert!(app.enter_queue());
+    let origin = InputDialogOrigin::capture(&app);
+
+    sender.send(Ok(media(&source_path))).unwrap();
+    assert!(app.poll_background(|| panic!("source inspection must not launch queue work")));
+    assert_eq!(
+        app.navigation(),
+        NavigationState::Queue {
+            origin: ShellOrigin::SourceWorkspace {
+                active_operation: Operation::AudioExtract,
+            },
+        }
+    );
+    assert!(origin.is_current(&app));
+
+    app.accept_source_paths(origin, vec![queued_path], || {});
+    assert_eq!(app.queue.pending_entry_count(), 1);
 }
 
 #[test]

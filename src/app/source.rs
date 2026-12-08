@@ -295,8 +295,11 @@ impl super::Application {
         !self.is_closing()
             && self.discovery.ready().is_some()
             && self.batch_origin().is_some()
-            && !self.source.is_inspecting()
             && !self.frame_work.copy_active()
+            // A source replacement is serialized with the current source inspection. Queue
+            // imports are independent entries, so they remain available while either source
+            // or queue inspection is pending.
+            && (self.queue_origin().is_some() || !self.source.is_inspecting())
     }
 
     #[cfg(any(windows, test))]
@@ -304,7 +307,7 @@ impl super::Application {
         &mut self,
         origin: super::dialogs::InputDialogOrigin,
         paths: Vec<std::path::PathBuf>,
-        wake: impl Fn() + Clone + Send + 'static,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
     ) {
         if !origin.is_current(self) || !self.can_accept_source_paths() {
             return;
@@ -312,15 +315,56 @@ impl super::Application {
         let Some(path) = paths.first() else {
             return;
         };
-        let Some(tools) = self.discovery.ready().cloned() else {
-            return;
-        };
+        let tools = self.discovery.ready().cloned();
         self.frame_work.cancel_playback();
         self.settings.remember_source(path);
-        if paths.len() > 1 {
-            self.start_batch_paths(paths, wake);
+
+        // Queue-origin intake never navigates away. Multi-file intake from any
+        // shell is represented by the same queue entries and inspection owner.
+        let queue_origin = self.queue_origin().or_else(|| {
+            if paths.len() > 1 {
+                self.batch_origin().map(|origin| match origin {
+                    super::BatchOrigin::NoSource => super::ShellOrigin::NoSource,
+                    super::BatchOrigin::Queue { origin } => origin,
+                    super::BatchOrigin::SourceWorkspace { active_operation } => {
+                        super::ShellOrigin::SourceWorkspace { active_operation }
+                    }
+                })
+            } else {
+                None
+            }
+        });
+        if self.queue_origin().is_some() || paths.len() > 1 {
+            let origin = queue_origin.unwrap_or(super::ShellOrigin::NoSource);
+            let session_ids = (0..paths.len())
+                .map(|_| self.source.allocate_session_id())
+                .collect();
+            let operation = self.settings.initial_operation();
+            self.settings.remember_operation(operation);
+            let result = self.queue.import_paths(
+                paths,
+                super::queue::QueueImportSeed {
+                    session_ids,
+                    operation,
+                    defaults: self.settings.operations,
+                    output_directory: self.settings.output_seed(),
+                },
+                tools,
+                wake,
+            );
+            if let Err(error) = result {
+                self.queue_action_error = Some(error);
+                return;
+            }
+            self.show_queue(origin);
             return;
         }
+
+        let Some(tools) = tools else {
+            self.source.set_error(MediaError::probe_failure(
+                "Media tools are unavailable. Return to the source screen and retry tool discovery."));
+            return;
+        };
         self.queue_confirmation = None;
         self.operation_action_error = None;
         match self

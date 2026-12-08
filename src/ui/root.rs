@@ -4712,7 +4712,10 @@ impl Render for ApolloRoot {
         } else {
             open
         };
-        let queue_label = super::queue_count_label(self.core.queue.scheduler().pending_count());
+        let queue_count = self.core.queue.scheduler().pending_count()
+            + self.core.queue.pending_entry_count()
+            + usize::from(self.core.source.current().is_some());
+        let queue_label = super::queue_count_label(queue_count);
         let mut queue = Button::new("queue", &queue_label, Tone::Standard);
         queue.alternate_labels = &["Queue", "Queue (99)"];
         if self.can_navigate() {
@@ -5188,21 +5191,28 @@ impl Render for ApolloRoot {
                 (
                     queue::header(
                         scheduler,
-                        back,
-                        add,
-                        components::selector(
-                            (scheduler.pending_count() > 0)
-                                .then(|| [cancel_queue, primary.render(palette, window)])
-                                .into_iter()
-                                .flatten(),
-                        )
-                        .justify_end(),
-                        controls,
+                        queue::HeaderState {
+                            pending_entries: self.core.queue.pending_entry_count(),
+                            back,
+                            add,
+                            scheduler_actions: components::selector(
+                                (scheduler.pending_count() > 0)
+                                    .then(|| [cancel_queue, primary.render(palette, window)])
+                                    .into_iter()
+                                    .flatten(),
+                            )
+                            .justify_end(),
+                            controls,
+                        },
                         palette,
                         window,
                     ),
                     queue::body(
                         scheduler,
+                        &self
+                            .core
+                            .queue
+                            .pending_entry_rows(self.core.discovery.upscale_capabilities()),
                         queue::BodyState {
                             active_cancel,
                             clear_finished: (!finished_ids.is_empty()).then_some(clear),

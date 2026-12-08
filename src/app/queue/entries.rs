@@ -86,6 +86,14 @@ impl QueueEntries {
     }
 
     /// Only unscheduled entries are projected here; admitted rows come from the scheduler.
+    #[cfg(any(windows, test))]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_pending())
+            .count()
+    }
+
     pub(crate) fn pending_ids(&self) -> impl Iterator<Item = QueueEntryId> + '_ {
         self.entries
             .iter()

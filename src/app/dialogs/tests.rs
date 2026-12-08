@@ -202,7 +202,56 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
 }
 
 #[test]
-fn native_multi_selection_retains_every_path_in_batch_order() {
+fn queue_origin_single_and_rapid_imports_append_without_leaving_queue() {
+    use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
+    use crate::media::tools::MediaTools;
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = vec![
+        root.path().join("first.mkv"),
+        root.path().join("second.mp4"),
+    ];
+    for path in &paths {
+        std::fs::write(path, b"fixture").unwrap();
+    }
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "missing-ffmpeg",
+            "missing-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    assert!(app.enter_queue());
+
+    for path in &paths {
+        let origin = InputDialogOrigin::capture(&app);
+        app.settle_native_dialog(
+            origin,
+            FileDialogCompletion {
+                target: DialogTarget::BatchInput,
+                outcome: DialogOutcome::Selected(path.clone()),
+            },
+            || {},
+        );
+        assert!(matches!(
+            app.navigation(),
+            crate::app::NavigationState::Queue { .. }
+        ));
+    }
+
+    assert_eq!(app.queue.pending_entry_count(), 2);
+    assert_eq!(
+        app.queue
+            .pending_entry_rows(app.discovery.upscale_capabilities())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        vec!["first.mkv", "second.mp4"]
+    );
+}
+
+#[test]
+fn native_multi_selection_routes_to_queue_and_preserves_order() {
     use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
     use crate::media::tools::MediaTools;
     let root = tempfile::tempdir().unwrap();
@@ -229,22 +278,26 @@ fn native_multi_selection_retains_every_path_in_batch_order() {
         },
         || {},
     );
-    assert_eq!(app.navigation(), crate::app::NavigationState::BatchSetup);
-    let batch = app.batch_setup.as_ref().unwrap();
     assert_eq!(
-        batch
-            .items
-            .iter()
-            .map(|item| item.path.clone())
+        app.navigation(),
+        crate::app::NavigationState::Queue {
+            origin: crate::app::ShellOrigin::NoSource,
+        }
+    );
+    assert_eq!(app.queue.pending_entry_count(), 2);
+    assert_eq!(
+        app.queue
+            .pending_entry_rows(app.discovery.upscale_capabilities())
+            .into_iter()
+            .map(|(name, _)| name)
             .collect::<Vec<_>>(),
-        paths
+        vec!["nguồn một.mkv", "source two.mp4"]
     );
     assert!(app.source.current().is_none());
     assert_eq!(
         app.settings.source_directory().as_deref(),
         Some(root.path())
     );
-    app.retire_batch();
 }
 
 #[test]

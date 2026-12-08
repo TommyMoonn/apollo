@@ -125,7 +125,10 @@ impl InputDialogOrigin {
     }
 
     pub(crate) fn is_current(self, app: &Application) -> bool {
-        self == Self::capture(app)
+        self.navigation_revision == app.navigation_revision()
+            // Queue intake is independent of the source workspace. A source inspection may
+            // settle while the picker is open without invalidating the queue destination.
+            && (app.queue_origin().is_some() || self.source_session == app.source.session_id())
     }
 }
 
@@ -278,7 +281,7 @@ impl Application {
         &mut self,
         origin: InputDialogOrigin,
         completion: FileDialogCompletion,
-        wake: impl Fn() + Clone + Send + 'static,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
     ) {
         use crate::{app::NavigationState, media::error::MediaError};
         if self.is_closing() {

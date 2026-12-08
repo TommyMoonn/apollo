@@ -1,14 +1,16 @@
 //! Application integration with the existing queue scheduler.
 
-// Internal foundation until U09.2 wires intake and U09.3 wires Start.
 #[allow(
     dead_code,
-    reason = "U09.1 internal entry lifecycle; intake and Start follow in U09.2/U09.3"
+    reason = "Queue entry lifecycle is exercised through the Windows intake and queue UI; shared tests run on other targets."
 )]
 pub(crate) mod entries;
 use super::{
     Application, NavigationState, Operation, QueueEditOrigin, editor::OperationEditorState,
 };
+#[cfg(any(windows, test))]
+use crate::media::batch::{BatchInspectionOwner, BatchInspectionResult};
+
 use crate::{
     media::{
         error::MediaError, intake::SourceIdentity, model::MediaFile, process::MediaProcessWake,
@@ -19,6 +21,8 @@ use crate::{
         QueuedJob, QueuedOperation, WaitingJobMove,
     },
 };
+#[cfg(any(windows, test))]
+use std::{collections::VecDeque, sync::Arc};
 use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -73,6 +77,52 @@ pub(crate) struct QueueWorkflow {
     pub(crate) entries: entries::QueueEntries,
     sender: mpsc::Sender<QueueExecutionEvent>,
     receiver: mpsc::Receiver<QueueExecutionEvent>,
+    #[cfg(any(windows, test))]
+    inspection: Option<QueueInspectionSession>,
+}
+
+#[cfg(any(windows, test))]
+struct QueueInspectionSession {
+    owner: Option<BatchInspectionOwner>,
+    active_entries: Vec<entries::QueueEntryId>,
+    pending: VecDeque<(PathBuf, entries::QueueEntryId)>,
+    tools: MediaTools,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+#[cfg(any(windows, test))]
+impl QueueInspectionSession {
+    fn start_next(&mut self, entries: &mut entries::QueueEntries) {
+        while self.owner.is_none() && !self.pending.is_empty() {
+            let count = self
+                .pending
+                .len()
+                .min(crate::media::batch::MAX_BATCH_INSPECTIONS);
+            let batch: Vec<_> = self.pending.drain(..count).collect();
+            let paths = batch.iter().map(|(path, _)| path.clone()).collect();
+            self.active_entries = batch.iter().map(|(_, id)| *id).collect();
+            let wake = self.wake.clone();
+            match BatchInspectionOwner::spawn(self.tools.clone(), paths, move || wake()) {
+                Ok(owner) => self.owner = Some(owner),
+                Err(error) => {
+                    for id in self.active_entries.drain(..) {
+                        entries.settle(
+                            id,
+                            Err(format!("Media inspection worker could not start: {error}")),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct QueueImportSeed {
+    pub(crate) session_ids: Vec<u64>,
+    pub(crate) operation: Operation,
+    pub(crate) defaults: crate::settings::operations::OperationDefaults,
+    pub(crate) output_directory: Option<PathBuf>,
 }
 
 impl Default for QueueWorkflow {
@@ -83,6 +133,8 @@ impl Default for QueueWorkflow {
             entries: entries::QueueEntries::default(),
             sender,
             receiver,
+            #[cfg(any(windows, test))]
+            inspection: None,
         }
     }
 }
@@ -90,6 +142,165 @@ impl Default for QueueWorkflow {
 impl QueueWorkflow {
     pub(crate) fn scheduler(&self) -> &MediaQueue {
         &self.scheduler
+    }
+
+    #[cfg(any(windows, test))]
+    #[allow(
+        dead_code,
+        reason = "Used by the Windows-only native intake and queue UI."
+    )]
+    pub(crate) fn pending_entry_count(&self) -> usize {
+        self.entries.pending_count()
+    }
+
+    #[cfg(any(windows, test))]
+    #[allow(
+        dead_code,
+        reason = "Used by the Windows-only native intake and queue UI."
+    )]
+    pub(crate) fn pending_entry_rows(
+        &self,
+        capabilities: Option<crate::upscale::draft::UpscaleEncoderCapabilities<'_>>,
+    ) -> Vec<(String, String)> {
+        self.entries
+            .readiness(&self.scheduler, capabilities)
+            .into_iter()
+            .filter_map(|(id, readiness)| {
+                let path = self.entries.path(id)?;
+                let status = match readiness {
+                    entries::EntryReadiness::Inspecting => "Inspecting".to_owned(),
+                    entries::EntryReadiness::Ready => "Ready".to_owned(),
+                    entries::EntryReadiness::NotReady(reason) => format!("Not ready · {reason}"),
+                    entries::EntryReadiness::Admitted(_) => return None,
+                };
+                Some((
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    status,
+                ))
+            })
+            .collect()
+    }
+
+    #[cfg(any(windows, test))]
+    #[allow(
+        dead_code,
+        reason = "Used by the Windows-only native intake and queue UI."
+    )]
+    pub(crate) fn import_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        seed: QueueImportSeed,
+        tools: Option<MediaTools>,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) -> Result<Vec<entries::QueueEntryId>, String> {
+        if paths.is_empty() || paths.len() != seed.session_ids.len() {
+            return Err("File inspection is already being initialized.".to_owned());
+        }
+        let mut accepted = Vec::new();
+        let mut ids = Vec::new();
+        for (path, session_id) in paths.into_iter().zip(seed.session_ids) {
+            let seed = entries::EntrySeed {
+                session_id,
+                operation: seed.operation,
+                defaults: seed.defaults,
+                output_directory: seed.output_directory.clone(),
+            };
+            match self.entries.import(path.clone(), seed) {
+                Ok(id) => {
+                    accepted.push(path);
+                    ids.push(id);
+                }
+                Err(error) => {
+                    for id in ids {
+                        self.entries.remove_pending(id);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        if accepted.is_empty() {
+            return Err("No files could be added to the queue.".to_owned());
+        }
+        if self.inspection.is_none() {
+            let Some(tools) = tools else {
+                for id in &ids {
+                    self.entries.settle(
+                        *id,
+                        Err("Media tools are unavailable. Retry tool discovery, then add the file again.".to_owned()),
+                    );
+                }
+                return Ok(ids);
+            };
+            self.inspection = Some(QueueInspectionSession {
+                owner: None,
+                active_entries: Vec::new(),
+                pending: VecDeque::new(),
+                tools,
+                wake: Arc::new(wake),
+            });
+        }
+        let session = self
+            .inspection
+            .as_mut()
+            .expect("inspection session was initialized");
+        session
+            .pending
+            .extend(accepted.into_iter().zip(ids.iter().copied()));
+        session.start_next(&mut self.entries);
+        Ok(ids)
+    }
+
+    #[cfg(any(windows, test))]
+    #[allow(
+        dead_code,
+        reason = "Used by the Windows-only native intake and queue UI."
+    )]
+    #[allow(
+        dead_code,
+        reason = "Polled by the Windows application background loop."
+    )]
+    pub(crate) fn poll_inspection(&mut self) -> bool {
+        let Some(session) = self.inspection.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(owner) = session.owner.as_mut() {
+            for BatchInspectionResult { index, result } in owner.poll() {
+                if let Some(id) = session.active_entries.get(index) {
+                    changed |= self.entries.settle(*id, result);
+                }
+            }
+            if owner.is_complete() {
+                session.owner = None;
+                session.active_entries.clear();
+            }
+        }
+        session.start_next(&mut self.entries);
+        if session.owner.is_none() && session.pending.is_empty() {
+            self.inspection = None;
+        }
+        changed
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn cancel_inspection(&mut self) {
+        if let Some(session) = self.inspection.take()
+            && let Some(owner) = session.owner.as_ref()
+        {
+            owner.request_cancel();
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    #[allow(
+        dead_code,
+        reason = "Used by the Windows-only native intake and queue UI."
+    )]
+    pub(crate) fn is_inspecting(&self) -> bool {
+        self.inspection.is_some()
     }
 
     pub(crate) fn enqueue(
