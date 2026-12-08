@@ -3,9 +3,12 @@ use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*, rgba};
 
 use crate::{
     app::NavigationState,
+    audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy},
     audio_mix::model::{
         AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
     },
+    media::container::MediaContainer,
+    remux::model::RemuxDefaults,
     ui::{
         audio_mix::{GAIN_SPEC, TARGET_FIELDS},
         components::{self, ActionState, Button, Tone},
@@ -40,6 +43,10 @@ const QUALITY_FIELDS: [(VideoCodec, bool); 4] = [
     (VideoCodec::H264, true),
     (VideoCodec::H265, false),
     (VideoCodec::H265, true),
+];
+const EXTRACT_TRACK_POLICIES: [(BatchTrackPolicy, &str); 2] = [
+    (BatchTrackPolicy::ReviewMultiple, "Review multiple"),
+    (BatchTrackPolicy::First, "First track"),
 ];
 const DIMENSION_LABELS: [&str; 2] = ["Maximum width", "Maximum height"];
 
@@ -418,6 +425,8 @@ impl ApolloRoot {
             .gap(ui_px(M.section))
             .child(body)
             .child(self.upscale_defaults_surface(palette, window, cx))
+            .child(self.remux_defaults_surface(palette, window, cx))
+            .child(self.extract_defaults_surface(palette, window, cx))
     }
 
     fn upscale_defaults_surface(
@@ -587,6 +596,138 @@ impl ApolloRoot {
             }
         }
         body
+    }
+
+    fn remux_defaults_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefs = self.core.settings.operations.remux;
+        let container = self.operation_default_choices(
+            "default-remux-container",
+            [MediaContainer::Mp4, MediaContainer::Matroska]
+                .map(|container| (container, crate::ui::remux::container_label(container))),
+            prefs.container,
+            |root, container, cx| {
+                root.change_operation_defaults(|prefs| prefs.remux.container = container, cx)
+            },
+            (palette, window),
+            cx,
+        );
+        let mut reset = Button::new("reset-remux-defaults", "Reset Remux", Tone::Standard);
+        if self.can_navigate() && prefs != RemuxDefaults::default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+                root.change_operation_defaults(|prefs| prefs.remux = RemuxDefaults::default(), cx)
+            })));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.related))
+            .child(components::section_header(
+                "Remux",
+                [reset.render(palette, window)],
+            ))
+            .child(preference_row("Output container", None, container, palette))
+    }
+
+    fn extract_defaults_surface(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prefs = self.core.settings.operations.audio_extract;
+        let formats = self.operation_default_choices(
+            "default-extract-format",
+            [
+                AudioExtractFormat::Original,
+                AudioExtractFormat::Aac,
+                AudioExtractFormat::Flac,
+            ]
+            .map(|format| (format, crate::ui::audio_extract::format_label(format))),
+            prefs.format,
+            |root, format, cx| {
+                root.change_operation_defaults(|prefs| prefs.audio_extract.format = format, cx)
+            },
+            (palette, window),
+            cx,
+        );
+        let tracks = self.operation_default_choices(
+            "default-extract-tracks",
+            EXTRACT_TRACK_POLICIES,
+            prefs.batch_track_policy,
+            |root, policy, cx| {
+                root.change_operation_defaults(
+                    |prefs| prefs.audio_extract.batch_track_policy = policy,
+                    cx,
+                )
+            },
+            (palette, window),
+            cx,
+        );
+        let mut reset = Button::new(
+            "reset-extract-defaults",
+            "Reset Audio Extract",
+            Tone::Standard,
+        );
+        if self.can_navigate() && prefs != AudioExtractDefaults::default() {
+            reset.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
+                root.change_operation_defaults(
+                    |prefs| prefs.audio_extract = AudioExtractDefaults::default(),
+                    cx,
+                )
+            })));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(ui_px(M.related))
+            .child(components::section_header(
+                "Audio Extract",
+                [reset.render(palette, window)],
+            ))
+            .child(preference_row("Output format", None, formats, palette))
+            .child(preference_row(
+                "Batch track selection",
+                Some("Single files select the first track."),
+                tracks,
+                palette,
+            ))
+    }
+
+    pub(super) fn shared_extract_track_defaults(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(edit) = self.core.shared_defaults_editor() else {
+            return div();
+        };
+        let session = edit.session_id;
+        let tracks = self.operation_default_choices(
+            "batch-extract-tracks",
+            EXTRACT_TRACK_POLICIES,
+            edit.extract_batch_track_policy,
+            move |root, value, cx| {
+                if root.can_navigate()
+                    && let Some(edit) = root.core.shared_defaults_editor_mut(session)
+                {
+                    edit.extract_batch_track_policy = value;
+                    cx.notify();
+                }
+            },
+            (palette, window),
+            cx,
+        );
+        preference_row("Track selection", None, tracks, palette)
     }
 
     pub(super) fn shared_mix_track_defaults(

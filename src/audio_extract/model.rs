@@ -27,6 +27,29 @@ impl AudioExtractFormat {
     }
 }
 
+/// Source-relative policy for batches; single-source intake still selects its first track.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchTrackPolicy {
+    #[default]
+    ReviewMultiple,
+    First,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AudioExtractDefaults {
+    pub(crate) format: AudioExtractFormat,
+    pub(crate) batch_track_policy: BatchTrackPolicy,
+}
+
+impl Default for AudioExtractDefaults {
+    fn default() -> Self {
+        Self {
+            format: AudioExtractFormat::Original,
+            batch_track_policy: BatchTrackPolicy::ReviewMultiple,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioExtractRequest {
     pub input: PathBuf,

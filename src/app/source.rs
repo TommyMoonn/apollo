@@ -203,10 +203,12 @@ impl SourceSession {
 
     fn publish(&mut self, defaults: crate::settings::operations::OperationDefaults) {
         self.session_id = Some(self.allocate_session_id());
-        self.audio_extract = self
+        self.audio_extract = self.current().map(|media| {
+            crate::audio_extract::draft::AudioExtractDraft::seeded(media, defaults.audio_extract)
+        });
+        self.remux = self
             .current()
-            .map(crate::audio_extract::draft::AudioExtractDraft::new);
-        self.remux = self.current().map(crate::remux::draft::RemuxDraft::new);
+            .map(|media| crate::remux::draft::RemuxDraft::seeded(media, defaults.remux));
         self.audio_mix = self
             .current()
             .map(|media| crate::audio_mix::draft::AudioMixDraft::seeded(media, defaults.audio_mix));

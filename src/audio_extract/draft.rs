@@ -1,7 +1,7 @@
 //! Editable operation configuration and typed request construction.
 
 use super::{
-    model::{AudioExtractFormat, AudioExtractRequest},
+    model::{AudioExtractDefaults, AudioExtractFormat, AudioExtractRequest},
     validation::{AudioExtractValidationError, validate_audio_extract_request},
 };
 use crate::media::{model::MediaFile, output_name::OutputNameState};
@@ -19,13 +19,17 @@ pub struct AudioExtractDraft {
 
 impl AudioExtractDraft {
     pub fn new(media: &MediaFile) -> Self {
+        Self::seeded(media, AudioExtractDefaults::default())
+    }
+
+    pub(crate) fn seeded(media: &MediaFile, defaults: AudioExtractDefaults) -> Self {
         let selected_stream_index = media
             .audio_streams
             .first()
             .map(|stream| stream.stream_index);
         Self {
             selected_stream_index,
-            format: AudioExtractFormat::Original,
+            format: defaults.format,
             output_name: OutputNameState::new(
                 &media.path,
                 default_output_stem(

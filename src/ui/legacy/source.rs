@@ -125,7 +125,10 @@ impl ApolloApp {
                     .as_ref()
                     .is_some_and(|session| session.session_id == session_id)
                 {
-                    self.state.remux = Some(RemuxToolState::new(session_id, media));
+                    let Some(draft) = self.core.source.remux.as_ref() else {
+                        return false;
+                    };
+                    self.state.remux = Some(RemuxToolState::new(session_id, media, draft.clone()));
                 }
             }
             Operation::AudioExtract => {
@@ -135,7 +138,11 @@ impl ApolloApp {
                     .as_ref()
                     .is_some_and(|session| session.session_id == session_id)
                 {
-                    self.state.audio_extract = Some(AudioExtractToolState::new(session_id, media));
+                    let Some(draft) = self.core.source.audio_extract.as_ref() else {
+                        return false;
+                    };
+                    self.state.audio_extract =
+                        Some(AudioExtractToolState::new(session_id, media, draft.clone()));
                 }
             }
             Operation::FrameCapture => {

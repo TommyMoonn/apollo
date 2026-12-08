@@ -601,3 +601,68 @@ fn upscale_source_snapshots_preferences_and_reuses_existing_draft() {
         UpscaleTarget::Uhd4k
     );
 }
+
+#[test]
+fn remux_and_extract_seed_new_sources_without_reseeding_retained_drafts() {
+    use crate::{audio_extract::model::AudioExtractFormat, media::container::MediaContainer};
+    let fixture = Fixture::new();
+    let first = fixture.file("first.mkv");
+    let second = fixture.file("second.mkv");
+    let mut owner = SourceSession::default();
+    let mut seed = crate::settings::operations::OperationDefaults::default();
+    seed.remux.container = MediaContainer::Mp4;
+    seed.audio_extract.format = AudioExtractFormat::Flac;
+    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&first, seed) else {
+        panic!("expected new source")
+    };
+    let first_media = parse_ffprobe_json(
+        &first,
+        include_bytes!("../../../tests/fixtures/ffprobe/multiple_audio.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        owner.complete_probe(pending, Ok(first_media)),
+        SourceSettlement::Published
+    );
+    let remux = owner.remux.as_ref().unwrap().clone();
+    let extract = owner.audio_extract.as_ref().unwrap().clone();
+    assert_eq!(remux.container(), MediaContainer::Mp4);
+    assert_eq!(remux.output_path().extension().unwrap(), "mp4");
+    assert_eq!(extract.format(), AudioExtractFormat::Flac);
+    assert_eq!(extract.selected_stream_index(), Some(1));
+    assert_eq!(extract.output_path().extension().unwrap(), "flac");
+    assert_eq!(
+        owner.begin_load(&first, Default::default()),
+        Some(MediaLoadStart::Reused)
+    );
+    assert_eq!(owner.remux.as_ref(), Some(&remux));
+    assert_eq!(owner.audio_extract.as_ref(), Some(&extract));
+    let Some(MediaLoadStart::Probe(pending)) = owner.begin_load(&second, Default::default()) else {
+        panic!("expected replacement")
+    };
+    let second_media = parse_ffprobe_json(
+        &second,
+        include_bytes!("../../../tests/fixtures/ffprobe/one_audio.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        owner.complete_probe(pending, Ok(second_media)),
+        SourceSettlement::Published
+    );
+    assert_eq!(
+        owner.remux.as_ref().unwrap().container(),
+        MediaContainer::Matroska
+    );
+    assert_eq!(
+        owner.audio_extract.as_ref().unwrap().format(),
+        AudioExtractFormat::Original
+    );
+    assert_eq!(
+        owner
+            .audio_extract
+            .as_ref()
+            .unwrap()
+            .selected_stream_index(),
+        Some(2)
+    );
+}

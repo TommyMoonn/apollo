@@ -21,11 +21,11 @@ pub(super) struct AudioExtractToolState {
 }
 
 impl AudioExtractToolState {
-    pub(super) fn new(session_id: u64, media: &MediaFile) -> Self {
+    pub(super) fn new(session_id: u64, media: &MediaFile, selection: AudioExtractDraft) -> Self {
         Self {
             session_id,
             media: media.clone(),
-            selection: AudioExtractDraft::new(media),
+            selection,
             picker_error: None,
             picker_error_details_open: false,
         }

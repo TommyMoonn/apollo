@@ -73,6 +73,7 @@ fn audio_extract_batch_requires_explicit_selection_for_multi_track_sources() {
         operation: Operation::AudioExtract,
         defaults: Some(BatchDefaults::AudioExtract {
             format: AudioExtractFormat::Original,
+            track_policy: BatchTrackPolicy::ReviewMultiple,
         }),
         items: vec![
             BatchItem {
@@ -131,6 +132,7 @@ fn excluded_video_only_first_source_does_not_block_audio_extract_defaults() {
         operation: Operation::AudioExtract,
         defaults: Some(BatchDefaults::AudioExtract {
             format: AudioExtractFormat::Original,
+            track_policy: BatchTrackPolicy::ReviewMultiple,
         }),
         items: vec![
             BatchItem {
@@ -1677,6 +1679,122 @@ fn upscale_batch_defaults_use_original_snapshot_and_preserve_admitted_requests()
     assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
     assert!(app.enqueue_batch());
     app.settings.operations.upscale.target = UpscaleTarget::Uhd8k;
+    for (job, request) in app.queue.scheduler().jobs().iter().zip(requests) {
+        assert_eq!(job.operation(), &request);
+    }
+}
+
+#[test]
+fn remux_and_extract_batch_seed_validate_and_preserve_requests() {
+    use crate::media::model::MediaStream;
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.mkv");
+    let second = directory.path().join("second.mkv");
+    fs::write(&first, b"first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    let first_media = media(&first);
+    let mut second_media = parse_ffprobe_json(
+        &second,
+        include_bytes!("../../../tests/fixtures/ffprobe/multiple_audio.json"),
+    )
+    .unwrap();
+    second_media.streams.push(MediaStream {
+        stream_index: 12,
+        kind: StreamKind::Subtitle,
+        codec: Some("subrip".into()),
+    });
+    let mut app = app();
+    let mut seed = app.settings.operations;
+    seed.remux.container = MediaContainer::Mp4;
+    seed.audio_extract.format = AudioExtractFormat::Flac;
+    seed.audio_extract.batch_track_policy = BatchTrackPolicy::First;
+    app.batch_setup = Some(BatchSetupState {
+        seed,
+        origin: BatchOrigin::NoSource,
+        operation: Operation::Remux,
+        defaults: None,
+        items: [first_media, second_media]
+            .into_iter()
+            .enumerate()
+            .map(|(index, media)| BatchItem {
+                id: BatchItemId(index),
+                path: media.path.clone(),
+                included: true,
+                source: ready_batch_source(media),
+                operation: None,
+                readiness: BatchReadiness::Inspecting,
+                reason: None,
+                overridden: false,
+            })
+            .collect(),
+        error: None,
+        append_error: None,
+    });
+    app.show_batch_setup();
+    refresh_batch_items(app.batch_setup.as_mut().unwrap(), None);
+    let batch = app.batch_setup.as_ref().unwrap();
+    assert!(
+        matches!(&batch.items[0].operation, Some(QueuedOperation::Remux(request)) if request.container == MediaContainer::Mp4)
+    );
+    assert_eq!(batch.items[1].readiness, BatchReadiness::NeedsAttention);
+    assert!(
+        batch.items[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("stream 12")
+    );
+    assert!(!batch.has_custom_settings());
+    app.settings.operations = Default::default();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    app.select_batch_operation(Operation::AudioExtract);
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    assert_eq!(
+        app.shared_defaults_editor()
+            .unwrap()
+            .extract_batch_track_policy,
+        BatchTrackPolicy::First
+    );
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    let requests: Vec<_> = app
+        .batch_setup
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .zip([2, 1])
+        .map(|(item, index)| {
+            let Some(QueuedOperation::AudioExtract(request)) = &item.operation else {
+                panic!("expected extraction: {:?}", item.reason)
+            };
+            assert_eq!(request.audio_stream_index, index);
+            assert_eq!(request.format, AudioExtractFormat::Flac);
+            QueuedOperation::AudioExtract(request.clone())
+        })
+        .collect();
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.shared_defaults_editor().unwrap().session_id;
+    app.shared_defaults_editor_mut(session)
+        .unwrap()
+        .extract_batch_track_policy = BatchTrackPolicy::ReviewMultiple;
+    assert!(app.save_batch_edit());
+    assert_eq!(
+        app.batch_setup.as_ref().unwrap().items[1].readiness,
+        BatchReadiness::NeedsAttention
+    );
+    assert!(app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.begin_batch_edit(BatchEditTarget::Defaults));
+    let session = app.shared_defaults_editor().unwrap().session_id;
+    app.shared_defaults_editor_mut(session)
+        .unwrap()
+        .extract_batch_track_policy = BatchTrackPolicy::First;
+    assert!(app.save_batch_edit());
+    assert!(!app.batch_setup.as_ref().unwrap().has_custom_settings());
+    assert!(app.enqueue_batch());
+    app.settings.operations.audio_extract.format = AudioExtractFormat::Aac;
     for (job, request) in app.queue.scheduler().jobs().iter().zip(requests) {
         assert_eq!(job.operation(), &request);
     }

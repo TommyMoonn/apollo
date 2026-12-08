@@ -1,7 +1,7 @@
 //! Shared typed drafts for fixed-source operation editors.
 use super::{Operation, frame_capture::FrameCaptureEditorState};
 use crate::{
-    audio_extract::draft::AudioExtractDraft,
+    audio_extract::{draft::AudioExtractDraft, model::BatchTrackPolicy},
     audio_mix::{
         draft::AudioMixDraft,
         model::{TrackGain, TrackPolicy},
@@ -24,6 +24,8 @@ pub(crate) struct OperationEditorState {
     pub(crate) upscale: UpscaleDraft,
     pub(crate) remux: RemuxDraft,
     pub(crate) audio_extract: AudioExtractDraft,
+    // Used only in the source-independent shared batch editor.
+    pub(crate) extract_batch_track_policy: BatchTrackPolicy,
     pub(crate) frame_capture: FrameCaptureEditorState,
     pub(crate) error: Option<MediaError>,
     pub(crate) error_details_open: bool,
@@ -45,6 +47,7 @@ impl OperationEditorState {
             upscale: UpscaleDraft::new(&media),
             remux: RemuxDraft::new(&media),
             audio_extract: AudioExtractDraft::new(&media),
+            extract_batch_track_policy: BatchTrackPolicy::default(),
             frame_capture: FrameCaptureEditorState::new(session_id, source_identity, &media),
             media,
             error: None,

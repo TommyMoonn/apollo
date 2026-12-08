@@ -1,7 +1,7 @@
 //! Batch configuration, inspection and atomic queue admission.
 use super::{Application, BatchOrigin, NavigationState, Operation, editor::OperationEditorState};
 use crate::{
-    audio_extract::model::AudioExtractFormat,
+    audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
     audio_mix::{draft::AudioMixDraft, model::AudioMixDefaults},
     frame_capture::model::{FrameCaptureFormat, FrameTimestamp},
     media::{
@@ -61,6 +61,7 @@ pub(crate) enum BatchDefaults {
     },
     AudioExtract {
         format: AudioExtractFormat,
+        track_policy: BatchTrackPolicy,
     },
     FrameCapture {
         timestamp: FrameTimestamp,
@@ -188,6 +189,17 @@ impl BatchSetupState {
                 target: prefs.target,
                 codec: prefs.codec,
                 encoder_settings: prefs.encoder_settings,
+            });
+        }
+        if self.operation == Operation::Remux {
+            return Some(BatchDefaults::Remux {
+                container: self.seed.remux.container,
+            });
+        }
+        if self.operation == Operation::AudioExtract {
+            return Some(BatchDefaults::AudioExtract {
+                format: self.seed.audio_extract.format,
+                track_policy: self.seed.audio_extract.batch_track_policy,
             });
         }
         let editor =
@@ -510,6 +522,7 @@ impl Application {
             && operation == Operation::AudioExtract
             && request.is_none()
             && editor.media.audio_streams.len() > 1
+            && editor.extract_batch_track_policy == BatchTrackPolicy::ReviewMultiple
         {
             editor.audio_extract.clear_stream_selection(&editor.media);
         }
@@ -940,6 +953,7 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
         }),
         Operation::AudioExtract => Some(BatchDefaults::AudioExtract {
             format: edit.audio_extract.format(),
+            track_policy: edit.extract_batch_track_policy,
         }),
         Operation::FrameCapture => {
             let timestamp = edit.frame_capture.timestamp_text().parse().ok()?;
@@ -977,8 +991,12 @@ fn apply_batch_defaults(edit: &mut OperationEditorState, defaults: &BatchDefault
         BatchDefaults::Remux { container } => {
             edit.remux.set_container(*container);
         }
-        BatchDefaults::AudioExtract { format } => {
+        BatchDefaults::AudioExtract {
+            format,
+            track_policy,
+        } => {
             edit.audio_extract.set_format(*format);
+            edit.extract_batch_track_policy = *track_policy;
         }
         BatchDefaults::FrameCapture { timestamp, format } => {
             edit.frame_capture
@@ -1028,7 +1046,16 @@ fn refresh_batch_item(
         });
         return;
     }
-    if operation == Operation::AudioExtract && media.audio_streams.len() > 1 {
+    if operation == Operation::AudioExtract
+        && media.audio_streams.len() > 1
+        && !matches!(
+            defaults,
+            Some(BatchDefaults::AudioExtract {
+                track_policy: BatchTrackPolicy::First,
+                ..
+            })
+        )
+    {
         item.readiness = BatchReadiness::NeedsAttention;
         item.reason = Some("Select one audio track.".to_owned());
         return;

@@ -19,11 +19,11 @@ pub(super) struct RemuxToolState {
 }
 
 impl RemuxToolState {
-    pub(super) fn new(session_id: u64, media: &MediaFile) -> Self {
+    pub(super) fn new(session_id: u64, media: &MediaFile, selection: RemuxDraft) -> Self {
         Self {
             session_id,
             media: media.clone(),
-            selection: RemuxDraft::new(media),
+            selection,
             picker_error: None,
             picker_error_details_open: false,
         }

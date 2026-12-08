@@ -1,7 +1,7 @@
 //! Editable operation configuration and typed request construction.
 
 use super::{
-    model::RemuxRequest,
+    model::{RemuxDefaults, RemuxRequest},
     validation::{RemuxValidationError, validate_remux_request},
 };
 use crate::media::{container::MediaContainer, model::MediaFile, output_name::OutputNameState};
@@ -18,8 +18,12 @@ pub struct RemuxDraft {
 
 impl RemuxDraft {
     pub fn new(media: &MediaFile) -> Self {
+        Self::seeded(media, RemuxDefaults::default())
+    }
+
+    pub(crate) fn seeded(media: &MediaFile, defaults: RemuxDefaults) -> Self {
         Self {
-            container: MediaContainer::Matroska,
+            container: defaults.container,
             output_name: OutputNameState::new(&media.path, default_output_stem(&media.path)),
         }
     }

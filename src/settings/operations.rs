@@ -1,7 +1,10 @@
 //! Typed defaults for future operation drafts, never admitted requests.
+use crate::audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy};
 use crate::audio_mix::model::{
     AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
 };
+use crate::media::container::MediaContainer;
+use crate::remux::model::RemuxDefaults;
 use crate::upscale::model::{
     CpuQuality, NvencQuality, UpscaleDefaults, UpscaleTarget, VideoCodec, VideoEncoderSelection,
 };
@@ -14,6 +17,14 @@ pub(crate) struct OperationDefaults {
     pub(crate) audio_mix: AudioMixDefaults,
     #[serde(default, with = "upscale", skip_serializing_if = "upscale::is_default")]
     pub(crate) upscale: UpscaleDefaults,
+    #[serde(default, with = "remux", skip_serializing_if = "remux::is_default")]
+    pub(crate) remux: RemuxDefaults,
+    #[serde(
+        default,
+        with = "audio_extract",
+        skip_serializing_if = "audio_extract::is_default"
+    )]
+    pub(crate) audio_extract: AudioExtractDefaults,
 }
 
 impl OperationDefaults {
@@ -175,6 +186,71 @@ mod upscale {
     }
 }
 
+mod remux {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+    use serde_json::{Value, json};
+
+    pub(super) fn is_default(prefs: &RemuxDefaults) -> bool {
+        *prefs == RemuxDefaults::default()
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        prefs: &RemuxDefaults,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        json!({"container": prefs.container.extension()}).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<RemuxDefaults, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let mut prefs = RemuxDefaults::default();
+        if value.get("container").and_then(Value::as_str) == Some("mp4") {
+            prefs.container = MediaContainer::Mp4;
+        }
+        Ok(prefs)
+    }
+}
+
+mod audio_extract {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+    use serde_json::{Value, json};
+
+    pub(super) fn is_default(prefs: &AudioExtractDefaults) -> bool {
+        *prefs == AudioExtractDefaults::default()
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        prefs: &AudioExtractDefaults,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        json!({
+            "format": match prefs.format { AudioExtractFormat::Original => "original", AudioExtractFormat::Aac => "aac", AudioExtractFormat::Flac => "flac" },
+            "batch_track_policy": match prefs.batch_track_policy { BatchTrackPolicy::ReviewMultiple => "review_multiple", BatchTrackPolicy::First => "first" },
+        }).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<AudioExtractDefaults, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(AudioExtractDefaults {
+            format: match value.get("format").and_then(Value::as_str) {
+                Some("aac") => AudioExtractFormat::Aac,
+                Some("flac") => AudioExtractFormat::Flac,
+                _ => AudioExtractFormat::Original,
+            },
+            batch_track_policy: match value.get("batch_track_policy").and_then(Value::as_str) {
+                Some("first") => BatchTrackPolicy::First,
+                _ => BatchTrackPolicy::ReviewMultiple,
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +327,45 @@ mod tests {
             serde_json::to_value(&settings).unwrap()["operations"]
                 .get("upscale")
                 .is_none()
+        );
+    }
+    #[test]
+    fn remux_and_extract_defaults_round_trip_and_reset_independently() {
+        let mut settings: AppSettings = serde_json::from_str(r#"{"operations":{"audio_mix":{"track_policy":"first"},"remux":{"container":"mp4"},"audio_extract":{"format":"flac","batch_track_policy":"first"}}}"#).unwrap();
+        assert_eq!(settings.operations.remux.container, MediaContainer::Mp4);
+        assert_eq!(
+            settings.operations.audio_extract.format,
+            AudioExtractFormat::Flac
+        );
+        assert_eq!(
+            settings.operations.audio_extract.batch_track_policy,
+            BatchTrackPolicy::First
+        );
+        let restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored, settings);
+        settings.operations.remux = RemuxDefaults::default();
+        assert_eq!(
+            settings.operations.audio_extract,
+            restored.operations.audio_extract
+        );
+        settings.operations.audio_extract = AudioExtractDefaults::default();
+        assert_eq!(
+            settings.operations.audio_mix.track_policy,
+            TrackPolicy::First
+        );
+        let json = serde_json::to_value(&settings).unwrap();
+        assert!(json["operations"].get("remux").is_none());
+        assert!(json["operations"].get("audio_extract").is_none());
+        let malformed: AppSettings = serde_json::from_str(r#"{"operations":{"remux":{"container":42},"audio_extract":{"format":"aac","batch_track_policy":"unknown"}}}"#).unwrap();
+        assert_eq!(malformed.operations.remux, RemuxDefaults::default());
+        assert_eq!(
+            malformed.operations.audio_extract.format,
+            AudioExtractFormat::Aac
+        );
+        assert_eq!(
+            malformed.operations.audio_extract.batch_track_policy,
+            BatchTrackPolicy::ReviewMultiple
         );
     }
 }

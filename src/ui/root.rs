@@ -3033,6 +3033,11 @@ impl ApolloRoot {
                     .child(self.mixer_normalization(palette, window, cx))
                     .child(components::separator(palette));
             }
+            Operation::AudioExtract => {
+                body = body
+                    .child(self.shared_extract_track_defaults(palette, window, cx))
+                    .child(components::separator(palette));
+            }
             Operation::VideoUpscale => {
                 let (form, valid) = self.upscale_form(palette, window, cx);
                 body = body.child(form);
