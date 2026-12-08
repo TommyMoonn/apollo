@@ -183,12 +183,13 @@ impl Dropdown {
         cx: &mut Context<Self>,
     ) {
         let stroke = &event.keystroke;
-        // An open picker owns its keyboard interaction until dismissed.
-        if self.open && super::shortcuts::chord(event).is_some_and(|chord| chord != "escape") {
-            cx.stop_propagation();
-            return;
-        }
-        if stroke.key == "tab" && self.open {
+        if stroke.key == "tab"
+            && self.open
+            && !stroke.modifiers.control
+            && !stroke.modifiers.alt
+            && !stroke.modifiers.platform
+            && !stroke.modifiers.function
+        {
             // Return to the trigger before the shell advances its normal tab order.
             self.dismiss(window, cx);
             return;
@@ -262,6 +263,9 @@ impl Render for Dropdown {
                 }
             })
             .id("dropdown-selector")
+            .when(open, |element| {
+                element.key_context(super::shortcuts::LOCAL_INPUT_CONTEXT)
+            })
             .on_key_down(cx.listener(Self::key_down));
         let Some(target) = bounds.get().filter(|_| open) else {
             return selector;

@@ -355,6 +355,9 @@ mod view {
                             }),
                         )
                         .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                            if event.keystroke.modifiers.modified() {
+                                return;
+                            }
                             let value = match event.keystroke.key.as_str() {
                                 "left" | "down" => view.range.offset(view.value, -1),
                                 "right" | "up" => view.range.offset(view.value, 1),

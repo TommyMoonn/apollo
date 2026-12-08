@@ -1,9 +1,11 @@
 //! Settings-only keyboard capture and explicit conflict resolution.
 use gpui::{Context, Div, KeyDownEvent, Pixels, Window, div, prelude::*, rgba};
 
-use crate::settings::shortcuts::{AssignmentError, Command, ShortcutPreferences};
+use crate::settings::shortcuts::{
+    AssignmentError, BindingError, Command, ShortcutPreferences, binding_error,
+};
 use crate::ui::{
-    components::{self, ActionState, Button, Tone},
+    components::{ActionState, Button, Tone},
     design::{METRICS as M, Palette, TextRole, ui_px},
 };
 
@@ -15,7 +17,7 @@ use super::{
 pub(super) enum ShortcutEdit {
     Capture {
         command: Command,
-        invalid: bool,
+        feedback: Option<&'static str>,
     },
     Conflict {
         command: Command,
@@ -87,6 +89,21 @@ fn binding_label(binding: Option<&str>) -> String {
                 .map(|part| match part {
                     "ctrl" => "Ctrl".into(),
                     "shift" => "Shift".into(),
+                    "alt" => "Alt".into(),
+                    "space" => "Space".into(),
+                    "left" => "Left".into(),
+                    "right" => "Right".into(),
+                    "up" => "Up".into(),
+                    "down" => "Down".into(),
+                    "pageup" => "Page Up".into(),
+                    "pagedown" => "Page Down".into(),
+                    "home" => "Home".into(),
+                    "end" => "End".into(),
+                    "backspace" => "Backspace".into(),
+                    "delete" => "Delete".into(),
+                    "insert" => "Insert".into(),
+                    "enter" => "Enter".into(),
+                    "tab" => "Tab".into(),
                     "escape" => "Esc".into(),
                     _ => part.to_ascii_uppercase(),
                 })
@@ -117,8 +134,17 @@ impl ApolloRoot {
                 }
             })));
         }
-        let binding_width =
-            Button::new("shortcut-width", "Ctrl+Shift+W", Tone::Standard).measured_width(window);
+        // Reserve the largest displayed binding, keeping a compact baseline
+        // and allowing the rows to wrap at narrow window sizes.
+        let binding_width = Command::ALL.into_iter().fold(
+            Button::new("shortcut-width", "Ctrl+Shift+W", Tone::Standard).measured_width(window),
+            |width, command| {
+                let label = binding_label(prefs.binding(command));
+                width.max(
+                    Button::new("shortcut-width", &label, Tone::Standard).measured_width(window),
+                )
+            },
+        );
         div()
             .flex()
             .flex_col()
@@ -172,7 +198,7 @@ impl ApolloRoot {
                 if root.can_navigate() {
                     root.shortcut_edit = Some(ShortcutEdit::Capture {
                         command,
-                        invalid: false,
+                        feedback: None,
                     });
                     root.confirmation_modal.focus_cancel(window, cx);
                     cx.notify();
@@ -195,11 +221,15 @@ impl ApolloRoot {
         }
         let controls = div()
             .flex()
+            .flex_wrap()
+            .max_w_full()
             .items_center()
             .gap(ui_px(M.tight))
             .child(
-                bind.render(palette, window)
+                bind.truncate_label()
+                    .render(palette, window)
                     .w(binding_width)
+                    .max_w_full()
                     .aria_label(format!("{}: {label}", command_label(command)))
                     .when(enabled, |button| {
                         button.track_focus(&self.shortcut_focus[&command])
@@ -246,7 +276,7 @@ impl ApolloRoot {
             Err(AssignmentError::Invalid) => {
                 self.shortcut_edit = Some(ShortcutEdit::Capture {
                     command,
-                    invalid: true,
+                    feedback: Some("This shortcut cannot be assigned."),
                 });
             }
         }
@@ -272,27 +302,48 @@ impl ApolloRoot {
             if !event.is_held {
                 self.dismiss_shortcut_edit(window, cx);
             }
-        } else if stroke.key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform
+        } else if stroke.key == "tab"
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform
+            && !modifiers.function
         {
             self.confirmation_modal.cycle_focus(window, cx);
+        } else if stroke.key == "enter" && !modifiers.modified() {
+            // GPUI activates the focused modal action on key-up.
+            return;
         } else if !event.is_held
             && let Some(ShortcutEdit::Capture { command, .. }) = self.shortcut_edit.as_ref()
         {
             let command = *command;
-            if let Some(chord) = crate::ui::shortcuts::chord(event) {
-                self.apply_shortcut_edit(command, Some(chord), &[], window, cx);
-            } else if !event.prefer_character_input
-                && !matches!(
-                    stroke.key.as_str(),
-                    "control" | "ctrl" | "shift" | "alt" | "meta" | "enter" | "space"
-                )
-            {
-                self.shortcut_edit = Some(ShortcutEdit::Capture {
-                    command,
-                    invalid: true,
-                });
-                cx.notify();
+            let chord = crate::ui::shortcuts::stroke(event);
+            let (feedback, system) = match chord.as_deref() {
+                Some(chord) => match binding_error(chord) {
+                    None => {
+                        self.apply_shortcut_edit(command, Some(chord.to_owned()), &[], window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    Some(BindingError::System) => ("Reserved Windows shortcut.", true),
+                    Some(BindingError::Navigation) => ("Reserved for keyboard navigation.", false),
+                    Some(BindingError::Unsupported) => ("This key is not supported.", false),
+                },
+                None => ("Used for character input.", false),
+            };
+            self.shortcut_edit = Some(ShortcutEdit::Capture {
+                command,
+                feedback: Some(feedback),
+            });
+            cx.notify();
+            if system {
+                // Do not swallow system keys such as Alt+F4 while recording.
+                return;
             }
+        } else if crate::ui::shortcuts::stroke(event)
+            .as_deref()
+            .is_some_and(|value| binding_error(value) == Some(BindingError::System))
+        {
+            return;
         }
         // Capture and conflict dialogs never dispatch an application shortcut.
         cx.stop_propagation();
@@ -312,19 +363,21 @@ impl ApolloRoot {
         ));
         let title = format!("Shortcut: {}", command_label(command));
         let (message, confirm) = match edit {
-            ShortcutEdit::Capture { invalid, .. } => {
-                let message = if *invalid {
-                    "Unsupported shortcut. Use Ctrl+letter, Ctrl+digit, Ctrl+comma or Ctrl+Shift+letter. Editing shortcuts are reserved."
-                } else {
-                    "Press a Ctrl shortcut. Esc cancels; Clear removes the binding."
-                };
+            ShortcutEdit::Capture { feedback, .. } => {
                 let mut clear = Button::new("shortcut-clear", "Clear", Tone::Standard);
                 clear.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                     if matches!(root.shortcut_edit, Some(ShortcutEdit::Capture { command: active, .. }) if active == command) {
                         root.apply_shortcut_edit(command, None, &[], window, cx);
                     }
                 })));
-                (message.to_owned(), clear)
+                return Some(self.confirmation_modal.render_with_feedback(
+                    &title,
+                    "Press a shortcut. Esc cancels; Enter activates buttons.",
+                    *feedback,
+                    [cancel, clear],
+                    palette,
+                    window,
+                ));
             }
             ShortcutEdit::Conflict {
                 binding, conflicts, ..

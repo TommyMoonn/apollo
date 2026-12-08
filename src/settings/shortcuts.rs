@@ -105,28 +105,86 @@ impl Command {
     }
 }
 
-/// Only Escape (reserved for Back) or Ctrl chords with non-editing keys are
-/// accepted. Alt, Windows, function, navigation, and plain typing keys remain
-/// with the OS and focused controls. No sequences or synthesized key events.
+/// Canonical single-stroke spelling follows GPUI's delivered key identity.
+/// In particular, Windows reports shifted punctuation as the resulting symbol
+/// (e.g. `ctrl+?`), not as `ctrl+shift+/`. Existing Ctrl bindings stay intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BindingError {
+    System,
+    Navigation,
+    Unsupported,
+}
+
+pub(crate) fn binding_error(value: &str) -> Option<BindingError> {
+    let (control, key) = take_modifier(value, "ctrl+");
+    let (alt, key) = take_modifier(key, "alt+");
+    let (shift, key) = take_modifier(key, "shift+");
+    let (platform, key) = take_modifier(key, "win+");
+    let (function, key) = take_modifier(key, "fn+");
+    if platform
+        || (alt && matches!(key, "f4" | "space" | "tab" | "escape"))
+        || (control && alt && key == "delete")
+        || (control && !alt && key == "escape")
+        || (shift && !control && !alt && key == "f10")
+        || key == "menu"
+    {
+        return Some(BindingError::System);
+    }
+    if !control && !alt && !shift && key == "escape"
+        || !control && !alt && matches!(key, "tab" | "enter")
+    {
+        return Some(BindingError::Navigation);
+    }
+    let mut chars = key.chars();
+    let single = chars.next().is_some_and(|ch| {
+        chars.next().is_none()
+            && !ch.is_control()
+            && !ch.is_whitespace()
+            && !ch.is_ascii_uppercase()
+            && !(shift && (ch.is_ascii_digit() || ch.is_ascii_punctuation()))
+    });
+    let named = matches!(
+        key,
+        "space"
+            | "backspace"
+            | "enter"
+            | "tab"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "back"
+            | "forward"
+            | "escape"
+            | "insert"
+            | "delete"
+    ) || key.strip_prefix('f').is_some_and(|n| {
+        !n.starts_with('0')
+            && n.bytes().all(|byte| byte.is_ascii_digit())
+            && n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n))
+    });
+    if function || !(single || named) {
+        return Some(BindingError::Unsupported);
+    }
+    None
+}
+
+fn take_modifier<'a>(value: &'a str, prefix: &str) -> (bool, &'a str) {
+    value
+        .strip_prefix(prefix)
+        .map_or((false, value), |rest| (true, rest))
+}
+
 fn valid_binding(command: Command, value: &str) -> bool {
     if command == Command::Back {
-        // Keep the existing essential Escape path. Modals handle Escape first.
-        return value == "escape";
+        value == "escape"
+    } else {
+        binding_error(value).is_none()
     }
-    let Some(key) = value.strip_prefix("ctrl+") else {
-        return false;
-    };
-    let (key, shift) = key
-        .strip_prefix("shift+")
-        .map_or((key, false), |key| (key, true));
-    let bytes = key.as_bytes();
-    // The pinned Windows backend folds Shift+digit/punctuation into the
-    // resulting character and clears Shift. Restrict Shift chords to letters
-    // rather than accepting bindings that cannot reach the event router.
-    bytes.len() == 1
-        && (bytes[0].is_ascii_lowercase()
-            || (!shift && (bytes[0].is_ascii_digit() || bytes[0] == b',')))
-        && !matches!(key, "a" | "c" | "v" | "x" | "y" | "z")
 }
 
 /// Overrides only; absent keys inherit defaults, null explicitly unbinds an
@@ -306,7 +364,7 @@ mod tests {
     #[test]
     fn persistence_rejects_conflicts_and_reserved_keys_without_losing_other_overrides() {
         let prefs: ShortcutPreferences = serde_json::from_value(serde_json::json!({
-            "open_files": null, "open_queue": "ctrl+o", "process_now": "ctrl+c",
+            "open_files": null, "open_queue": "ctrl+o", "process_now": "alt+f4",
             "back": null, "next_frame": "ctrl+2",
             "unknown": "ctrl+b", "settings": false
         }))
@@ -378,6 +436,74 @@ mod tests {
         assert!(!prefs.try_assign(Command::CopyFrame, Some("alt+f4".into())));
         assert!(!prefs.try_assign(Command::CopyFrame, Some("ctrl+shift+2".into())));
         assert!(prefs.try_assign(Command::CopyFrame, Some("ctrl+shift+n".into())));
+    }
+
+    #[test]
+    fn broader_bindings_are_scoped_and_survive_persistence() {
+        let mut prefs = ShortcutPreferences::default();
+        for (command, key) in [
+            (Command::PreviousFrame, "left"),
+            (Command::NextFrame, "right"),
+            (Command::PreviousFrames, "shift+left"),
+            (Command::NextFrames, "ctrl+alt+right"),
+            (Command::PlayPause, "space"),
+            (Command::CopyFrame, "ctrl+c"),
+            (Command::OpenQueue, "f8"),
+            (Command::Remux, "r"),
+            (Command::Upscale, "ctrl+?"),
+            (Command::AudioMix, "ctrl++"),
+            (Command::AudioExtract, "alt+m"),
+        ] {
+            prefs.assign(command, Some(key.into()), &[]).unwrap();
+        }
+        let frame = NavigationState::SourceWorkspace {
+            active_operation: Operation::FrameCapture,
+        };
+        assert_eq!(prefs.resolve(frame, "space"), Some(Command::PlayPause));
+        assert_eq!(prefs.resolve(frame, "left"), Some(Command::PreviousFrame));
+        assert_eq!(prefs.resolve(NavigationState::NoSource, "space"), None);
+        assert_eq!(
+            prefs.resolve(NavigationState::NoSource, "f8"),
+            Some(Command::OpenQueue)
+        );
+        let restored: ShortcutPreferences =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(restored, prefs);
+    }
+
+    #[test]
+    fn reserved_and_malformed_strokes_cannot_be_assigned() {
+        for key in [
+            "alt+f4",
+            "alt+space",
+            "alt+tab",
+            "win+r",
+            "ctrl+escape",
+            "ctrl+shift+escape",
+            "ctrl+alt+delete",
+            "shift+f10",
+            "menu",
+        ] {
+            assert_eq!(binding_error(key), Some(BindingError::System), "{key}");
+        }
+        for key in ["escape", "tab", "shift+tab", "enter", "shift+enter"] {
+            assert_eq!(binding_error(key), Some(BindingError::Navigation), "{key}");
+        }
+        for key in [
+            "",
+            "ctrl+",
+            "ctrl+ctrl+a",
+            "alt+ctrl+a",
+            "ctrl+shift+2",
+            "ctrl+shift+/",
+            "f0",
+            "f25",
+            "f01",
+            "f+1",
+            "ctrl+a b",
+        ] {
+            assert_eq!(binding_error(key), Some(BindingError::Unsupported), "{key}");
+        }
     }
 
     #[test]

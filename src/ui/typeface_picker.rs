@@ -235,14 +235,13 @@ mod view {
             cx: &mut Context<Self>,
         ) {
             let stroke = &event.keystroke;
-            // An open picker owns its keyboard interaction until dismissed.
-            if self.open
-                && super::super::shortcuts::chord(event).is_some_and(|chord| chord != "escape")
+            if stroke.key == "tab"
+                && self.open
+                && !stroke.modifiers.control
+                && !stroke.modifiers.alt
+                && !stroke.modifiers.platform
+                && !stroke.modifiers.function
             {
-                cx.stop_propagation();
-                return;
-            }
-            if stroke.key == "tab" && self.open {
                 self.dismiss(window, cx);
                 return;
             }
@@ -415,6 +414,9 @@ mod view {
                     }
                 })
                 .id("typeface-selector")
+                .when(open, |element| {
+                    element.key_context(super::super::shortcuts::LOCAL_INPUT_CONTEXT)
+                })
                 .on_key_down(cx.listener(Self::key_down));
             let Some(target) = bounds.get().filter(|_| open) else {
                 return selector;

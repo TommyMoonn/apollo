@@ -1191,6 +1191,53 @@ impl ConfirmationModal {
         palette: Palette,
         window: &Window,
     ) -> gpui::Deferred {
+        self.render_body(
+            title,
+            message,
+            message_block(title, message, palette),
+            [cancel, confirm],
+            palette,
+            window,
+        )
+    }
+
+    /// Reserve a feedback slot so a rejected keystroke cannot resize or move
+    /// the modal. Keep the instruction visible while showing a specific error.
+    pub fn render_with_feedback(
+        &self,
+        title: &str,
+        message: &str,
+        feedback: Option<&str>,
+        actions: [Button<'_>; 2],
+        palette: Palette,
+        window: &Window,
+    ) -> gpui::Deferred {
+        let description =
+            feedback.map_or_else(|| message.to_owned(), |error| format!("{message} {error}"));
+        let body = message_block(title, message, palette).child(
+            TextRole::Secondary
+                .apply(div())
+                .id("confirmation-feedback")
+                .w_full()
+                .min_w_0()
+                .h(px(TextRole::Secondary.resolve().line_height * 2.))
+                .flex_shrink_0()
+                .overflow_y_scroll()
+                .text_color(rgba(palette.status_negative))
+                .child(feedback.unwrap_or_default().to_owned()),
+        );
+        self.render_body(title, &description, body, actions, palette, window)
+    }
+
+    fn render_body(
+        &self,
+        title: &str,
+        description: &str,
+        body: Div,
+        [cancel, confirm]: [Button<'_>; 2],
+        palette: Palette,
+        window: &Window,
+    ) -> gpui::Deferred {
         // Full-window hitbox blocks pointer and scroll interaction with the page.
         // Absolute positioning keeps the page's layout and scroll state intact.
         gpui::deferred(
@@ -1211,7 +1258,7 @@ impl ConfirmationModal {
                         .id("confirmation-modal")
                         .role(Role::AlertDialog)
                         .aria_label(title.to_owned())
-                        .aria_description(message.to_owned())
+                        .aria_description(description.to_owned())
                         .tab_group()
                         .w_full()
                         .max_w(ui_px(M.state_content_max_width))
@@ -1225,7 +1272,7 @@ impl ConfirmationModal {
                         .flex()
                         .flex_col()
                         .gap(ui_px(M.focal))
-                        .child(message_block(title, message, palette).flex_shrink_0())
+                        .child(body.flex_shrink_0())
                         .child(
                             div()
                                 .flex()

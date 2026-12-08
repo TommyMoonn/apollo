@@ -217,6 +217,7 @@ struct ApolloRoot {
     // Registered by the same enabled controls that render each frame.
     shortcut_actions: RefCell<HashMap<Command, ShortcutAction>>,
     shortcut_edit: Option<ShortcutEdit>,
+    shortcut_space_down: bool,
     shortcut_focus: HashMap<Command, FocusHandle>,
     shortcut_reset_focus: FocusHandle,
     entrance: super::design::SurfaceEntrance<SurfaceKey>,
@@ -535,6 +536,7 @@ impl ApolloRoot {
             core,
             shortcut_actions: RefCell::new(HashMap::new()),
             shortcut_edit: None,
+            shortcut_space_down: false,
             shortcut_focus: Command::ALL
                 .into_iter()
                 .map(|command| (command, cx.focus_handle().tab_stop(true).tab_index(0)))
@@ -1095,8 +1097,16 @@ impl ApolloRoot {
         else {
             return;
         };
+        if chord != "escape" && super::shortcuts::local_input(window) {
+            return;
+        }
         let action = self.shortcut_actions.borrow().get(&command).cloned();
         if let Some(action) = action {
+            // GPUI buttons activate on key-up. A consumed Space shortcut must
+            // not also click the focused button when the key is released.
+            if super::shortcuts::plain_space(event) {
+                self.shortcut_space_down = true;
+            }
             // Held keys must not repeatedly submit jobs, toggle views, or
             // open dialogs. Frame jumps alone intentionally support repeat.
             if !event.is_held
@@ -5478,6 +5488,29 @@ impl Render for ApolloRoot {
             .flex_col()
             .bg(rgba(palette.workspace_background(opacity)))
             .text_color(rgba(palette.foreground))
+            .capture_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
+                if super::shortcuts::plain_space(event) {
+                    if !event.is_held {
+                        root.shortcut_space_down = false;
+                    }
+                    // Capture Space before a focused modal button records it
+                    // as an activation. Enter remains available for actions.
+                    if root.exit == ExitState::Open
+                        && root.pending_batch_operation.is_none()
+                        && !root.queue_cancel_confirming
+                        && root.theme_remove_id.is_none()
+                        && matches!(root.shortcut_edit, Some(ShortcutEdit::Capture { .. }))
+                    {
+                        root.shortcut_space_down = true;
+                        root.handle_shortcut_edit_key(event, window, cx);
+                    }
+                }
+            }))
+            .capture_key_up(cx.listener(|root, event: &gpui::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" && std::mem::take(&mut root.shortcut_space_down) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
                 if root.pending_batch_operation.is_some()
                     || root.exit == ExitState::Confirming
