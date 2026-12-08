@@ -173,6 +173,86 @@ impl Palette {
         self
     }
 
+    /// Resolve filled controls separately from native window composition. The
+    /// default path remains exactly the existing per-theme tint policy.
+    #[cfg(any(windows, test))]
+    pub(crate) fn for_surface_treatment(
+        self,
+        treatment: crate::settings::SurfaceTreatment,
+        opacity: u8,
+    ) -> Self {
+        use crate::settings::SurfaceTreatment;
+
+        let mut palette = self.for_window_opacity(opacity);
+        if opacity >= 100 || treatment == SurfaceTreatment::Tinted {
+            return palette;
+        }
+
+        // Dark built-in interaction fills are overlays. Resolve them against
+        // the ordinary control before applying a common surface alpha, so the
+        // hover and pressed states remain distinct in both treatments.
+        let fills = [
+            self.control,
+            composite(self.control_hover, self.control),
+            composite(self.control_pressed, self.control),
+        ];
+        let alpha = if treatment == SurfaceTreatment::Solid {
+            255
+        } else {
+            let clearing = f32::from(100 - opacity.max(crate::settings::MIN_WINDOW_OPACITY));
+            let ramp = (clearing / 10.).min(1.);
+            let desired = ((palette.control & 255) as f32 * (1. - 0.4 * ramp)).round() as u32;
+            // Keep text readable over light and dark desktop extremes. If a
+            // custom scheme needs more backing, increase all state fills
+            // together instead of replacing its colors or losing feedback.
+            let readable = |alpha| {
+                [0x000000ff, 0xffffffff].into_iter().all(|desktop| {
+                    let backing = composite(self.workspace_background(opacity), desktop);
+                    let [normal, hover, pressed] =
+                        fills.map(|fill| composite((fill & 0xffffff00) | alpha, backing));
+                    let readable = |surface| {
+                        contrast(palette.foreground, surface) >= 4.5
+                            && contrast(palette.secondary, surface) >= 4.5
+                    };
+                    // Filled hover/pressed states replace the normal fill.
+                    // Quiet children instead overlay the ordinary surface.
+                    [
+                        normal,
+                        hover,
+                        pressed,
+                        composite(palette.hover, normal),
+                        composite(palette.pressed, normal),
+                    ]
+                    .into_iter()
+                    .all(readable)
+                        && contrast(palette.foreground, composite(palette.selection, normal)) >= 4.5
+                })
+            };
+            // Prefer the intended glass alpha; use the existing tint alpha or
+            // opaque control fills when extra backing is required.
+            [desired, palette.control & 255, 255]
+                .into_iter()
+                .find(|alpha| readable(*alpha))
+                .unwrap_or(255)
+        };
+        [
+            palette.control,
+            palette.control_hover,
+            palette.control_pressed,
+        ] = fills.map(|fill| (fill & 0xffffff00) | alpha);
+
+        if treatment == SurfaceTreatment::Glass {
+            // Retain the theme's border hue and strengthen its visibility as
+            // the control fill clears. Quiet overlay roles stay independent.
+            let border_alpha = (palette.border & 255) + ((255 - alpha) / 3);
+            palette.border = (palette.border & 0xffffff00) | border_alpha.min(255);
+        }
+        // Primary action states must not inherit the desktop through glass.
+        palette.primary_hover = composite(self.primary_hover, self.background);
+        palette.primary_pressed = composite(self.primary_pressed, self.background);
+        palette
+    }
+
     /// Light chrome inherits the already-painted workspace backing instead of
     /// covering the glass with a second opaque strip. Keep dark chrome opaque.
     pub const fn chrome_fill(self) -> u32 {
@@ -1228,6 +1308,68 @@ mod tests {
         }
         apply_ui_zoom(100);
         apply_font_size(14);
+    }
+
+    #[test]
+    fn surface_treatments_preserve_the_window_and_opaque_content() {
+        use crate::settings::SurfaceTreatment::*;
+
+        for base in [Palette::DARK, Palette::LIGHT] {
+            for opacity in crate::settings::MIN_WINDOW_OPACITY..=100 {
+                let tinted = base.for_surface_treatment(Tinted, opacity);
+                assert_eq!(tinted, base.for_window_opacity(opacity));
+                let solid = base.for_surface_treatment(Solid, opacity);
+                let glass = base.for_surface_treatment(Glass, opacity);
+                if opacity == 100 {
+                    assert_eq!(solid, base);
+                    assert_eq!(glass, base);
+                    continue;
+                }
+                assert_eq!(solid.control & 255, 255);
+                assert!(
+                    glass.control & 255 < tinted.control & 255,
+                    "{:?} at {opacity}%",
+                    base.polarity
+                );
+                for palette in [solid, glass] {
+                    assert_eq!(
+                        palette.workspace_background(opacity),
+                        base.workspace_background(opacity)
+                    );
+                    assert_eq!(palette.background, base.background);
+                    assert_eq!(palette.foreground, base.foreground);
+                    assert_eq!(palette.popover, base.popover);
+                    assert_eq!(palette.primary, base.primary);
+                    assert_eq!(palette.primary_foreground, base.primary_foreground);
+                    assert_eq!(palette.primary_hover() & 255, 255);
+                    assert_eq!(palette.primary_pressed() & 255, 255);
+                    assert_eq!(palette.status_positive, tinted.status_positive);
+                    assert_eq!(palette.status_negative, tinted.status_negative);
+                    assert_eq!(palette.status_pending, tinted.status_pending);
+                    assert_eq!(palette.control_hover() & 255, palette.control & 255);
+                    assert_eq!(palette.control_pressed() & 255, palette.control & 255);
+                    for desktop in [0x000000ff, 0x808080ff, 0xffffffff] {
+                        let backing = composite(palette.workspace_background(opacity), desktop);
+                        let normal = composite(palette.control, backing);
+                        let hover = composite(palette.control_hover(), backing);
+                        let pressed = composite(palette.control_pressed(), backing);
+                        assert_ne!(normal, hover);
+                        assert_ne!(hover, pressed);
+                        for surface in [normal, hover, pressed, palette.popover] {
+                            assert!(contrast(palette.foreground, surface) >= 4.5);
+                            assert!(contrast(palette.secondary(), surface) >= 4.5);
+                        }
+                        for fill in [
+                            palette.primary,
+                            palette.primary_hover(),
+                            palette.primary_pressed(),
+                        ] {
+                            assert!(contrast(palette.primary_foreground, fill) >= 4.5);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

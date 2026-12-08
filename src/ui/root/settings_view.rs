@@ -1,7 +1,7 @@
 //! Settings presentation. Application preferences and native effects remain owned by the root.
 use gpui::{Context, Div, Stateful, Window, div, prelude::*, relative, rgba, svg};
 
-use crate::settings::{self, InterfaceDensity, ReduceMotion};
+use crate::settings::{self, InterfaceDensity, ReduceMotion, SurfaceTreatment};
 use crate::ui::{
     self,
     components::{self, ActionState, Button, IconRole, Tone},
@@ -91,6 +91,75 @@ fn density_sample(density: InterfaceDensity, palette: Palette) -> Div {
         }))
 }
 
+const SURFACE_PREVIEW_OPACITY: u8 = 80;
+
+fn surface_sample(base: Palette, treatment: SurfaceTreatment) -> Div {
+    let palette = base.for_surface_treatment(treatment, SURFACE_PREVIEW_OPACITY);
+    // An illustrative split backdrop stays identical across all three cards.
+    // Paint the real workspace backing over it, then the resolved controls.
+    div()
+        .w_full()
+        .h(ui_px(GEOMETRY_SAMPLE_HEIGHT))
+        .relative()
+        .overflow_hidden()
+        .rounded(radius_px())
+        .bg(rgba(base.background))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(relative(0.5))
+                .bg(rgba(base.foreground)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(rgba(palette.workspace_background(SURFACE_PREVIEW_OPACITY)))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(ui_px(M.tight))
+                .px(ui_px(M.related))
+                .children(
+                    [(palette.control, false), (palette.control_hover(), true)].map(
+                        |(fill, dropdown)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .h(ui_px(24.))
+                                .px(ui_px(M.tight))
+                                .rounded(radius_px())
+                                .border(ui_px(M.rule))
+                                .border_color(rgba(palette.border()))
+                                .bg(rgba(fill))
+                                .child(
+                                    div()
+                                        .w(relative(0.46))
+                                        .h(ui_px(4.))
+                                        .rounded(radius_px())
+                                        .bg(rgba(palette.foreground)),
+                                )
+                                .when(dropdown, |control| {
+                                    control.child(
+                                        svg()
+                                            .path(IconRole::Expand.path())
+                                            .size(ui_px(12.))
+                                            .flex_shrink_0()
+                                            .text_color(rgba(palette.foreground)),
+                                    )
+                                })
+                        },
+                    ),
+                ),
+        )
+}
+
 fn choice_group(label: &'static str, count: u16, window: &Window) -> Stateful<Div> {
     // Match the shared page inset; switch to equal-width tracks rather than
     // leaving unused space beside fixed-width cards at larger window sizes.
@@ -172,6 +241,42 @@ impl ApolloRoot {
                     palette,
                 )
             }))
+    }
+
+    fn surface_treatment_choices(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let base = self
+            .themes
+            .effective(
+                self.core.settings.theme(),
+                window.appearance() == gpui::WindowAppearance::Light,
+            )
+            .palette;
+        choice_group("Surface treatment", 3, window).children(
+            [
+                (SurfaceTreatment::Solid, "Solid", "Opaque controls"),
+                (SurfaceTreatment::Tinted, "Tinted", "Default treatment"),
+                (SurfaceTreatment::Glass, "Glass", "More translucent"),
+            ]
+            .map(|(treatment, label, description)| {
+                components::preview_choice(
+                    format!("surface-treatment-{label}"),
+                    label,
+                    description,
+                    surface_sample(base, treatment),
+                    self.core.settings.surface_treatment() == treatment,
+                    Some(Box::new(cx.listener(move |root, _, window, cx| {
+                        root.set_surface_treatment_preference(treatment, window, cx);
+                    }))),
+                    palette,
+                )
+                .w_full()
+            }),
+        )
     }
 
     fn radius_choices(
@@ -595,7 +700,12 @@ impl ApolloRoot {
                 .child(motion_row("Reduce motion", components::segmented_selector(motion_choices, palette)))
                 .child(motion_row("Animation speed", components::segmented_selector(speed_choices, palette))))
             .child(section("Window")
+                .child(TextRole::Body.apply(div()).child("Surface treatment"))
+                .child(self.surface_treatment_choices(palette, window, cx))
+                .child(components::inline_message(format!("Previews at {SURFACE_PREVIEW_OPACITY}% window opacity."), palette))
                 .child(window_opacity_row)
+                .children((self.background_effects_available && opacity == settings::MAX_WINDOW_OPACITY).then(|| components::inline_message(
+                    "Translucent surfaces are inactive at 100% window opacity.", palette)))
                 .children((!self.background_effects_available).then(|| components::inline_message(
                     "Window opacity is unavailable with DirectComposition disabled. The window remains opaque.", palette))))
     }

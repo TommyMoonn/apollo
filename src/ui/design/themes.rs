@@ -850,6 +850,61 @@ mod tests {
     }
 
     #[test]
+    fn surface_treatments_use_custom_palette_and_protect_control_text() {
+        use crate::settings::SurfaceTreatment::*;
+
+        let document = parse(example()).unwrap();
+        for polarity in [ThemePolarity::Dark, ThemePolarity::Light] {
+            let base = document.palette(polarity).unwrap();
+            for opacity in [60, 80, 100] {
+                let tinted = base.for_surface_treatment(Tinted, opacity);
+                assert_eq!(tinted, base.for_window_opacity(opacity));
+                for treatment in [Solid, Glass] {
+                    let palette = base.for_surface_treatment(treatment, opacity);
+                    assert_eq!(palette.control & 0xffffff00, base.control & 0xffffff00);
+                    assert_eq!(palette.primary, base.primary);
+                    assert_eq!(palette.foreground, base.foreground);
+                    assert_eq!(palette.popover, base.popover);
+                    assert_eq!(
+                        palette.workspace_background(opacity),
+                        base.workspace_background(opacity)
+                    );
+                    for desktop in [0x000000ff, 0xffffffff] {
+                        let backing = composite(palette.workspace_background(opacity), desktop);
+                        for fill in [
+                            palette.control,
+                            palette.control_hover(),
+                            palette.control_pressed(),
+                        ] {
+                            let surface = composite(fill, backing);
+                            assert!(contrast(palette.foreground, surface) >= 4.5);
+                            assert!(contrast(palette.secondary(), surface) >= 4.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_retains_backing_for_a_valid_low_contrast_custom_scheme() {
+        use crate::settings::SurfaceTreatment;
+
+        let mut custom = example();
+        let colors = &mut custom["variants"]["dark"]["colors"];
+        colors["control_surface"] = json!("#282828");
+        colors["secondary_foreground"] = json!("#ABABAB");
+        let base = parse(custom).unwrap().palette(ThemePolarity::Dark).unwrap();
+        let palette = base.for_surface_treatment(SurfaceTreatment::Glass, 60);
+        // On a bright desktop, the intended glass alpha would lose secondary
+        // text contrast. Retain backing without replacing the theme's colors.
+        assert_eq!(palette.control, base.control);
+        let backing = composite(palette.workspace_background(60), 0xffffffff);
+        let control = composite(palette.control_pressed(), backing);
+        assert!(contrast(palette.secondary(), control) >= 4.5);
+    }
+
+    #[test]
     fn theme_schema_rejects_unsupported_and_unreadable_definitions() {
         for (key, invalid) in [
             ("version", json!(2)),

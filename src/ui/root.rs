@@ -3629,6 +3629,22 @@ impl ApolloRoot {
         cx.notify();
     }
 
+    fn set_surface_treatment_preference(
+        &mut self,
+        treatment: settings::SurfaceTreatment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core.settings.clone();
+        self.core.settings.set_surface_treatment(treatment);
+        if self.core.settings == before {
+            return;
+        }
+        self.persist_changed_settings(&before);
+        window.refresh();
+        cx.notify();
+    }
+
     fn window_background(&self) -> settings::WindowBackground {
         self.core
             .settings
@@ -4032,7 +4048,7 @@ impl Render for ApolloRoot {
                 window.appearance() == WindowAppearance::Light,
             )
             .palette
-            .for_window_opacity(opacity);
+            .for_surface_treatment(self.core.settings.surface_treatment(), opacity);
         let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
             None
         } else {

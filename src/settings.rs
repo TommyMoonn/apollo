@@ -389,6 +389,28 @@ where
     })
 }
 
+/// Surface fills are independent of the requested native window opacity.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SurfaceTreatment {
+    Solid,
+    #[default]
+    Tinted,
+    Glass,
+}
+
+fn deserialize_surface_treatment<'de, D>(deserializer: D) -> Result<SurfaceTreatment, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some("solid") => SurfaceTreatment::Solid,
+        Some("glass") => SurfaceTreatment::Glass,
+        _ => SurfaceTreatment::Tinted,
+    })
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppSettings {
     #[serde(default, deserialize_with = "deserialize_theme_preference")]
@@ -415,6 +437,8 @@ pub(crate) struct AppSettings {
     reduce_motion: ReduceMotion,
     #[serde(default, deserialize_with = "deserialize_window_opacity")]
     window_opacity: WindowOpacity,
+    #[serde(default, deserialize_with = "deserialize_surface_treatment")]
+    surface_treatment: SurfaceTreatment,
     last_source_directory: Option<PathBuf>,
     last_output_directory: Option<PathBuf>,
 }
@@ -553,6 +577,16 @@ impl AppSettings {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn surface_treatment(&self) -> SurfaceTreatment {
+        self.surface_treatment
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_surface_treatment(&mut self, treatment: SurfaceTreatment) {
+        self.surface_treatment = treatment;
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn window_background(&self, available: bool) -> WindowBackground {
         let opacity = if available {
             self.window_opacity()
@@ -581,6 +615,7 @@ impl AppSettings {
             && self.animation_speed == AnimationSpeed::default()
             && self.reduce_motion == ReduceMotion::default()
             && self.window_opacity == WindowOpacity::default()
+            && self.surface_treatment == SurfaceTreatment::default()
     }
 
     #[cfg(any(windows, test))]
@@ -597,6 +632,7 @@ impl AppSettings {
         self.animation_speed = AnimationSpeed::default();
         self.reduce_motion = ReduceMotion::default();
         self.window_opacity = WindowOpacity::default();
+        self.surface_treatment = SurfaceTreatment::default();
     }
 
     pub(crate) fn source_directory(&self) -> Option<PathBuf> {
@@ -692,6 +728,71 @@ mod tests {
         WindowBackground,
     };
     use std::{fs, path::Path};
+
+    #[test]
+    fn surface_treatment_persists_independently_of_native_composition() {
+        use super::SurfaceTreatment::*;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (treatment, id) in [(Solid, "solid"), (Tinted, "tinted"), (Glass, "glass")] {
+            let mut settings = AppSettings::default();
+            assert_eq!(settings.surface_treatment(), Tinted);
+            settings.set_surface_treatment(treatment);
+            assert_eq!(settings.appearance_is_default(), treatment == Tinted);
+            settings.set_window_opacity(80);
+            settings.remember_source(&dir.path().join("clip.mp4"));
+            assert_eq!(
+                settings.window_background(true).mode,
+                BackgroundMode::Blurred
+            );
+            assert_eq!(settings.window_background(true).opacity, 80);
+            assert_eq!(
+                settings.window_background(false).mode,
+                BackgroundMode::Opaque
+            );
+            assert_eq!(settings.window_background(false).opacity, 100);
+            settings.save(&path).unwrap();
+            let (mut restored, error) = AppSettings::load(&path);
+            assert_eq!(error, None);
+            assert_eq!(restored, settings);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(json["surface_treatment"], id);
+            restored.set_window_opacity(100);
+            assert_eq!(restored.surface_treatment(), treatment);
+            assert_eq!(
+                restored.window_background(true).mode,
+                BackgroundMode::Opaque
+            );
+            restored.reset_appearance();
+            assert_eq!(restored.surface_treatment(), Tinted);
+            assert!(restored.appearance_is_default());
+            assert_eq!(restored.source_directory(), Some(dir.path().to_owned()));
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_surface_treatment_preserves_saved_opacity_and_theme() {
+        for value in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!(42)),
+            Some(serde_json::json!("unknown")),
+        ] {
+            let mut json = serde_json::json!({"theme": "light", "window_opacity": 75});
+            if let Some(value) = value {
+                json["surface_treatment"] = value;
+            }
+            let settings: AppSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                settings.surface_treatment(),
+                super::SurfaceTreatment::Tinted
+            );
+            assert_eq!(settings.theme(), ThemePreference::Light);
+            assert_eq!(settings.window_opacity(), 75);
+        }
+    }
 
     #[test]
     fn window_background_automatically_blurs_below_full_opacity() {
@@ -1059,6 +1160,7 @@ mod tests {
                 "animation_speed": 100,
                 "reduce_motion": "system",
                 "window_opacity": 100,
+                "surface_treatment": "tinted",
                 "last_source_directory": source,
                 "last_output_directory": output,
             })
