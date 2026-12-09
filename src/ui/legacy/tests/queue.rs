@@ -187,10 +187,22 @@ fn queue_reorder_actions_move_only_the_requested_waiting_item() {
         .unwrap()
         .unwrap();
 
-    assert!(app.handle_queue_action(crate::ui::queue::WaitingAction::Earlier.command(second)));
+    assert!(
+        app.handle_queue_action(
+            crate::ui::queue::WaitingAction::Earlier
+                .command(second)
+                .unwrap()
+        )
+    );
     assert_eq!(app.core.queue.scheduler().jobs()[0].id(), second);
     assert_eq!(app.core.queue.scheduler().jobs()[1].id(), first);
-    assert!(app.handle_queue_action(crate::ui::queue::WaitingAction::Later.command(second)));
+    assert!(
+        app.handle_queue_action(
+            crate::ui::queue::WaitingAction::Later
+                .command(second)
+                .unwrap()
+        )
+    );
     assert_eq!(app.core.queue.scheduler().jobs()[0].id(), first);
     assert_eq!(app.core.queue.scheduler().jobs()[1].id(), second);
     fs::remove_dir_all(directory).unwrap();

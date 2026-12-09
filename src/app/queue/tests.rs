@@ -308,3 +308,101 @@ fn unfinished_work_count_includes_pending_entries_and_waiting_jobs_once() {
     legacy_source.source.restore(queued_identity, queued_media);
     assert_eq!(legacy_source.unfinished_work_count(), 0);
 }
+
+#[test]
+fn pending_actions_duplicate_configuration_and_remove_only_confirmed_targets() {
+    use crate::app::ShellOrigin;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    app.show_queue(ShellOrigin::NoSource);
+    let first = add_start_entry(&mut app, directory.path(), "first", 100);
+    let second = add_start_entry(&mut app, directory.path(), "second", 101);
+    let original = app.queue.entry_editor(first).unwrap().clone();
+    assert!(app.duplicate_waiting(WaitingTarget::Pending(first)));
+    let copy = app.queue.entries.pending_ids().last().unwrap();
+    assert_ne!(copy, first);
+    let editor = app.queue.entry_editor(copy).unwrap();
+    assert_ne!(editor.session_id, original.session_id);
+    assert_eq!(editor.frame_capture.session_id, editor.session_id);
+    assert_eq!(editor.remux, original.remux);
+    assert_eq!(editor.audio_mix, original.audio_mix);
+    assert_eq!(editor.upscale, original.upscale);
+    assert_eq!(editor.audio_extract, original.audio_extract);
+    assert_eq!(
+        editor.frame_capture.selection,
+        original.frame_capture.selection
+    );
+    assert_eq!(editor.active_operation, original.active_operation);
+    assert!(app.queue.move_pending(copy, true));
+    assert_eq!(
+        app.queue.entries.pending_ids().collect::<Vec<_>>(),
+        [first, copy, second]
+    );
+    app.queue
+        .entry_editor_mut(copy)
+        .unwrap()
+        .remux
+        .set_custom_output_path(directory.path().join("copy.mkv"));
+    assert_eq!(app.queue.entry_editor(first).unwrap().remux, original.remux);
+    assert!(app.queue.scheduler().jobs().is_empty());
+    let all = app.queue.removal_all().unwrap();
+    let late = add_start_entry(&mut app, directory.path(), "late", 102);
+    assert!(
+        app.queue
+            .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(second)))
+    );
+    assert!(
+        !app.queue
+            .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(second)))
+    );
+    assert!(app.queue.confirm_removal(all));
+    assert_eq!(app.queue.entries.pending_ids().collect::<Vec<_>>(), [late]);
+    assert!(original.media.path.exists());
+    assert!(directory.path().join("second.mkv").exists());
+    assert!(app.queue.scheduler().jobs().is_empty());
+}
+
+#[test]
+fn remove_all_preserves_finished_history_and_rejects_active_or_terminal_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let terminal = add_start_entry(&mut app, directory.path(), "terminal", 100);
+    let terminal_job = app
+        .queue
+        .admit_pending(Some(
+            crate::upscale::draft::UpscaleEncoderCapabilities::Checking,
+        ))
+        .unwrap()[0]
+        .1;
+    assert!(app.queue.scheduler_mut().cancel_queue());
+    let waiting = add_start_entry(&mut app, directory.path(), "waiting", 101);
+    let waiting_job = app
+        .queue
+        .admit_pending(Some(
+            crate::upscale::draft::UpscaleEncoderCapabilities::Checking,
+        ))
+        .unwrap()[0]
+        .1;
+    let pending = add_start_entry(&mut app, directory.path(), "pending", 102);
+    let snapshot = app.queue.removal_all().unwrap();
+    assert!(
+        !app.queue
+            .confirm_removal(QueueRemoval::One(WaitingTarget::Admitted(terminal_job)))
+    );
+    assert!(
+        app.queue
+            .duplicate_waiting(WaitingTarget::Admitted(terminal_job), 103)
+            .is_err()
+    );
+    assert!(app.queue.confirm_removal(snapshot));
+    assert_eq!(app.queue.scheduler().jobs().len(), 1);
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), terminal_job);
+    assert!(app.queue.entry_editor(terminal).is_some());
+    assert!(app.queue.entry_editor(waiting).is_none());
+    assert!(app.queue.entry_editor(pending).is_none());
+    assert!(!app.queue.can_remove(WaitingTarget::Admitted(waiting_job)));
+    assert!(app.queue.removal_all().is_none());
+    for name in ["terminal", "waiting", "pending"] {
+        assert!(directory.path().join(format!("{name}.mkv")).exists());
+    }
+}

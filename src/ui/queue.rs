@@ -196,7 +196,7 @@ impl Controls {
             primary,
             status,
             cancel_job: active.filter(|_| !cancelling),
-            cancel_queue: queue.pending_count() > 0 && !cancelling,
+            cancel_queue: !queue.can_edit() && queue.pending_count() > 0 && !cancelling,
             start_blocker,
         }
     }
@@ -217,32 +217,60 @@ pub(crate) enum WaitingAction {
     Earlier,
     Later,
     Edit,
+    Duplicate,
     Remove,
 }
 
 #[cfg(any(windows, test))]
 impl WaitingAction {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 4] = [Self::Earlier, Self::Later, Self::Edit, Self::Remove];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Earlier,
+        Self::Later,
+        Self::Edit,
+        Self::Duplicate,
+        Self::Remove,
+    ];
     #[cfg(windows)]
-    pub(crate) const VISIBLE: [Self; 3] = [Self::Earlier, Self::Later, Self::Remove];
+    pub(crate) const VISIBLE: [Self; 4] =
+        [Self::Earlier, Self::Later, Self::Duplicate, Self::Remove];
+    #[cfg(windows)]
+    pub(crate) const PENDING: [Self; 5] = [
+        Self::Earlier,
+        Self::Later,
+        Self::Edit,
+        Self::Duplicate,
+        Self::Remove,
+    ];
+    #[cfg(windows)]
+    fn pending_label_id(self) -> &'static str {
+        match self {
+            Self::Earlier => "pending-move-up",
+            Self::Later => "pending-move-down",
+            Self::Edit => "pending-edit",
+            Self::Duplicate => "pending-duplicate",
+            Self::Remove => "pending-remove",
+        }
+    }
     #[cfg(windows)]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Earlier => "Move up",
             Self::Later => "Move down",
             Self::Edit => "Edit settings",
-            Self::Remove => "Remove from queue",
+            Self::Duplicate => "Duplicate job",
+            Self::Remove => "Remove job",
         }
     }
 
-    pub(crate) fn command(self, id: JobId) -> QueueAction {
-        match self {
+    pub(crate) fn command(self, id: JobId) -> Option<QueueAction> {
+        Some(match self {
             Self::Earlier => QueueAction::MoveEarlier(id),
             Self::Later => QueueAction::MoveLater(id),
             Self::Edit => QueueAction::Edit(id),
             Self::Remove => QueueAction::Remove(id),
-        }
+            Self::Duplicate => return None,
+        })
     }
 }
 
@@ -290,7 +318,7 @@ impl WaitingControls {
             WaitingAction::Earlier => self.index > 0,
             WaitingAction::Later => self.index + 1 < self.count,
             WaitingAction::Edit => self.edit_blocked.is_none(),
-            WaitingAction::Remove => true,
+            WaitingAction::Duplicate | WaitingAction::Remove => true,
         }
     }
 }
@@ -563,7 +591,10 @@ mod view {
         palette: Palette,
         window: &Window,
         mut waiting_action: impl FnMut(JobId, WaitingAction) -> (ActionState, Option<FocusHandle>),
-        mut pending_action: impl FnMut(QueueEntryId) -> (ActionState, Option<FocusHandle>),
+        mut pending_action: impl FnMut(
+            QueueEntryId,
+            WaitingAction,
+        ) -> (ActionState, Option<FocusHandle>),
         mut finished_action: impl FnMut(JobId, FinishedAction) -> (ActionState, Option<FocusHandle>),
     ) -> Div {
         let BodyState {
@@ -606,8 +637,7 @@ mod view {
         let icon_width = Button::new("measure-queue-icon", "Move up", Tone::Standard)
             .minimum_height()
             + ui_px(M.compact);
-        let waiting_width =
-            (icon_width * WaitingAction::VISIBLE.len() as f32).max(measure_actions(&["Edit"]));
+        let waiting_width = icon_width * WaitingAction::PENDING.len() as f32;
         let active_width = measure_actions(&["Cancel job"])
             + ["Processing", "Finalizing output", "Cancelling job"]
                 .into_iter()
@@ -662,101 +692,16 @@ mod view {
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .gap(ui_px(M.rule))
-                                    .child(components::section_header(
-                                        section.title(),
-                                        if section == Section::Finished {
-                                            clear_finished.take()
-                                        } else {
-                                            None
-                                        },
-                                    ))
-                                    .children(
-                                        (section == Section::Waiting)
-                                            .then(|| edit_unavailable(queue))
-                                            .flatten()
-                                            .map(|reason| {
-                                                TextRole::Secondary
-                                                    .apply(div())
-                                                    .text_color(rgba(palette.secondary()))
-                                                    .child(reason)
-                                            }),
-                                    ),
-                            )
-                            .children(if section == Section::Waiting {
-                                pending_entries
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, entry)| {
-                                        let (state, focus) = if entry.editable {
-                                            pending_action(entry.id)
-                                        } else {
-                                            (ActionState::Disabled, None)
-                                        };
-                                        let mut edit = Button::new(
-                                            ("pending-entry-edit", entry.id.get()),
-                                            "Edit",
-                                            Tone::Standard,
-                                        );
-                                        edit.state = state;
-                                        let edit = edit.render(palette, window).when(
-                                            focus.is_some(),
-                                            |button| {
-                                                button.track_focus(
-                                                    focus.as_ref().expect("checked focus handle"),
-                                                )
-                                            },
-                                        );
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(ui_px(density_metrics().row_gap))
-                                            .when(index > 0, |row| {
-                                                row.child(components::separator(palette))
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(ui_px(M.related))
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .flex_col()
-                                                            .gap(ui_px(M.tight))
-                                                            .child(
-                                                                TextRole::Body
-                                                                    .apply(div())
-                                                                    .min_w_0()
-                                                                    .truncate()
-                                                                    .child(entry.name.clone()),
-                                                            )
-                                                            .child(
-                                                                TextRole::Status
-                                                                    .apply(div())
-                                                                    .min_w_0()
-                                                                    .truncate()
-                                                                    .child(format!(
-                                                                        "{} · {}",
-                                                                        entry.operation.label(),
-                                                                        entry.status
-                                                                    )),
-                                                            ),
-                                                    )
-                                                    .child(edit),
-                                            )
-                                    })
-                                    .collect::<Vec<_>>()
-                            } else {
-                                Vec::new()
-                            })
+                            .child(div().flex().flex_col().min_w_0().gap(ui_px(M.rule)).child(
+                                components::section_header(
+                                    section.title(),
+                                    if section == Section::Finished {
+                                        clear_finished.take()
+                                    } else {
+                                        None
+                                    },
+                                ),
+                            ))
                             .children(section.jobs(jobs).enumerate().map(|(index, job)| {
                                 let active = queue.active_job() == Some(job.id());
                                 let cancelling = active && queue.cancellation_pending();
@@ -892,9 +837,129 @@ mod view {
                                 }
                                 content
                             }))
+                            .children(if section == Section::Waiting {
+                                pending_entries
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, entry)| {
+                                        let actions = WaitingAction::PENDING.map(|action| {
+                                            let mut button = Button::new(
+                                                (action.pending_label_id(), entry.id.get()),
+                                                action.label(),
+                                                Tone::Standard,
+                                            );
+                                            let allowed = match action {
+                                                WaitingAction::Earlier => index > 0,
+                                                WaitingAction::Later => {
+                                                    index + 1 < pending_entries.len()
+                                                }
+                                                WaitingAction::Edit | WaitingAction::Duplicate => {
+                                                    entry.editable
+                                                }
+                                                WaitingAction::Remove => true,
+                                            };
+                                            let focus = if allowed {
+                                                let (state, focus) =
+                                                    pending_action(entry.id, action);
+                                                button.state = state;
+                                                focus
+                                            } else {
+                                                None
+                                            };
+                                            let element = button
+                                                .render_icon(waiting_icon(action), palette, window)
+                                                .aria_label(format!(
+                                                    "{} for {}",
+                                                    action.label(),
+                                                    entry.name
+                                                ));
+                                            if let Some(focus) = focus {
+                                                element.track_focus(&focus)
+                                            } else {
+                                                element
+                                            }
+                                        });
+                                        let actions = components::selector(actions).justify_end();
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(ui_px(density_metrics().row_gap))
+                                            .when(index > 0 || count > 0, |row| {
+                                                row.child(components::separator(palette))
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .when(stacked(section), |row| {
+                                                        row.flex_col().items_start()
+                                                    })
+                                                    .gap(ui_px(M.related))
+                                                    .child(
+                                                        div()
+                                                            .when(stacked(section), |identity| {
+                                                                identity.w_full()
+                                                            })
+                                                            .when(!stacked(section), |identity| {
+                                                                identity.flex_1()
+                                                            })
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(ui_px(M.tight))
+                                                            .child(
+                                                                TextRole::Body
+                                                                    .apply(div())
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(entry.name.clone()),
+                                                            )
+                                                            .child(
+                                                                TextRole::Status
+                                                                    .apply(div())
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(format!(
+                                                                        "{} · {}{}",
+                                                                        entry.operation.label(),
+                                                                        entry.status,
+                                                                        if queue.can_edit() {
+                                                                            ""
+                                                                        } else {
+                                                                            " · Next start"
+                                                                        }
+                                                                    )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        actions
+                                                            .when(stacked(section), |actions| {
+                                                                actions.w_full()
+                                                            })
+                                                            .when(!stacked(section), |actions| {
+                                                                actions.flex_shrink_0()
+                                                            }),
+                                                    ),
+                                            )
+                                    })
+                                    .collect::<Vec<_>>()
+                            } else {
+                                Vec::new()
+                            })
                     }),
             )
     }
+    fn waiting_icon(action: WaitingAction) -> IconRole {
+        match action {
+            WaitingAction::Earlier => IconRole::MoveEarlier,
+            WaitingAction::Later => IconRole::MoveLater,
+            WaitingAction::Edit => IconRole::Edit,
+            WaitingAction::Duplicate => IconRole::Copy,
+            WaitingAction::Remove => IconRole::Delete,
+        }
+    }
+
     fn waiting_actions(
         job: &QueuedJob,
         controls: WaitingControls,
@@ -915,14 +980,7 @@ mod view {
             } else {
                 None
             };
-            let element = match action {
-                WaitingAction::Earlier => {
-                    button.render_icon(IconRole::MoveEarlier, palette, window)
-                }
-                WaitingAction::Later => button.render_icon(IconRole::MoveLater, palette, window),
-                WaitingAction::Edit => button.render_leading_icon(IconRole::Edit, palette, window),
-                WaitingAction::Remove => button.render_icon(IconRole::Delete, palette, window),
-            };
+            let element = button.render_icon(waiting_icon(action), palette, window);
             let mut element = element.aria_label(format!(
                 "{} for {} ({})",
                 action.label(),

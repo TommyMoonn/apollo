@@ -1899,7 +1899,7 @@ mod tests {
         let first_controls = WaitingControls::for_job(&queue, first).unwrap();
         assert_eq!(
             Action::ALL.map(|action| first_controls.allows(action)),
-            [false, true, false, true]
+            [false, true, false, true, true]
         );
         assert!(
             first_controls
@@ -1910,7 +1910,7 @@ mod tests {
         let third_controls = WaitingControls::for_job(&queue, third).unwrap();
         assert_eq!(
             Action::ALL.map(|action| third_controls.allows(action)),
-            [true, false, false, true]
+            [true, false, false, true, true]
         );
         assert!(queue.move_waiting(third, WaitingJobMove::Earlier).unwrap());
         assert_eq!(
@@ -1958,7 +1958,7 @@ mod tests {
         let remaining = WaitingControls::for_job(&queue, second).unwrap();
         assert_eq!(
             Action::ALL.map(|action| remaining.allows(action)),
-            [false, false, true, true]
+            [false, false, true, true, true]
         );
         assert!(remaining.edit_blocked.is_none());
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
@@ -1969,6 +1969,152 @@ mod tests {
         assert_eq!(queue.jobs()[1].id(), active);
         assert_eq!(queue.jobs()[1].state(), &QueueJobState::Cancelled);
         assert_eq!(waiting_focus_after(&queue, second, 0, Action::Remove), None);
+    }
+
+    #[test]
+    fn waiting_actions_change_next_launch_without_touching_active_or_admitting_copies() {
+        use crate::app::{
+            Application,
+            queue::{QueueRemoval, WaitingTarget},
+        };
+        let directory = TestDirectory::new("live-waiting-actions");
+        let (identity, source) = media(&directory, "source.mkv");
+        let mut app = Application::default();
+        let active = app
+            .queue
+            .enqueue(
+                &identity,
+                &source,
+                remux(&source, directory.path().join("active.mkv")),
+            )
+            .unwrap();
+        let first = app
+            .queue
+            .enqueue(
+                &identity,
+                &source,
+                remux(&source, directory.path().join("first.mkv")),
+            )
+            .unwrap();
+        let next = app
+            .queue
+            .enqueue(
+                &identity,
+                &source,
+                remux(&source, directory.path().join("next.mkv")),
+            )
+            .unwrap();
+        let removed = app
+            .queue
+            .enqueue(
+                &identity,
+                &source,
+                remux(&source, directory.path().join("removed.mkv")),
+            )
+            .unwrap();
+        let idle_snapshot = app.queue.removal_all().unwrap();
+        let active_request = app.queue.scheduler().jobs()[0].operation().clone();
+        let process = FakeProcessControl::running();
+        let mut launches = Vec::new();
+        let mut launcher = |id, _| {
+            launches.push(id);
+            Ok(if id == active {
+                process.clone()
+            } else {
+                FakeProcessControl::running()
+            })
+        };
+        let tools = tools(&directory);
+        assert!(
+            app.queue
+                .scheduler_mut()
+                .start_with_launcher(&tools, true, &mut launcher)
+        );
+        assert!(app.queue.removal_all().is_none());
+        assert!(!app.queue.confirm_removal(idle_snapshot));
+        assert!(
+            app.queue
+                .duplicate_waiting(WaitingTarget::Admitted(active), 1)
+                .is_err()
+        );
+        let copy = app
+            .queue
+            .duplicate_waiting(WaitingTarget::Admitted(next), 2)
+            .unwrap();
+        assert_eq!(app.queue.pending_entry_count(), 1);
+        let second_copy = app
+            .queue
+            .duplicate_waiting(WaitingTarget::Admitted(first), 3)
+            .unwrap();
+        assert!(app.queue.move_pending(second_copy, true));
+        assert_eq!(
+            app.queue.entries.pending_ids().collect::<Vec<_>>(),
+            [second_copy, copy]
+        );
+        assert!(
+            app.queue
+                .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(second_copy)))
+        );
+        assert_eq!(app.queue.entries.pending_ids().collect::<Vec<_>>(), [copy]);
+
+        let copied_request = app
+            .queue
+            .entry_editor(copy)
+            .unwrap()
+            .validated_request(None)
+            .unwrap();
+        assert_eq!(
+            &copied_request,
+            app.queue
+                .scheduler()
+                .jobs()
+                .iter()
+                .find(|job| job.id() == next)
+                .unwrap()
+                .operation()
+        );
+        assert!(
+            app.queue
+                .scheduler_mut()
+                .move_waiting(next, WaitingJobMove::Earlier)
+                .unwrap()
+        );
+        assert!(
+            !app.queue
+                .confirm_removal(QueueRemoval::One(WaitingTarget::Admitted(active)))
+        );
+        assert_eq!(app.queue.scheduler().jobs()[0].operation(), &active_request);
+        assert!(
+            app.queue
+                .confirm_removal(QueueRemoval::One(WaitingTarget::Admitted(removed)))
+        );
+        // Confirming a target that has become active must not cancel it or remove a different job.
+        fs::write(
+            app.queue.scheduler().temporary_output_path().unwrap(),
+            b"published",
+        )
+        .unwrap();
+        process.set_state(MediaProcessState::Completed);
+        app.queue
+            .scheduler_mut()
+            .poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(app.queue.scheduler().active_job(), Some(next));
+        assert!(
+            !app.queue
+                .confirm_removal(QueueRemoval::One(WaitingTarget::Admitted(next)))
+        );
+        assert!(
+            !app.queue
+                .confirm_removal(QueueRemoval::One(WaitingTarget::Admitted(active)))
+        );
+        assert_eq!(launches, [active, next]);
+        assert!(app.queue.can_remove(WaitingTarget::Admitted(first)));
+        assert_eq!(app.queue.pending_entry_count(), 1);
+        assert_eq!(
+            fs::read(directory.path().join("active.mkv")).unwrap(),
+            b"published"
+        );
+        assert!(source.path.exists());
     }
 
     #[test]
@@ -2004,6 +2150,7 @@ mod tests {
         let controls = |queue: &MediaQueue| Controls::new(queue, 0, None);
         assert_eq!(controls(&queue).status, SchedulerStatus::Stopped);
         assert!(controls(&queue).allows(QueueAction::Start, None));
+        assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
         assert_eq!(
             Controls::new(&queue, 0, Some("Media tools unavailable".to_owned())).status,
             SchedulerStatus::StartUnavailable
@@ -2014,6 +2161,7 @@ mod tests {
         );
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
         assert_eq!(controls(&queue).status, SchedulerStatus::Running);
+        assert!(controls(&queue).allows(QueueAction::CancelQueue, None));
         assert!(controls(&queue).allows(QueueAction::StopAfterCurrent, None));
         assert!(controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
         assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(second_id)));

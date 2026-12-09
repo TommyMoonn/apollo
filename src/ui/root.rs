@@ -25,8 +25,9 @@ use gpui::{
 };
 
 use crate::app::{
-    Application, NavigationState, Operation, QueueAction, background, discovery::MediaToolsState,
-    queue::QueueEffect, queue::entries::QueueEntryId,
+    Application, NavigationState, Operation, QueueAction, background,
+    discovery::MediaToolsState,
+    queue::{QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
 };
 use crate::media::container::MediaContainer;
 use crate::progress_wake::MediaProgressWakeOwner;
@@ -246,12 +247,13 @@ struct ApolloRoot {
     retry_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     queue_cancel_confirming: bool,
+    queue_removal: Option<(QueueRemoval, String, Option<usize>)>,
     queue_cancel_focus: FocusHandle,
     queue_back_focus: FocusHandle,
     batch_add_focus: FocusHandle,
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
-    pending_entry_focus: HashMap<QueueEntryId, FocusHandle>,
+    pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
     expanded_failure: Option<JobId>,
     finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
@@ -642,6 +644,7 @@ impl ApolloRoot {
             retry_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             previous_focus: None,
             queue_cancel_confirming: false,
+            queue_removal: None,
             queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             queue_back_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_add_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -896,11 +899,24 @@ impl ApolloRoot {
             cx.notify();
             return;
         }
+        let target = WaitingTarget::Admitted(id);
+        if action == WaitingAction::Remove {
+            if let Some(focus) = self.waiting_focus.get(&(id, action)) {
+                window.focus(focus, cx);
+            }
+            self.request_queue_removal(Some(target), window, cx);
+            return;
+        }
+        if action == WaitingAction::Duplicate {
+            self.core.duplicate_waiting(target);
+            cx.notify();
+            return;
+        }
+        let Some(command) = action.command(id) else {
+            return;
+        };
         let progress = &mut self.progress_wake;
-        match self
-            .core
-            .queue_action(action.command(id), || progress.begin())
-        {
+        match self.core.queue_action(command, || progress.begin()) {
             QueueEffect::Handled(true) => {
                 self.focus_waiting_after(id, controls.index, action, window, cx)
             }
@@ -921,6 +937,203 @@ impl ApolloRoot {
             }
         }
         cx.notify();
+    }
+
+    fn dispatch_pending_action(
+        &mut self,
+        id: QueueEntryId,
+        action: WaitingAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() || self.core.queue_origin().is_none() {
+            return;
+        }
+        let target = WaitingTarget::Pending(id);
+        if !self.core.queue.can_remove(target) {
+            return;
+        }
+        match action {
+            WaitingAction::Remove => {
+                if let Some(focus) = self.pending_entry_focus.get(&(id, action)) {
+                    window.focus(focus, cx);
+                }
+                self.request_queue_removal(Some(target), window, cx);
+            }
+            WaitingAction::Duplicate => {
+                self.core.duplicate_waiting(target);
+            }
+            WaitingAction::Earlier | WaitingAction::Later => {
+                if self
+                    .core
+                    .queue
+                    .move_pending(id, action == WaitingAction::Earlier)
+                {
+                    self.core.queue_action_error = None;
+                    let ids: Vec<_> = self.core.queue.entries.pending_ids().collect();
+                    let Some(index) = ids.iter().position(|entry| *entry == id) else {
+                        return;
+                    };
+                    let focus_action = match action {
+                        WaitingAction::Earlier if index == 0 => WaitingAction::Later,
+                        WaitingAction::Later if index + 1 == ids.len() => WaitingAction::Earlier,
+                        _ => action,
+                    };
+                    if let Some(focus) = self.pending_entry_focus.get(&(id, focus_action)) {
+                        window.focus(focus, cx);
+                    }
+                }
+            }
+            WaitingAction::Edit => {
+                if self.core.open_queue_entry(id) {
+                    self.invalidate_drag();
+                    self.resume_frame_position(cx);
+                    window.focus(&self.focus, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn request_queue_removal(
+        &mut self,
+        target: Option<WaitingTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() || self.core.queue_origin().is_none() {
+            return;
+        }
+        let (removal, message, index) = if let Some(target) = target {
+            if !self.core.queue.can_remove(target) {
+                return;
+            }
+            let Some(name) = self.core.queue.waiting_name(target) else {
+                return;
+            };
+            let index = match target {
+                WaitingTarget::Pending(id) => self
+                    .core
+                    .queue
+                    .entries
+                    .pending_ids()
+                    .position(|entry| entry == id),
+                WaitingTarget::Admitted(id) => self
+                    .core
+                    .queue
+                    .scheduler()
+                    .waiting_jobs()
+                    .position(|job| job.id() == id),
+            };
+            (
+                QueueRemoval::One(target),
+                format!(
+                    "Remove {name} and its configuration from the queue? The source and existing output files are kept."
+                ),
+                index,
+            )
+        } else {
+            let Some(QueueRemoval::All(targets)) = self.core.queue.removal_all() else {
+                return;
+            };
+            let message = format!(
+                "Remove {} unfinished jobs and their configurations? Finished records, source files and existing outputs are kept.",
+                targets.len()
+            );
+            (QueueRemoval::All(targets), message, None)
+        };
+        self.invalidate_drag();
+        self.previous_focus = window.focused(cx);
+        self.queue_removal = Some((removal, message, index));
+        self.confirmation_modal.focus_cancel(window, cx);
+        cx.notify();
+    }
+
+    fn resolve_queue_removal(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((removal, _, index)) = self.queue_removal.take() else {
+            return;
+        };
+        let target = match &removal {
+            QueueRemoval::One(target) => Some(*target),
+            QueueRemoval::All(_) => None,
+        };
+        let previous = self.previous_focus.take();
+        let changed = confirmed
+            && self.can_navigate()
+            && self.core.queue_origin().is_some()
+            && self.core.queue.confirm_removal(removal);
+        if confirmed && !changed {
+            self.core.queue_action_error =
+                Some("The selected jobs are no longer eligible for removal.".into());
+        } else if changed {
+            self.core.queue_action_error = None;
+        }
+        let surviving_focus = match target {
+            Some(WaitingTarget::Pending(id)) => {
+                if self.core.queue.can_remove(WaitingTarget::Pending(id)) {
+                    previous.clone()
+                } else {
+                    let mut ids = self.core.queue.entries.pending_ids();
+                    ids.nth(index.unwrap_or(0))
+                        .or_else(|| self.core.queue.entries.pending_ids().last())
+                        .and_then(|id| {
+                            self.pending_entry_focus
+                                .get(&(id, WaitingAction::Remove))
+                                .cloned()
+                        })
+                }
+            }
+            Some(WaitingTarget::Admitted(id)) => {
+                if self.core.queue.can_remove(WaitingTarget::Admitted(id)) {
+                    previous.clone()
+                } else {
+                    queue::waiting_focus_after(
+                        self.core.queue.scheduler(),
+                        id,
+                        index.unwrap_or(0),
+                        WaitingAction::Remove,
+                    )
+                    .and_then(|key| self.waiting_focus.get(&key).cloned())
+                }
+            }
+            None if !changed && self.core.queue.can_remove_all() => previous,
+            None => None,
+        };
+        window.focus(
+            &surviving_focus.unwrap_or_else(|| self.queue_back_focus.clone()),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn queue_removal_view(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Deferred {
+        let (removal, message, _) = self.queue_removal.as_ref().expect("open queue removal");
+        let (title, label) = match removal {
+            QueueRemoval::One(_) => ("Remove job?", "Remove job"),
+            QueueRemoval::All(_) => ("Remove all?", "Remove all"),
+        };
+        let mut keep = Button::new("keep-jobs", "Keep", Tone::Standard);
+        keep.state =
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.resolve_queue_removal(false, window, cx)
+            })));
+        let mut remove = Button::new("confirm-remove-jobs", label, Tone::Primary);
+        remove.state =
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.resolve_queue_removal(true, window, cx)
+            })));
+        self.confirmation_modal
+            .render(title, message, keep, remove, palette, window)
     }
 
     fn dispatch_finished_action(
@@ -1145,7 +1358,8 @@ impl ApolloRoot {
         self.resume_frame_position(cx);
         self.invalidate_drag();
         if returns_to_queue
-            && let Some(focus) = entry_id.and_then(|id| self.pending_entry_focus.get(&id))
+            && let Some(focus) =
+                entry_id.and_then(|id| self.pending_entry_focus.get(&(id, WaitingAction::Edit)))
         {
             window.focus(focus, cx);
         } else {
@@ -1222,6 +1436,7 @@ impl ApolloRoot {
             && self.theme_remove_id.is_none()
             && self.shortcut_edit.is_none()
             && !self.queue_cancel_confirming
+            && self.queue_removal.is_none()
             && !self.file_dialog.is_pending()
     }
 
@@ -4506,6 +4721,9 @@ impl ApolloRoot {
         if self.queue_cancel_confirming {
             self.resolve_cancel_queue(false, window, cx);
         }
+        if self.queue_removal.is_some() {
+            self.resolve_queue_removal(false, window, cx);
+        }
         if self.pending_batch_operation.is_some() {
             self.resolve_batch_operation(false, window, cx);
         }
@@ -5191,11 +5409,13 @@ impl Render for ApolloRoot {
                 let pending_entry_ids: HashSet<_> =
                     pending_entries.iter().map(|entry| entry.id).collect();
                 self.pending_entry_focus
-                    .retain(|id, _| pending_entry_ids.contains(id));
+                    .retain(|(id, _), _| pending_entry_ids.contains(id));
                 for entry in &pending_entries {
-                    self.pending_entry_focus
-                        .entry(entry.id)
-                        .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
+                    for action in WaitingAction::PENDING {
+                        self.pending_entry_focus
+                            .entry((entry.id, action))
+                            .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
+                    }
                 }
                 let mut add = Button::new("queue-add-files", "Add files", Tone::Standard);
                 if self.file_dialog.is_pending() {
@@ -5276,6 +5496,22 @@ impl Render for ApolloRoot {
                 } else {
                     cancel_queue
                 };
+                let remove_all_available = self.core.queue.can_remove_all();
+                let mut remove_all =
+                    Button::new("queue-remove-all", "Remove all", Tone::Destructive);
+                if remove_all_available && self.can_navigate() {
+                    remove_all.state =
+                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                            window.focus(&root.queue_cancel_focus, cx);
+                            root.request_queue_removal(None, window, cx);
+                        })));
+                }
+                let remove_all = remove_all.render(palette, window);
+                let remove_all = if remove_all_available && self.can_navigate() {
+                    remove_all.track_focus(&self.queue_cancel_focus)
+                } else {
+                    remove_all
+                };
                 let mut clear = Button::new("clear-finished", "Clear finished", Tone::Standard);
                 if !finished_ids.is_empty() && self.can_navigate() {
                     clear.state =
@@ -5300,9 +5536,10 @@ impl Render for ApolloRoot {
                             back,
                             add,
                             scheduler_actions: components::selector(
-                                (scheduler.pending_count() > 0)
+                                (scheduler.pending_count() > 0 && !scheduler.can_edit())
                                     .then_some(cancel_queue)
                                     .into_iter()
+                                    .chain(remove_all_available.then_some(remove_all))
                                     .chain(std::iter::once(primary)),
                             )
                             .justify_end(),
@@ -5337,21 +5574,16 @@ impl Render for ApolloRoot {
                             )));
                             (state, self.waiting_focus.get(&(id, action)).cloned())
                         },
-                        |id| {
-                            if !self.can_navigate() || !self.core.queue.entry_is_editable(id) {
+                        |id, action| {
+                            if !self.can_navigate() {
                                 return (ActionState::Disabled, None);
                             }
                             let state = ActionState::Enabled(Box::new(cx.listener(
                                 move |root, _, window, cx| {
-                                    if root.core.open_queue_entry(id) {
-                                        root.invalidate_drag();
-                                        root.resume_frame_position(cx);
-                                        window.focus(&root.focus, cx);
-                                        cx.notify();
-                                    }
+                                    root.dispatch_pending_action(id, action, window, cx);
                                 },
                             )));
-                            (state, self.pending_entry_focus.get(&id).cloned())
+                            (state, self.pending_entry_focus.get(&(id, action)).cloned())
                         },
                         |id, action| {
                             if !self.can_navigate() {
@@ -5659,6 +5891,7 @@ impl Render for ApolloRoot {
                     if root.exit == ExitState::Open
                         && root.pending_batch_operation.is_none()
                         && !root.queue_cancel_confirming
+                        && root.queue_removal.is_none()
                         && root.theme_remove_id.is_none()
                         && matches!(root.shortcut_edit, Some(ShortcutEdit::Capture { .. }))
                     {
@@ -5676,6 +5909,7 @@ impl Render for ApolloRoot {
                 if root.pending_batch_operation.is_some()
                     || root.exit == ExitState::Confirming
                     || root.queue_cancel_confirming
+                    || root.queue_removal.is_some()
                     || root.theme_remove_id.is_some()
                 {
                     if event.keystroke.key == "escape" {
@@ -5683,6 +5917,8 @@ impl Render for ApolloRoot {
                             root.resolve_batch_operation(false, window, cx);
                         } else if root.exit == ExitState::Confirming {
                             root.dismiss_close(window, cx);
+                        } else if root.queue_removal.is_some() {
+                            root.resolve_queue_removal(false, window, cx);
                         } else if root.theme_remove_id.is_some() {
                             root.resolve_theme_removal(false, window, cx);
                         } else {
@@ -5748,6 +5984,8 @@ impl Render for ApolloRoot {
                     })
                     .children(if self.exit == ExitState::Confirming {
                         Some(self.exit_confirmation_view(palette, window, cx))
+                    } else if self.queue_removal.is_some() {
+                        Some(self.queue_removal_view(palette, window, cx))
                     } else if self.queue_cancel_confirming {
                         Some(self.cancel_queue_view(palette, window, cx))
                     } else if let Some(id) = &self.theme_remove_id {

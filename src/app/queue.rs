@@ -29,6 +29,154 @@ use std::{
     sync::mpsc,
 };
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum WaitingTarget {
+    Pending(entries::QueueEntryId),
+    Admitted(JobId),
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QueueRemoval {
+    One(WaitingTarget),
+    All(Vec<WaitingTarget>),
+}
+
+#[cfg(any(windows, test))]
+impl QueueWorkflow {
+    pub(crate) fn waiting_targets(&self) -> impl Iterator<Item = WaitingTarget> + '_ {
+        self.entries
+            .pending_ids()
+            .map(WaitingTarget::Pending)
+            .chain(
+                self.scheduler
+                    .waiting_jobs()
+                    .map(|job| WaitingTarget::Admitted(job.id())),
+            )
+    }
+
+    pub(crate) fn can_remove(&self, target: WaitingTarget) -> bool {
+        match target {
+            WaitingTarget::Pending(id) => self.entries.pending_ids().any(|pending| pending == id),
+            WaitingTarget::Admitted(id) => self.scheduler.waiting_jobs().any(|job| job.id() == id),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn waiting_name(&self, target: WaitingTarget) -> Option<String> {
+        let (path, operation) = match target {
+            WaitingTarget::Pending(id) => {
+                (self.entries.path(id)?, self.entries.operation(id)?.label())
+            }
+            WaitingTarget::Admitted(id) => {
+                let job = self.scheduler.waiting_jobs().find(|job| job.id() == id)?;
+                (job.media().path.as_path(), job.operation().display_name())
+            }
+        };
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        Some(format!("{name} ({operation})"))
+    }
+
+    pub(crate) fn can_remove_all(&self) -> bool {
+        self.scheduler.can_edit() && self.waiting_targets().next().is_some()
+    }
+
+    pub(crate) fn removal_all(&self) -> Option<QueueRemoval> {
+        self.can_remove_all()
+            .then(|| QueueRemoval::All(self.waiting_targets().collect()))
+    }
+
+    pub(crate) fn confirm_removal(&mut self, removal: QueueRemoval) -> bool {
+        let targets = match removal {
+            QueueRemoval::One(target) => vec![target],
+            QueueRemoval::All(targets) if self.scheduler.can_edit() => targets,
+            QueueRemoval::All(_) => return false,
+        };
+        let mut changed = false;
+        for target in targets {
+            changed |= match target {
+                WaitingTarget::Pending(id) => {
+                    let removed = self.entries.remove_pending(id);
+                    if removed && let Some(session) = &mut self.inspection {
+                        session.pending.retain(|(_, pending)| *pending != id);
+                    }
+                    removed
+                }
+                WaitingTarget::Admitted(id) => self.scheduler.remove_waiting(id),
+            };
+        }
+        self.entries.reconcile_scheduler(&self.scheduler);
+        changed
+    }
+
+    pub(crate) fn move_pending(&mut self, id: entries::QueueEntryId, earlier: bool) -> bool {
+        self.entries.move_pending(id, earlier)
+    }
+
+    pub(crate) fn duplicate_waiting(
+        &mut self,
+        target: WaitingTarget,
+        session_id: u64,
+    ) -> Result<entries::QueueEntryId, String> {
+        if !self.can_remove(target) {
+            return Err("This job is no longer waiting.".into());
+        }
+        match target {
+            WaitingTarget::Pending(id) => self.entries.duplicate(id, session_id),
+            WaitingTarget::Admitted(id) => {
+                let job = self
+                    .scheduler
+                    .waiting_jobs()
+                    .find(|job| job.id() == id)
+                    .ok_or("This job is no longer waiting.")?;
+                let identity = job.source_identity().clone();
+                let operation = job.operation().clone();
+                if let Some(entry) = self.entries.entry_for_job(id) {
+                    let copy = self.entries.duplicate(entry, session_id)?;
+                    if let Some(editor) = self.entries.editor_mut(copy) {
+                        editor.active_operation = Operation::from(&operation);
+                        editor.hydrate(&operation);
+                    }
+                    Ok(copy)
+                } else {
+                    let mut editor = OperationEditorState::new(
+                        session_id,
+                        Some(identity.clone()),
+                        job.media().clone(),
+                        Operation::from(&operation),
+                    );
+                    editor.hydrate(&operation);
+                    self.entries.insert_ready(identity, editor)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Application {
+    pub(crate) fn duplicate_waiting(&mut self, target: WaitingTarget) -> bool {
+        if self.is_closing() || self.queue_origin().is_none() {
+            return false;
+        }
+        let session = self.source.allocate_session_id();
+        match self.queue.duplicate_waiting(target, session) {
+            Ok(_) => {
+                self.queue_action_error = None;
+                true
+            }
+            Err(error) => {
+                self.queue_action_error = Some(error);
+                false
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QueueAction {
     AddFiles,

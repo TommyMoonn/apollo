@@ -317,6 +317,42 @@ impl QueueEntries {
         true
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn duplicate(
+        &mut self,
+        id: QueueEntryId,
+        session_id: u64,
+    ) -> Result<QueueEntryId, String> {
+        let entry = self.entry(id).ok_or("This job no longer exists.")?;
+        let EntryState::Draft { editor, .. } = &entry.state else {
+            return Err("Inspect the source before duplicating this job.".into());
+        };
+        let identity = entry.identity.clone();
+        // Retain typed drafts, not preview caches, in-flight actions or editor identity.
+        let mut frame_capture = crate::app::frame_capture::FrameCaptureEditorState::new(
+            session_id,
+            Some(identity.clone()),
+            &editor.media,
+        );
+        frame_capture.selection = editor.frame_capture.selection.clone();
+        let copy = OperationEditorState {
+            session_id,
+            media: editor.media.clone(),
+            active_operation: editor.active_operation,
+            audio_mix: editor.audio_mix.clone(),
+            mix_track_policy: editor.mix_track_policy,
+            mix_gain: editor.mix_gain,
+            upscale: editor.upscale.clone(),
+            remux: editor.remux.clone(),
+            audio_extract: editor.audio_extract.clone(),
+            extract_batch_track_policy: editor.extract_batch_track_policy,
+            frame_capture,
+            error: None,
+            error_details_open: false,
+        };
+        self.insert_ready(identity, copy)
+    }
+
     /// Preserve pending order without changing admitted scheduler order.
     pub(crate) fn move_pending(&mut self, id: QueueEntryId, earlier: bool) -> bool {
         let Some(index) = self
