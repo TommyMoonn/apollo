@@ -335,6 +335,38 @@ fn queue_origin_single_and_rapid_imports_append_without_leaving_queue() {
 }
 
 #[test]
+fn external_drop_consumes_once_and_rejects_retired_or_blocked_contexts() {
+    let mut app = Application::default();
+    assert!(app.enter_queue());
+    let mut drag = ExternalDrop::default();
+
+    assert!(drag.observe(&app, true));
+    assert!(drag.is_current(&app));
+    assert!(!drag.observe(&app, true));
+    assert!(drag.take(&app, true).is_some());
+    assert!(drag.take(&app, true).is_none());
+    assert!(!drag.is_current(&app));
+
+    assert!(drag.observe(&app, true));
+    drag.reset(); // Native exit; no drop can use the departed origin.
+    assert!(drag.take(&app, true).is_none());
+    assert!(drag.observe(&app, true));
+    assert!(app.enter_settings());
+    assert!(!drag.is_current(&app));
+    assert!(drag.take(&app, true).is_none());
+
+    assert!(drag.observe(&app, false));
+    assert!(!drag.observe(&app, true));
+    assert!(drag.take(&app, true).is_none());
+    assert!(drag.observe(&app, true));
+    drag.invalidate(); // Blocking modal or picker opened after drag entry.
+    assert!(!drag.observe(&app, true));
+    assert!(drag.take(&app, true).is_none());
+    assert!(drag.observe(&app, true));
+    assert!(drag.take(&app, false).is_none());
+}
+
+#[test]
 fn native_multi_selection_routes_to_queue_and_preserves_order() {
     use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
     use crate::media::tools::MediaTools;

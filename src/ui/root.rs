@@ -34,7 +34,8 @@ use crate::queue::JobId;
 use crate::settings::shortcuts::Command;
 use crate::{
     app::dialogs::{
-        DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest, InputDialogOrigin,
+        DialogOutcome, DialogTarget, ExternalDrop, FileDialogCompletion, FileDialogRequest,
+        InputDialogOrigin,
     },
     file_dialog::{FileDialogOwner, FileDialogStartError},
     native::{self, WindowOwner},
@@ -58,12 +59,6 @@ enum ExitState {
     Confirming,
     Settling,
     Failed,
-}
-
-#[derive(Clone, Copy)]
-enum DropContext {
-    Eligible(InputDialogOrigin),
-    Blocked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,7 +256,7 @@ struct ApolloRoot {
     finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
     picker_focus: Option<FocusHandle>,
-    drag_origin: Option<DropContext>,
+    external_drop: ExternalDrop,
     output_controls: Option<OutputControls>,
     format_control: Option<FormatControl>,
     shared_timestamp: Option<SharedTimestampControl>,
@@ -570,7 +565,7 @@ impl ApolloRoot {
                 .collect(),
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             picker_focus: None,
-            drag_origin: None,
+            external_drop: ExternalDrop::default(),
             output_controls: None,
             format_control: None,
             shared_timestamp: None,
@@ -718,9 +713,7 @@ impl ApolloRoot {
     }
 
     fn can_open_files(&self) -> bool {
-        self.exit == ExitState::Open
-            && !self.queue_cancel_confirming
-            && !self.file_dialog.is_pending()
+        self.can_navigate()
             && matches!(
                 self.core.navigation(),
                 NavigationState::NoSource | NavigationState::SourceWorkspace { .. }
@@ -1116,12 +1109,10 @@ impl ApolloRoot {
     }
 
     fn accept_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(DropContext::Eligible(origin)) = self.drag_origin.take() else {
+        let allowed = self.can_drop_files() && !paths.paths().is_empty();
+        let Some(origin) = self.external_drop.take(&self.core, allowed) else {
             return;
         };
-        if !self.can_drop_files() || !origin.is_current(&self.core) {
-            return;
-        }
         let target = if self.core.navigation() == NavigationState::BatchSetup {
             DialogTarget::BatchAppend
         } else {
@@ -1408,9 +1399,7 @@ impl ApolloRoot {
     }
 
     fn invalidate_drag(&mut self) {
-        if self.drag_origin.is_some() {
-            self.drag_origin = Some(DropContext::Blocked);
-        }
+        self.external_drop.invalidate();
     }
 
     fn ensure_mixer_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4748,7 +4737,7 @@ impl Render for ApolloRoot {
             self.upscale_quality = None;
         }
         if !cx.has_active_drag() {
-            self.drag_origin = None;
+            self.external_drop.reset();
         }
         let has_source = matches!(
             self.core.navigation(),
@@ -5647,6 +5636,8 @@ impl Render for ApolloRoot {
                     .insert(Command::Settings, back);
             }
         }
+        let queue_drop_target = matches!(route, NavigationState::Queue { .. });
+        let valid_drag = self.can_drop_files() && self.external_drop.is_current(&self.core);
         let root = TextRole::Body
             .apply(div())
             .id("apollo-root")
@@ -5733,6 +5724,28 @@ impl Render for ApolloRoot {
                     .min_h_0()
                     .w_full()
                     .child(body)
+                    .when(queue_drop_target, |surface| {
+                        surface
+                            .on_drop(cx.listener(|root, paths: &ExternalPaths, window, cx| {
+                                root.accept_drop(paths, window, cx);
+                            }))
+                            .when(valid_drag, |surface| {
+                                // Absolute feedback does not change the viewport or row geometry.
+                                surface.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .border(px(M.rule))
+                                        .border_color(gpui::transparent_black())
+                                        .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                            style.border_color(rgba(palette.border()))
+                                        }),
+                                )
+                            })
+                    })
                     .children(if self.exit == ExitState::Confirming {
                         Some(self.exit_confirmation_view(palette, window, cx))
                     } else if self.queue_cancel_confirming {
@@ -5749,38 +5762,28 @@ impl Render for ApolloRoot {
             )
             .border(px(M.rule))
             .border_color(rgba(palette.chrome_fill()))
-            .on_file_drop_exit(cx.listener(|root, _, _, _| {
-                root.drag_origin = None;
+            .on_file_drop_exit(cx.listener(|root, _, _, cx| {
+                root.external_drop.reset();
+                cx.notify();
             }))
             .on_drag_move::<ExternalPaths>(cx.listener(
                 |root, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
-                    if root.drag_origin.is_none() {
-                        root.drag_origin = Some(
-                            if root.can_drop_files() && !event.drag(cx).paths().is_empty() {
-                                DropContext::Eligible(InputDialogOrigin::capture(&root.core))
-                            } else {
-                                DropContext::Blocked
-                            },
-                        );
+                    let allowed = root.can_drop_files() && !event.drag(cx).paths().is_empty();
+                    if root.external_drop.observe(&root.core, allowed) {
                         cx.notify();
                     }
                 },
             ))
-            .on_drop(cx.listener(|root, paths: &ExternalPaths, window, cx| {
-                root.accept_drop(paths, window, cx)
-            }));
-        let valid_drag = match self.drag_origin {
-            Some(DropContext::Eligible(origin)) => origin.is_current(&self.core),
-            Some(DropContext::Blocked) => false,
-            None => true,
-        };
-        if self.can_drop_files() && valid_drag {
-            root.drag_over::<ExternalPaths>(move |style, paths, _, _| {
-                if paths.paths().is_empty() {
-                    style
-                } else {
-                    style.border_color(rgba(palette.border()))
-                }
+            // Exactly one drop listener per route. The queue surface, rather than
+            // its individual rows, owns drops; other routes retain window intake.
+            .when(!queue_drop_target, |root| {
+                root.on_drop(cx.listener(|root, paths: &ExternalPaths, window, cx| {
+                    root.accept_drop(paths, window, cx);
+                }))
+            });
+        if !queue_drop_target && valid_drag {
+            root.drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_color(rgba(palette.border()))
             })
         } else {
             root

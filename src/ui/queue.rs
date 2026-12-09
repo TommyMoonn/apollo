@@ -589,7 +589,7 @@ mod view {
                 .child(components::centered_state(
                     components::StateIcon::Queue,
                     "Queue is empty",
-                    "Choose a source and add a job to get started.",
+                    "Add files or drop videos here to get started.",
                     None,
                     palette,
                 ));

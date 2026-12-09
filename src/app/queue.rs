@@ -146,6 +146,11 @@ impl QueueWorkflow {
         &self.scheduler
     }
 
+    #[cfg(test)]
+    pub(crate) fn scheduler_mut(&mut self) -> &mut MediaQueue {
+        &mut self.scheduler
+    }
+
     pub(crate) fn pending_entry_count(&self) -> usize {
         self.entries.pending_count()
     }

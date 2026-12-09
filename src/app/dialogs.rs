@@ -139,6 +139,52 @@ impl InputDialogOrigin {
     }
 }
 
+/// Window-local external drag context. A drop can consume its origin only once.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) enum ExternalDrop {
+    #[default]
+    Idle,
+    Eligible(InputDialogOrigin),
+    Blocked,
+}
+
+#[cfg(any(windows, test))]
+impl ExternalDrop {
+    pub(crate) fn observe(&mut self, app: &Application, allowed: bool) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        *self = if allowed {
+            Self::Eligible(InputDialogOrigin::capture(app))
+        } else {
+            Self::Blocked
+        };
+        true
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        if !matches!(self, Self::Idle) {
+            *self = Self::Blocked;
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::Idle;
+    }
+
+    pub(crate) fn is_current(&self, app: &Application) -> bool {
+        matches!(self, Self::Eligible(origin) if origin.is_current(app))
+    }
+
+    pub(crate) fn take(&mut self, app: &Application, allowed: bool) -> Option<InputDialogOrigin> {
+        match std::mem::take(self) {
+            Self::Eligible(origin) if allowed && origin.is_current(app) => Some(origin),
+            _ => None,
+        }
+    }
+}
+
 impl DialogTarget {
     pub(crate) fn output(self) -> Option<(Operation, u64)> {
         Some(match self {

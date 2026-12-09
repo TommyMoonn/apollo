@@ -685,6 +685,145 @@ mod tests {
     static NEXT_TEST_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
+    fn queue_intake_during_each_run_state_never_admits_or_launches_new_entries() {
+        use crate::app::{
+            Application, QueueAction,
+            dialogs::{
+                DialogOutcome, DialogTarget, ExternalDrop, FileDialogCompletion, InputDialogOrigin,
+            },
+            discovery::{MediaToolsDiscovery, MediaToolsState},
+            queue::QueueEffect,
+        };
+        use crate::media::batch::BatchInspectedMedia;
+
+        for state in [
+            QueueRunState::Stopped,
+            QueueRunState::Running,
+            QueueRunState::StoppingAfterCurrent,
+        ] {
+            let directory = TestDirectory::new("live-intake");
+            let tools = tools(&directory);
+            let mut app = Application::default();
+            app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools.clone()));
+            assert!(app.enter_queue());
+            let route = app.navigation();
+            let process = FakeProcessControl::running();
+            let mut launch_count = 0;
+            let active = if state == QueueRunState::Stopped {
+                None
+            } else {
+                let (identity, source) = media(&directory, "active.mkv");
+                let job = app
+                    .queue
+                    .enqueue(
+                        &identity,
+                        &source,
+                        remux(&source, directory.path().join("active-output.mkv")),
+                    )
+                    .unwrap();
+                assert!(app.queue.scheduler_mut().start_with_launcher(
+                    &tools,
+                    true,
+                    &mut |_, _| {
+                        launch_count += 1;
+                        Ok(process.clone())
+                    }
+                ));
+                if state == QueueRunState::StoppingAfterCurrent {
+                    assert!(app.queue.scheduler_mut().stop_after_current());
+                }
+                Some(job)
+            };
+            assert_eq!(app.queue.scheduler().run_state(), state);
+            assert!(app.can_accept_source_paths());
+            assert!(matches!(
+                app.queue_action(QueueAction::AddFiles, || panic!(
+                    "intake must not start a job"
+                )),
+                QueueEffect::AddFiles
+            ));
+
+            for (name, from_drop) in [("picker.mkv", false), ("drop.mkv", true)] {
+                let (identity, imported) = media(&directory, name);
+                let origin = if from_drop {
+                    let mut drag = ExternalDrop::default();
+                    assert!(drag.observe(&app, true));
+                    drag.take(&app, true).unwrap()
+                } else {
+                    InputDialogOrigin::capture(&app)
+                };
+                let path = imported.path.clone();
+                app.settle_native_dialog(
+                    origin,
+                    FileDialogCompletion {
+                        target: DialogTarget::BatchInput,
+                        outcome: if from_drop {
+                            DialogOutcome::SelectedMany(vec![path.clone()])
+                        } else {
+                            DialogOutcome::Selected(path.clone())
+                        },
+                    },
+                    || {},
+                );
+                let id = app
+                    .queue
+                    .entries
+                    .pending_ids()
+                    .find(|id| app.queue.entries.path(*id) == Some(path.as_path()))
+                    .unwrap();
+                // Settle through the real inspection boundary without racing the worker.
+                assert!(app.queue.entries.settle(
+                    id,
+                    Ok(BatchInspectedMedia {
+                        media: imported,
+                        source_identity: identity
+                    })
+                ));
+                assert!(app.queue.entry_is_editable(id));
+                assert_eq!(app.navigation(), route);
+                assert_eq!(app.queue.scheduler().run_state(), state);
+                assert_eq!(app.queue.scheduler().active_job(), active);
+                assert_eq!(
+                    app.queue.scheduler().jobs().len(),
+                    usize::from(active.is_some())
+                );
+            }
+            assert_eq!(app.queue.pending_entry_count(), 2);
+            assert_eq!(launch_count, usize::from(active.is_some()));
+            // Draining or stopping a run cannot implicitly authorize the new drafts.
+            if active.is_some() {
+                fs::write(
+                    app.queue.scheduler().temporary_output_path().unwrap(),
+                    b"complete",
+                )
+                .unwrap();
+                process.set_state(MediaProcessState::Completed);
+            }
+            let mut unexpected_launch =
+                |_, _| -> Result<FakeProcessControl, MediaProcessStartError> {
+                    panic!("new entries require explicit Start")
+                };
+            app.queue.scheduler_mut().poll_with_launcher(
+                Some(&tools),
+                true,
+                &mut unexpected_launch,
+            );
+            assert_eq!(app.queue.scheduler().run_state(), QueueRunState::Stopped);
+            assert_eq!(
+                app.queue.scheduler().jobs().len(),
+                usize::from(active.is_some())
+            );
+            assert_eq!(app.queue.pending_entry_count(), 2);
+            if active.is_some() {
+                assert!(matches!(
+                    app.queue.scheduler().jobs()[0].state(),
+                    QueueJobState::Completed { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn job_ids_are_monotonic_and_removal_does_not_reuse_them() {
         let directory = TestDirectory::new("monotonic");
         let (media_identity, media) = media(&directory, "source.mkv");
