@@ -21,7 +21,13 @@ pub(super) fn content_width(window: &Window) -> Pixels {
 
 /// The shared column includes its insets; the width token describes usable content.
 pub(super) fn content_column() -> Div {
-    let column = div().flex().flex_col().w_full().min_w_0().p(ui_px(M.inset));
+    let column = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .px(ui_px(M.inset))
+        .py(ui_px(M.page_vertical_inset));
     if let Some(limit) = page_content_limit() {
         column.max_w(px(limit) + ui_px(2. * M.inset))
     } else {
@@ -179,7 +185,7 @@ pub fn page(
     let has_footer = footer.is_some();
     let content = content_column()
         .when(scroll_page && clearance > px(0.), |content| {
-            content.pt(ui_px(M.inset).max(clearance + overlay_inset))
+            content.pt(ui_px(M.page_vertical_inset).max(clearance + overlay_inset))
         })
         .gap(ui_px(M.related))
         .child(
@@ -204,7 +210,7 @@ pub fn page(
                 let gaps = if has_footer { 2. } else { 1. };
                 let chrome = header.size.height
                     + footer_height
-                    + ui_px(2. * (M.inset + M.rule) + gaps * M.related);
+                    + ui_px(2. * (M.page_vertical_inset + M.rule) + gaps * M.related);
                 // Reserve enough space for two control rows and their spacing.
                 let fallback = window.viewport_size().height - title_bar::height(window)
                     < chrome + 2. * components::control_height() + ui_px(M.related) + clearance;

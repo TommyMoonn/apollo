@@ -913,6 +913,7 @@ pub const SPINNER_CYCLE_MS: u64 = 900;
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
     pub inset: f32,
+    pub page_vertical_inset: f32,
     pub content_max_width: f32,
     pub tight: f32,
     pub compact: f32,
@@ -938,6 +939,7 @@ pub struct Metrics {
 
 pub const METRICS: Metrics = Metrics {
     inset: 28.,
+    page_vertical_inset: 16.,
     content_max_width: 960.,
     tight: 4.,
     compact: 7.,
