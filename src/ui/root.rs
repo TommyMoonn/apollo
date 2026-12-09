@@ -3732,40 +3732,32 @@ impl ApolloRoot {
                         }),
                 );
             }
-            if let Some(entry_id) = self.core.source_workspace_entry_id()
+            if self.core.source_workspace_entry_id().is_some()
                 && self.core.source_workspace_is_editable()
+                && self.core.queue.scheduler().can_edit()
             {
-                let can_process_now = self.core.source_entry_process_now_allowed(entry_id);
-                let mut process = Button::new(
-                    "process-now",
-                    if operation == Operation::FrameCapture {
-                        "Capture frame"
-                    } else {
-                        super::PROCESS_NOW_LABEL
-                    },
-                    Tone::Primary,
-                );
-                if ready && can_process_now {
-                    process.state = ActionState::Enabled(self.shortcut_click(
-                        Command::ProcessNow,
+                let blocker = self.core.start_blocker();
+                let mut start = Button::new("process-now", self.core.start_label(), Tone::Primary);
+                start.alternate_labels = &["Start processing", "Start queue"];
+                if ready && blocker.is_none() {
+                    start.state = ActionState::Enabled(self.shortcut_click(
+                        Command::Start,
                         cx,
                         move |root, window, cx| {
                             root.start_source_workspace(operation, session, window, cx)
                         },
                     ));
                 }
-                let process = process.render(palette, window);
+                let start = start.render(palette, window);
                 let tooltip = if !ready {
-                    Some("Complete the operation settings before processing.")
-                } else if !can_process_now {
-                    Some("Process now is available when the scheduler is idle.")
+                    Some("Complete the operation settings before processing.".to_owned())
                 } else {
-                    None
+                    blocker
                 };
                 actions.push(if let Some(tooltip) = tooltip {
-                    components::with_tooltip(process, tooltip, palette)
+                    components::with_tooltip(start, tooltip, palette)
                 } else {
-                    process
+                    start
                 });
             }
         }
@@ -3848,10 +3840,6 @@ impl ApolloRoot {
         if !self.can_navigate()
             || self.core.source_entry.is_none()
             || !self.core.source_workspace_is_editable()
-            || !self
-                .core
-                .source_workspace_entry_id()
-                .is_some_and(|id| self.core.source_entry_process_now_allowed(id))
             || self.operation_session(operation) != Some(session)
             || self.output_composing(session, cx)
             || (operation == Operation::VideoUpscale && !self.upscale_fields_valid(session, cx))
@@ -3859,15 +3847,12 @@ impl ApolloRoot {
         {
             return;
         }
-        let Some(entry_id) = self.core.source_workspace_entry_id() else {
-            return;
-        };
-        self.core.queue_action_error = None;
         let progress = &mut self.progress_wake;
-        let admitted = self
-            .core
-            .process_source_entry_now(entry_id, || progress.begin());
-        if admitted {
+        if matches!(
+            self.core
+                .queue_action(QueueAction::Start, || progress.begin()),
+            QueueEffect::Handled(true)
+        ) {
             let queue_action_error = self.core.queue_action_error.take();
             if self.core.enter_queue() {
                 self.core.queue_action_error = queue_action_error;
@@ -5054,18 +5039,16 @@ impl Render for ApolloRoot {
                     let start_now = self.core.process_now_allowed();
                     let can_enqueue = interactive && batch.can_enqueue();
                     let action_state = |start| {
-                        if can_enqueue {
+                        if can_enqueue && start {
                             ActionState::Enabled(self.shortcut_click(
-                                if start {
-                                    Command::ProcessNow
-                                } else {
-                                    Command::AddToQueue
-                                },
+                                Command::Start,
                                 cx,
-                                move |root, window, cx| {
-                                    root.enqueue_batch(start, window, cx);
-                                },
+                                |root, window, cx| root.enqueue_batch(true, window, cx),
                             ))
+                        } else if can_enqueue {
+                            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                                root.enqueue_batch(false, window, cx);
+                            })))
                         } else {
                             ActionState::Disabled
                         }
@@ -5248,10 +5231,15 @@ impl Render for ApolloRoot {
                 let controls = self.queue_controls();
                 let mut primary =
                     Button::new("queue-primary", controls.primary_label, Tone::Primary);
-                primary.alternate_labels = &["Start queue", "Stop queue", "Stop after current"];
+                primary.alternate_labels = &[
+                    "Start processing",
+                    "Start queue",
+                    "Stop queue",
+                    "Stop after current",
+                ];
                 if let Some(action) = controls.primary.filter(|_| self.can_navigate()) {
                     let command = match action {
-                        QueueAction::Start => Command::StartQueue,
+                        QueueAction::Start => Command::Start,
                         QueueAction::StopAfterCurrent => Command::StopAfterCurrent,
                         _ => unreachable!("queue primary action"),
                     };
@@ -5264,6 +5252,11 @@ impl Render for ApolloRoot {
                     ));
                 }
                 let primary = primary.render(palette, window);
+                let primary = if let Some(reason) = controls.start_blocker.as_deref() {
+                    components::with_tooltip(primary, reason, palette)
+                } else {
+                    primary
+                };
                 let active_cancel = scheduler.active_job().map(|id| {
                     let mut cancel =
                         Button::new(("cancel-active", id.get()), "Cancel job", Tone::Standard);
@@ -5304,19 +5297,6 @@ impl Render for ApolloRoot {
                 let clear = clear
                     .render(palette, window)
                     .aria_description("Remove finished job records only. Output files are kept.");
-                let start_guidance = if scheduler.waiting_jobs().next().is_some()
-                    && !scheduler.is_started()
-                    && !scheduler.is_running()
-                    && !self.core.queue_start_allowed()
-                {
-                    Some(if self.core.discovery.ready().is_none() {
-                        "Return to the source screen to check or retry media tool discovery."
-                    } else {
-                        "Wait for the current operation to finish before starting the queue."
-                    })
-                } else {
-                    None
-                };
                 let back = back.render_icon(components::IconRole::Back, palette, window);
                 let back = if self.can_navigate() {
                     back.track_focus(&self.queue_back_focus)
@@ -5332,9 +5312,9 @@ impl Render for ApolloRoot {
                             add,
                             scheduler_actions: components::selector(
                                 (scheduler.pending_count() > 0)
-                                    .then_some([cancel_queue, primary])
+                                    .then_some(cancel_queue)
                                     .into_iter()
-                                    .flatten(),
+                                    .chain(std::iter::once(primary)),
                             )
                             .justify_end(),
                             controls,
@@ -5348,11 +5328,7 @@ impl Render for ApolloRoot {
                             pending_entries: &pending_entries,
                             active_cancel,
                             clear_finished: (!finished_ids.is_empty()).then_some(clear),
-                            action_error: self
-                                .core
-                                .queue_action_error
-                                .as_deref()
-                                .or(start_guidance),
+                            action_error: self.core.queue_action_error.as_deref(),
                             expanded: self.expanded_failure,
                             row_error: self
                                 .finished_error

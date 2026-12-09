@@ -68,7 +68,7 @@ use crate::{
 static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
-fn running_queue_resumes_on_discovery_completion_without_process_notification() {
+fn explicit_start_waits_for_all_encoder_requirements_and_does_not_launch_on_discovery_completion() {
     use crate::media::tools::{VideoEncoderCapabilities, VideoEncoderCapability};
     use crate::upscale::model::VideoEncoderSelection;
 
@@ -108,19 +108,18 @@ fn running_queue_resumes_on_discovery_completion_without_process_notification() 
     assert!(app.core.discovery.ready().is_some());
     assert!(app.core.discovery.is_pending());
     app.enter_queue();
-    assert!(app.handle_queue_action(QueueAction::Start));
+    assert!(!app.handle_queue_action(QueueAction::Start));
     let queue = app.core.queue.scheduler();
     assert_eq!(queue.jobs()[0].id(), cpu);
-    assert!(matches!(
-        queue.jobs()[0].state(),
-        QueueJobState::Failed(QueueJobFailure::ProcessStart(_))
-    ));
     assert_eq!(queue.jobs()[1].id(), auto);
-    assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);
-    assert_eq!(queue.run_state(), QueueRunState::Running);
+    assert!(
+        queue
+            .jobs()
+            .iter()
+            .all(|job| job.state() == &QueueJobState::Waiting)
+    );
+    assert_eq!(queue.run_state(), QueueRunState::Stopped);
     assert!(queue.active_job().is_none());
-    assert!(!app.core.clipboard_start_allowed());
-    assert!(!app.handle_queue_action(QueueAction::Start));
 
     app.core.return_from_queue();
     let route = app.core.navigation();
@@ -135,10 +134,20 @@ fn running_queue_resumes_on_discovery_completion_without_process_notification() 
     );
     assert!(!app.core.discovery.is_pending());
     let queue = app.core.queue.scheduler();
-    assert!(matches!(
-        queue.jobs()[1].state(),
+    assert!(
+        queue
+            .jobs()
+            .iter()
+            .all(|job| job.state() == &QueueJobState::Waiting)
+    );
+    assert_eq!(queue.run_state(), QueueRunState::Stopped);
+    app.enter_queue();
+    assert!(app.handle_queue_action(QueueAction::Start));
+    let queue = app.core.queue.scheduler();
+    assert!(queue.jobs().iter().all(|job| matches!(
+        job.state(),
         QueueJobState::Failed(QueueJobFailure::ProcessStart(_))
-    ));
+    )));
     assert_eq!(queue.run_state(), QueueRunState::Stopped);
     assert!(app.core.clipboard_start_allowed());
     fs::remove_dir_all(directory).unwrap();

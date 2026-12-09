@@ -18,9 +18,7 @@ pub(crate) enum Command {
     Remux,
     AudioExtract,
     FrameCapture,
-    ProcessNow,
-    AddToQueue,
-    StartQueue,
+    Start,
     StopAfterCurrent,
     PreviousFrame,
     NextFrame,
@@ -39,7 +37,7 @@ const SETTINGS: u8 = 32;
 const EDIT: u8 = 64;
 
 impl Command {
-    pub(crate) const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::OpenFiles,
         Self::Settings,
         Self::OpenQueue,
@@ -49,9 +47,7 @@ impl Command {
         Self::Remux,
         Self::AudioExtract,
         Self::FrameCapture,
-        Self::ProcessNow,
-        Self::AddToQueue,
-        Self::StartQueue,
+        Self::Start,
         Self::StopAfterCurrent,
         Self::PreviousFrame,
         Self::NextFrame,
@@ -71,10 +67,9 @@ impl Command {
             | Self::Upscale
             | Self::Remux
             | Self::AudioExtract
-            | Self::FrameCapture
-            | Self::ProcessNow
-            | Self::AddToQueue => SOURCE | FRAME | BATCH,
-            Self::StartQueue | Self::StopAfterCurrent => QUEUE,
+            | Self::FrameCapture => SOURCE | FRAME | BATCH,
+            Self::Start => SOURCE | FRAME | BATCH | QUEUE,
+            Self::StopAfterCurrent => QUEUE,
             Self::PreviousFrame
             | Self::NextFrame
             | Self::PreviousFrames
@@ -324,6 +319,9 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
             } else {
                 continue;
             };
+            if command == Command::Start {
+                continue;
+            }
             if binding.as_deref() != command.default_binding() {
                 overrides.insert(command, binding);
                 result.try_assign(command, None);
@@ -334,6 +332,24 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
         for (command, binding) in overrides {
             if !result.try_assign(command, binding) {
                 result.try_assign(command, command.default_binding().map(str::to_owned));
+            }
+        }
+        // Start now spans the former source and queue scopes. Keep unrelated
+        // bindings first, and never turn an enqueue-only shortcut into execution.
+        // An explicit new key (including null) takes precedence over legacy keys.
+        let candidates: &[&str] = if object.contains_key("start") {
+            &["start"]
+        } else {
+            &["start_queue", "process_now"]
+        };
+        for key in candidates {
+            let Some(value) = object.get(*key) else {
+                continue;
+            };
+            if let Some(binding) = value.as_str()
+                && result.try_assign(Command::Start, Some(binding.to_owned()))
+            {
+                break;
             }
         }
         Ok(result)
@@ -376,7 +392,7 @@ mod tests {
             active_operation: Operation::FrameCapture,
         };
         assert_eq!(prefs.binding(Command::Back), Some("escape"));
-        assert_eq!(prefs.binding(Command::ProcessNow), None);
+        assert_eq!(prefs.binding(Command::Start), None);
         assert_eq!(prefs.binding(Command::Settings), Some("ctrl+,"));
         assert_eq!(
             prefs.resolve(NavigationState::NoSource, "ctrl+o"),
@@ -387,6 +403,44 @@ mod tests {
         let restored: ShortcutPreferences =
             serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
         assert_eq!(restored, prefs);
+    }
+
+    #[test]
+    fn legacy_start_migration_preserves_unrelated_bindings_and_never_promotes_enqueue_only() {
+        let prefs: ShortcutPreferences = serde_json::from_value(serde_json::json!({
+            "start_queue": "ctrl+r", "process_now": "ctrl+p", "add_to_queue": "ctrl+j",
+            "remux": "ctrl+r", "next_frame": "ctrl+n"
+        }))
+        .unwrap();
+        let source = NavigationState::SourceWorkspace {
+            active_operation: Operation::Remux,
+        };
+        let queue = NavigationState::Queue {
+            origin: ShellOrigin::NoSource,
+        };
+        assert_eq!(prefs.resolve(source, "ctrl+r"), Some(Command::Remux));
+        assert_eq!(prefs.resolve(source, "ctrl+p"), Some(Command::Start));
+        assert_eq!(prefs.resolve(queue, "ctrl+p"), Some(Command::Start));
+        assert_eq!(prefs.resolve(source, "ctrl+j"), None);
+        assert_eq!(prefs.binding(Command::NextFrame), Some("ctrl+n"));
+        let serialized = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(serialized["start"], "ctrl+p");
+        for key in ["process_now", "start_queue", "add_to_queue"] {
+            assert!(serialized.get(key).is_none());
+        }
+        assert_eq!(
+            serde_json::from_value::<ShortcutPreferences>(serialized).unwrap(),
+            prefs
+        );
+        for value in [
+            serde_json::json!({"add_to_queue": "ctrl+j"}),
+            serde_json::json!({"start": null, "start_queue": "ctrl+s"}),
+        ] {
+            let prefs: ShortcutPreferences = serde_json::from_value(value).unwrap();
+            assert_eq!(prefs.binding(Command::Start), None);
+        }
+        let prefs: ShortcutPreferences = serde_json::from_value(serde_json::json!({"start": "ctrl+t", "start_queue": "ctrl+s", "process_now": "ctrl+p"})).unwrap();
+        assert_eq!(prefs.binding(Command::Start), Some("ctrl+t"));
     }
 
     #[test]
@@ -428,9 +482,9 @@ mod tests {
     #[test]
     fn disjoint_scopes_can_share_a_binding_but_overlapping_scopes_cannot() {
         let mut prefs = ShortcutPreferences::default();
-        assert!(prefs.try_assign(Command::StartQueue, Some("ctrl+r".into())));
+        assert!(prefs.try_assign(Command::StopAfterCurrent, Some("ctrl+r".into())));
         assert!(prefs.try_assign(Command::Remux, Some("ctrl+r".into())));
-        assert!(!prefs.try_assign(Command::StopAfterCurrent, Some("ctrl+r".into())));
+        assert!(!prefs.try_assign(Command::Start, Some("ctrl+r".into())));
         assert!(!prefs.try_assign(Command::NextFrame, Some("ctrl+r".into())));
         assert!(!prefs.try_assign(Command::Back, Some("ctrl+r".into())));
         assert!(!prefs.try_assign(Command::CopyFrame, Some("alt+f4".into())));
@@ -513,14 +567,14 @@ mod tests {
             .assign(Command::Remux, Some("ctrl+r".into()), &[])
             .unwrap();
         prefs
-            .assign(Command::StartQueue, Some("ctrl+r".into()), &[])
+            .assign(Command::StopAfterCurrent, Some("ctrl+r".into()), &[])
             .unwrap();
         let before = prefs.clone();
         assert_eq!(
             prefs.assign(Command::Settings, Some("ctrl+r".into()), &[]),
             Err(AssignmentError::Conflict(vec![
                 Command::Remux,
-                Command::StartQueue
+                Command::StopAfterCurrent
             ]))
         );
         assert_eq!(prefs, before);
@@ -534,11 +588,11 @@ mod tests {
             .assign(
                 Command::Settings,
                 Some("ctrl+r".into()),
-                &[Command::Remux, Command::StartQueue],
+                &[Command::Remux, Command::StopAfterCurrent],
             )
             .unwrap();
         assert_eq!(prefs.binding(Command::Remux), None);
-        assert_eq!(prefs.binding(Command::StartQueue), None);
+        assert_eq!(prefs.binding(Command::StopAfterCurrent), None);
         assert_eq!(prefs.binding(Command::Settings), Some("ctrl+r"));
         assert_eq!(prefs.binding(Command::OpenFiles), Some("ctrl+o"));
         assert_eq!(

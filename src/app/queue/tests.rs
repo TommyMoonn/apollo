@@ -69,122 +69,186 @@ fn output_action_failure_preserves_the_recorded_path_in_feedback() {
     }
 }
 
-#[test]
-fn process_now_admits_the_selected_pending_entry_and_starts_it() {
+fn start_test_app(directory: &Path) -> Application {
     use crate::{
-        app::{
-            discovery::{MediaToolsDiscovery, MediaToolsState},
-            editor::OperationEditorState,
-        },
-        media::{intake::SourceIdentity, tools::MediaTools},
-        queue::{QueueJobFailure, QueueJobState, QueuedOperation},
+        app::discovery::{MediaToolsDiscovery, MediaToolsState},
+        media::tools::MediaTools,
     };
+    Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            directory.join("missing-ffmpeg"),
+            directory.join("missing-ffprobe"),
+        ))),
+        ..Application::default()
+    }
+}
 
-    let directory = tempfile::tempdir().unwrap();
-    let source_path = directory.path().join("source.mkv");
+fn add_start_entry(
+    app: &mut Application,
+    directory: &Path,
+    name: &str,
+    session: u64,
+) -> entries::QueueEntryId {
+    let source_path = directory.join(format!("{name}.mkv"));
     std::fs::write(&source_path, b"source fixture").unwrap();
     let mut media = crate::remux::draft::tests::media();
     media.path = source_path.clone();
     let identity = SourceIdentity::read(&source_path).unwrap();
-    let output = directory.path().join("selected-output.mkv");
-    let mut editor = OperationEditorState::new(1, Some(identity.clone()), media, Operation::Remux);
-    editor.remux.set_custom_output_path(output.clone());
-
-    let mut app = Application {
-        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
-            directory.path().join("missing-ffmpeg"),
-            directory.path().join("missing-ffprobe"),
-        ))),
-        ..Application::default()
-    };
-    let entry = app.queue.entries.insert_ready(identity, editor).unwrap();
-    app.source_entry = Some(entry);
-    app.show_workspace(Operation::Remux);
-
-    assert!(app.source_entry_process_now_allowed(entry));
-    assert!(app.process_source_entry_now(entry, MediaProcessWake::default));
-
-    assert_eq!(app.queue.pending_entry_count(), 0);
-    assert!(app.queue.entry_editor_mut(entry).is_none());
-    let job = &app.queue.scheduler().jobs()[0];
-    assert!(matches!(
-        job.operation(),
-        QueuedOperation::Remux(request) if request.output == output
-    ));
-    assert!(matches!(
-        job.state(),
-        QueueJobState::Failed(QueueJobFailure::ProcessStart(_))
-    ));
+    let mut editor =
+        OperationEditorState::new(session, Some(identity.clone()), media, Operation::Remux);
+    editor
+        .remux
+        .set_custom_output_path(directory.join(format!("{name}-output.mkv")));
+    app.queue.entries.insert_ready(identity, editor).unwrap()
 }
 
 #[test]
-fn process_now_allows_other_pending_entries_but_requires_an_idle_scheduler() {
-    use crate::{
-        app::{
-            discovery::{MediaToolsDiscovery, MediaToolsState},
-            editor::OperationEditorState,
-        },
-        media::{intake::SourceIdentity, tools::MediaTools},
-    };
+fn start_uses_the_entire_intended_set_from_either_route() {
+    use crate::ui::queue::Controls;
+    for from_workspace in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = start_test_app(directory.path());
+        let first = add_start_entry(&mut app, directory.path(), "first", 1);
+        app.source_entry = Some(first);
+        app.show_workspace(Operation::Remux);
+        assert_eq!(app.start_label(), "Start processing");
+        assert_eq!(Controls::for_app(&app).primary, Some(QueueAction::Start));
+        let second = add_start_entry(&mut app, directory.path(), "second", 2);
+        assert!(app.queue.entries.move_pending(second, true));
+        assert_eq!(app.start_label(), "Start queue");
+        if !from_workspace {
+            assert!(app.enter_queue());
+        }
+        let controls = Controls::for_app(&app);
+        assert_eq!(controls.primary_label, "Start queue");
+        assert_eq!(controls.primary, Some(QueueAction::Start));
+        assert!(!app.poll_media_queue(|| panic!("unexpected launch")));
+        assert!(app.queue.scheduler().jobs().is_empty());
+        assert!(matches!(
+            app.queue_action(QueueAction::Start, MediaProcessWake::default),
+            QueueEffect::Handled(true)
+        ));
+        assert_eq!(app.queue.pending_entry_count(), 0);
+        assert!(app.queue.entry_editor_mut(first).is_none());
+        assert!(app.queue.entry_editor_mut(second).is_none());
+        let jobs = app.queue.scheduler().jobs();
+        assert_eq!(jobs.len(), 2);
+        for (job, name) in jobs.iter().zip(["second", "first"]) {
+            assert!(
+                matches!(job.operation(), QueuedOperation::Remux(request) if request.output == directory.path().join(format!("{name}-output.mkv")))
+            );
+            assert!(matches!(
+                job.state(),
+                QueueJobState::Failed(QueueJobFailure::ProcessStart(_))
+            ));
+        }
+        assert!(matches!(
+            app.queue_action(QueueAction::Start, || panic!("no work left")),
+            QueueEffect::Handled(false)
+        ));
+    }
+}
 
+#[test]
+fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
+    use crate::ui::queue::Controls;
     let directory = tempfile::tempdir().unwrap();
-    let first_path = directory.path().join("first.mkv");
-    let second_path = directory.path().join("second.mkv");
-    std::fs::write(&first_path, b"first fixture").unwrap();
-    std::fs::write(&second_path, b"second fixture").unwrap();
-
-    let mut first_media = crate::remux::draft::tests::media();
-    first_media.path = first_path.clone();
-    let first_identity = SourceIdentity::read(&first_path).unwrap();
-    let first_editor = OperationEditorState::new(
-        1,
-        Some(first_identity.clone()),
-        first_media,
-        Operation::Remux,
-    );
-    let mut app = Application {
-        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
-            directory.path().join("missing-ffmpeg"),
-            directory.path().join("missing-ffprobe"),
-        ))),
-        ..Application::default()
-    };
-    let first = app
-        .queue
-        .entries
-        .insert_ready(first_identity, first_editor)
-        .unwrap();
+    let mut app = start_test_app(directory.path());
+    let first = add_start_entry(&mut app, directory.path(), "first", 1);
+    let second = add_start_entry(&mut app, directory.path(), "second", 2);
     app.source_entry = Some(first);
     app.show_workspace(Operation::Remux);
-    assert!(app.source_entry_process_now_allowed(first));
-
-    let mut second_media = crate::remux::draft::tests::media();
-    second_media.path = second_path.clone();
-    let second_identity = SourceIdentity::read(&second_path).unwrap();
-    let second_editor = OperationEditorState::new(
-        2,
-        Some(second_identity.clone()),
-        second_media.clone(),
-        Operation::Remux,
-    );
     app.queue
-        .entries
-        .insert_ready(second_identity.clone(), second_editor)
+        .entry_editor_mut(second)
+        .unwrap()
+        .remux
+        .set_custom_output_path(directory.path().join("missing/invalid.mkv"));
+    assert!(app.start_blocker().unwrap().contains("second.mkv"));
+    assert_eq!(Controls::for_app(&app).primary, None);
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, || panic!("invalid set must not launch")),
+        QueueEffect::Handled(false)
+    ));
+    assert!(app.queue.scheduler().jobs().is_empty());
+    assert_eq!(app.queue.pending_entry_count(), 2);
+    assert!(app.queue.entry_editor_mut(first).is_some());
+    app.queue
+        .entry_editor_mut(second)
+        .unwrap()
+        .remux
+        .set_custom_output_path(directory.path().join("second-output.mkv"));
+    assert!(app.start_blocker().is_none());
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, MediaProcessWake::default),
+        QueueEffect::Handled(true)
+    ));
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), JobId::new(1));
+}
+
+#[test]
+fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pending() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let first = add_start_entry(&mut app, directory.path(), "waiting", 1);
+    let admitted = app
+        .queue
+        .admit_pending(app.discovery.upscale_capabilities())
         .unwrap();
-    assert!(app.source_entry_process_now_allowed(first));
-
-    app.queue
-        .enqueue(
-            &second_identity,
-            &second_media,
-            QueuedOperation::Remux(crate::remux::model::RemuxRequest {
-                input: second_path,
-                output: directory.path().join("queued-output.mkv"),
-                container: crate::media::container::MediaContainer::Matroska,
-            }),
+    let waiting = admitted[0].1;
+    let second_path = directory.path().join("inspecting.mkv");
+    std::fs::write(&second_path, b"fixture").unwrap();
+    let second = app
+        .queue
+        .entries
+        .import(
+            second_path.clone(),
+            entries::EntrySeed {
+                session_id: 2,
+                operation: Operation::Remux,
+                defaults: crate::settings::operations::OperationDefaults::default(),
+                output_directory: None,
+            },
         )
         .unwrap();
-    assert!(!app.source_entry_process_now_allowed(first));
+    assert!(app.enter_queue());
+    assert_eq!(app.start_label(), "Start queue");
+    assert!(app.start_blocker().unwrap().contains("inspecting.mkv"));
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, || panic!("inspection must block Start")),
+        QueueEffect::Handled(false)
+    ));
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), waiting);
+    assert_eq!(
+        app.queue.scheduler().jobs()[0].state(),
+        &QueueJobState::Waiting
+    );
+    assert_eq!(app.queue.pending_entry_count(), 1);
+    let mut media = crate::remux::draft::tests::media();
+    media.path = second_path.clone();
+    assert!(app.queue.entries.settle(
+        second,
+        Ok(crate::media::batch::BatchInspectedMedia {
+            source_identity: SourceIdentity::read(&second_path).unwrap(),
+            media,
+        })
+    ));
+    app.queue
+        .entry_editor_mut(second)
+        .unwrap()
+        .remux
+        .set_custom_output_path(directory.path().join("inspected-output.mkv"));
+    assert!(!app.poll_media_queue(|| panic!("inspection must not start processing")));
+    assert!(app.start_blocker().is_none());
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, MediaProcessWake::default),
+        QueueEffect::Handled(true)
+    ));
+    let jobs = app.queue.scheduler().jobs();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].id(), waiting);
+    assert_eq!(jobs[1].id(), JobId::new(2));
+    assert!(app.queue.entry_editor_mut(first).is_none());
+    assert!(app.queue.entry_editor_mut(second).is_none());
 }
 
 #[test]

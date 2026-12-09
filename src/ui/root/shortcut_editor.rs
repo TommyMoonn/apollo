@@ -43,9 +43,7 @@ fn command_label(command: Command) -> &'static str {
         Command::Remux => "Remux",
         Command::AudioExtract => "Audio Extract",
         Command::FrameCapture => "Frame Capture",
-        Command::ProcessNow => "Process now",
-        Command::AddToQueue => "Add to queue",
-        Command::StartQueue => "Start queue",
+        Command::Start => "Start processing / queue",
         Command::StopAfterCurrent => "Stop after current",
         Command::PreviousFrame => "Previous frame",
         Command::NextFrame => "Next frame",
@@ -65,10 +63,8 @@ fn group(command: Command) -> &'static str {
         | Command::Upscale
         | Command::Remux
         | Command::AudioExtract
-        | Command::FrameCapture
-        | Command::ProcessNow
-        | Command::AddToQueue => "Operations",
-        Command::StartQueue | Command::StopAfterCurrent => "Queue",
+        | Command::FrameCapture => "Operations",
+        Command::Start | Command::StopAfterCurrent => "Queue",
         Command::PreviousFrame
         | Command::NextFrame
         | Command::PreviousFrames

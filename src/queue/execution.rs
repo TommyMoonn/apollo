@@ -1862,14 +1862,17 @@ mod tests {
         let mut processes = VecDeque::from([first, second]);
         let mut launcher = |_, _| Ok(processes.pop_front().expect("one launch per job"));
         let tools = tools(&directory);
-        let controls = |queue: &MediaQueue| Controls::new(queue, true, true);
+        let controls = |queue: &MediaQueue| Controls::new(queue, 0, None);
         assert_eq!(controls(&queue).status, SchedulerStatus::Stopped);
         assert!(controls(&queue).allows(QueueAction::Start, None));
         assert_eq!(
-            Controls::new(&queue, false, true).status,
+            Controls::new(&queue, 0, Some("Media tools unavailable".to_owned())).status,
             SchedulerStatus::StartUnavailable
         );
-        assert!(!Controls::new(&queue, false, true).allows(QueueAction::Start, None));
+        assert!(
+            !Controls::new(&queue, 0, Some("Media tools unavailable".to_owned()))
+                .allows(QueueAction::Start, None)
+        );
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
         assert_eq!(controls(&queue).status, SchedulerStatus::Running);
         assert!(controls(&queue).allows(QueueAction::StopAfterCurrent, None));
@@ -2448,7 +2451,7 @@ mod tests {
         assert_eq!(queue.active_job(), None);
         assert_eq!(queue.run_state(), QueueRunState::Running);
         assert_eq!(
-            Controls::new(&queue, true, false).status,
+            Controls::new(&queue, 0, None).status,
             SchedulerStatus::CheckingEncoders
         );
         assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);

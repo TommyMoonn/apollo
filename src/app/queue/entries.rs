@@ -421,49 +421,6 @@ impl QueueEntries {
         Ok(candidates)
     }
 
-    #[cfg(any(windows, test))]
-    fn admit_one(
-        &mut self,
-        id: QueueEntryId,
-        scheduler: &mut MediaQueue,
-        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Result<JobId, String> {
-        let (identity, media, operation) = {
-            let entry = self
-                .entry(id)
-                .ok_or_else(|| "This queue entry is no longer available.".to_owned())?;
-            let (media, operation) =
-                entry
-                    .request(capabilities)
-                    .map_err(|readiness| match readiness {
-                        EntryReadiness::Inspecting => {
-                            "Wait for file inspection to finish before processing.".to_owned()
-                        }
-                        EntryReadiness::NotReady(reason) => reason,
-                        EntryReadiness::Ready => "This entry is not ready to process.".to_owned(),
-                        EntryReadiness::Admitted(_) => {
-                            "This entry has already been admitted to the queue.".to_owned()
-                        }
-                    })?;
-            (entry.identity.clone(), media.clone(), operation)
-        };
-        let jobs = scheduler
-            .enqueue_batch(&[(&identity, &media, &operation)])
-            .map_err(|error| batch_error_reason(&error))?;
-        let job = jobs
-            .into_iter()
-            .next()
-            .ok_or_else(|| "The queue did not accept the selected entry.".to_owned())?;
-        let entry = self
-            .entry_mut(id)
-            .ok_or_else(|| "The queue entry disappeared during admission.".to_owned())?;
-        let EntryState::Draft { admitted, .. } = &mut entry.state else {
-            return Err("The selected queue entry is no longer editable.".to_owned());
-        };
-        *admitted = Some(job);
-        Ok(job)
-    }
-
     fn admit(
         &mut self,
         scheduler: &mut MediaQueue,
@@ -518,9 +475,14 @@ pub(super) fn validate_waiting_jobs(
     for job in scheduler.waiting_jobs() {
         let validate = || -> Result<(), String> {
             let mut operation = job.operation().clone();
-            // Keep the immutable request snapshot while discovery is pending. The FIFO
-            // head is gated below, and preparation resolves capabilities again at launch.
-            if let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities {
+            // Every intended waiting request must be ready at explicit Start.
+            // Refresh a copy; launch still resolves the encoder policy independently.
+            if operation.requires_encoder_capabilities() {
+                let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities else {
+                    return Err(
+                        "Waiting for encoder capabilities before starting this job.".to_owned()
+                    );
+                };
                 operation
                     .refresh_encoder_capabilities(Some(caps))
                     .map_err(|error| error.to_string())?;
@@ -534,17 +496,6 @@ pub(super) fn validate_waiting_jobs(
             Ok(())
         };
         validate().map_err(|reason| EntryAdmissionError::Waiting(job.id(), reason))?;
-    }
-    if let Some(job) = scheduler.waiting_jobs().next()
-        && !scheduler.next_job_ready(matches!(
-            capabilities,
-            Some(UpscaleEncoderCapabilities::Ready(_))
-        ))
-    {
-        return Err(EntryAdmissionError::Waiting(
-            job.id(),
-            "Waiting for encoder capabilities before starting this job.".to_owned(),
-        ));
     }
     Ok(())
 }
@@ -623,15 +574,69 @@ fn batch_error_reason(error: &BatchEnqueueError) -> String {
 }
 
 impl QueueWorkflow {
-    /// Preserve the legacy single-entry Process now action until U09.4.
+    /// Read-only validation of the same set that Start admits.
     #[cfg(any(windows, test))]
-    pub(crate) fn admit_entry_now(
-        &mut self,
-        id: QueueEntryId,
+    pub(crate) fn pending_start_blocker(
+        &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Result<JobId, String> {
+    ) -> Option<String> {
         self.entries
-            .admit_one(id, &mut self.scheduler, capabilities)
+            .validate_admission(&self.scheduler, capabilities)
+            .err()
+            .map(|error| self.admission_error_message(&error))
+    }
+
+    pub(super) fn admission_error_message(&self, error: &EntryAdmissionError) -> String {
+        let pending_name = |id| {
+            self.entries
+                .entry(id)
+                .map(|entry| {
+                    entry
+                        .path
+                        .file_name()
+                        .unwrap_or(entry.path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .unwrap_or_else(|| "Queue entry".to_owned())
+        };
+        match error {
+            EntryAdmissionError::QueueBusy => {
+                "Wait for the current run to finish before starting again.".to_owned()
+            }
+            EntryAdmissionError::Entry(id, state) => {
+                let reason = match state {
+                    EntryReadiness::Inspecting => "File inspection is still in progress.",
+                    EntryReadiness::NotReady(reason) => reason,
+                    _ => "This entry is not ready to process.",
+                };
+                format!("{}: {reason}", pending_name(*id))
+            }
+            EntryAdmissionError::Waiting(id, reason) => {
+                let name = self
+                    .scheduler
+                    .jobs()
+                    .iter()
+                    .find(|job| job.id() == *id)
+                    .map(|job| {
+                        job.media()
+                            .path
+                            .file_name()
+                            .unwrap_or(job.media().path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .unwrap_or_else(|| "Waiting job".to_owned());
+                format!("{name}: {reason}")
+            }
+            EntryAdmissionError::Batch { entry, error } => {
+                let reason = batch_error_reason(error);
+                entry.map_or_else(
+                    || reason.clone(),
+                    |id| format!("{}: {reason}", pending_name(id)),
+                )
+            }
+        }
     }
 
     /// The unified Start path calls this immediately before the scheduler Start.

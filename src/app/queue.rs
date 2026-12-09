@@ -385,19 +385,6 @@ impl QueueWorkflow {
         changed
     }
 
-    #[cfg(any(windows, test))]
-    pub(crate) fn process_entry_now(
-        &mut self,
-        id: entries::QueueEntryId,
-        capabilities: Option<crate::upscale::draft::UpscaleEncoderCapabilities<'_>>,
-        tools: &MediaTools,
-        capabilities_ready: bool,
-        wake: impl FnMut() -> MediaProcessWake,
-    ) -> Result<bool, String> {
-        self.admit_entry_now(id, capabilities)?;
-        Ok(self.start(tools, capabilities_ready, wake))
-    }
-
     fn start(
         &mut self,
         tools: &MediaTools,
@@ -491,6 +478,16 @@ pub(crate) enum QueueEditReturn {
     Source(Box<QueuedOperation>),
 }
 
+/// Use the same label for every surface that starts the whole unfinished set.
+#[cfg(any(windows, test))]
+pub(crate) fn start_label(unfinished: usize) -> &'static str {
+    if unfinished == 1 {
+        "Start processing"
+    } else {
+        "Start queue"
+    }
+}
+
 impl Application {
     /// Exercise legacy source-draft submission in the retained application tests.
     #[cfg(test)]
@@ -564,6 +561,39 @@ impl Application {
         admitted
     }
 
+    /// Label the entire intended start set, not only the current workspace.
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_label(&self) -> &'static str {
+        start_label(self.unfinished_work_count())
+    }
+
+    fn start_gate(&self) -> Result<(), &'static str> {
+        if self.is_closing() || matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
+            return Err("Starting is not available in the current view.");
+        }
+        if !self.queue.scheduler().can_edit() {
+            return Err("Wait for the current run to finish before starting again.");
+        }
+        if self.frame_work.copy_active() || self.frame_work.playback_active() {
+            return Err("Finish the current frame operation before starting.");
+        }
+        if self.discovery.ready().is_none() {
+            return Err("Media tools are unavailable.");
+        }
+        if self.queue.scheduler().pending_count() == 0 && self.queue.pending_entry_count() == 0 {
+            return Err("Add files before starting processing.");
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_blocker(&self) -> Option<String> {
+        self.start_gate().err().map(str::to_owned).or_else(|| {
+            self.queue
+                .pending_start_blocker(self.discovery.upscale_capabilities())
+        })
+    }
+
     pub(crate) fn process_now_allowed(&self) -> bool {
         self.queue.scheduler().pending_count() == 0
             && self.queue.pending_entry_count() == 0
@@ -613,14 +643,20 @@ impl Application {
             }
             QueueAction::AddFiles => Handled(false),
             QueueAction::Start => {
-                if !self.queue_start_allowed()
-                    || matches!(self.navigation(), NavigationState::QueueEdit { .. })
-                {
+                if let Err(reason) = self.start_gate() {
+                    self.queue_action_error = Some(reason.to_owned());
                     return Handled(false);
                 }
                 let Some(tools) = self.discovery.ready() else {
                     return Handled(false);
                 };
+                if let Err(error) = self
+                    .queue
+                    .admit_pending(self.discovery.upscale_capabilities())
+                {
+                    self.queue_action_error = Some(self.queue.admission_error_message(&error));
+                    return Handled(false);
+                }
                 Handled(self.queue.start(
                     tools,
                     self.discovery.settled_capabilities().is_some(),

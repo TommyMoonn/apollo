@@ -118,30 +118,35 @@ impl SchedulerStatus {
 
 /// Derive availability from the same readiness and ownership checks used at launch.
 #[cfg(any(windows, test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Controls {
     pub primary_label: &'static str,
     pub primary: Option<QueueAction>,
     pub status: SchedulerStatus,
     pub cancel_job: Option<JobId>,
     pub cancel_queue: bool,
+    pub start_blocker: Option<String>,
 }
 
 #[cfg(any(windows, test))]
 impl Controls {
     pub(crate) fn for_app(app: &Application) -> Self {
-        Self::new(
-            app.queue.scheduler(),
-            app.queue_start_allowed(),
-            app.discovery.settled_capabilities().is_some(),
-        )
+        let queue = app.queue.scheduler();
+        let pending = app.queue.pending_entry_count();
+        let blocker = if queue.can_edit() && app.unfinished_work_count() > 0 {
+            app.start_blocker()
+        } else {
+            None
+        };
+        Self::new(queue, pending, blocker)
     }
 
-    pub(crate) fn new(queue: &MediaQueue, start_allowed: bool, capabilities_ready: bool) -> Self {
+    pub(crate) fn new(queue: &MediaQueue, pending: usize, start_blocker: Option<String>) -> Self {
         let active = queue.active_job();
         let cancelling = queue.cancellation_pending();
-        let waiting = queue.waiting_jobs().next().is_some();
-        let ready = queue.next_job_ready(capabilities_ready);
+        let count = queue.pending_count() + pending;
+        let unfinished = count > 0;
+        let start_label = crate::app::queue::start_label(count);
         let (primary_label, primary, status) = if cancelling {
             (
                 if queue.run_state() == QueueRunState::Stopped {
@@ -171,18 +176,15 @@ impl Controls {
                     ("Stop after current", None, SchedulerStatus::Finishing)
                 }
                 QueueRunState::Stopped if active.is_some() => {
-                    ("Start queue", None, SchedulerStatus::Finishing)
+                    (start_label, None, SchedulerStatus::Finishing)
                 }
                 QueueRunState::Stopped => (
-                    "Start queue",
-                    (start_allowed && queue.can_start(capabilities_ready))
-                        .then_some(QueueAction::Start),
-                    if !waiting {
+                    start_label,
+                    (unfinished && start_blocker.is_none()).then_some(QueueAction::Start),
+                    if !unfinished {
                         SchedulerStatus::Idle
-                    } else if !start_allowed {
+                    } else if start_blocker.is_some() {
                         SchedulerStatus::StartUnavailable
-                    } else if !ready {
-                        SchedulerStatus::CheckingEncoders
                     } else {
                         SchedulerStatus::Stopped
                     },
@@ -195,10 +197,11 @@ impl Controls {
             status,
             cancel_job: active.filter(|_| !cancelling),
             cancel_queue: queue.pending_count() > 0 && !cancelling,
+            start_blocker,
         }
     }
 
-    pub(crate) fn allows(self, action: QueueAction, expected_job: Option<JobId>) -> bool {
+    pub(crate) fn allows(&self, action: QueueAction, expected_job: Option<JobId>) -> bool {
         match action {
             QueueAction::Start | QueueAction::StopAfterCurrent => self.primary == Some(action),
             QueueAction::CancelCurrent => expected_job.is_some() && self.cancel_job == expected_job,
@@ -534,9 +537,10 @@ mod view {
                     .justify_end()
                     .gap(ui_px(M.action_gap))
                     .child(add)
-                    .when(queue.pending_count() > 0, |actions| {
-                        actions.child(scheduler_actions)
-                    }),
+                    .when(
+                        queue.pending_count() > 0 || pending_entries > 0,
+                        |actions| actions.child(scheduler_actions),
+                    ),
                 palette,
             ),
             None,
