@@ -406,3 +406,34 @@ fn remove_all_preserves_finished_history_and_rejects_active_or_terminal_targets(
         assert!(directory.path().join(format!("{name}.mkv")).exists());
     }
 }
+
+#[test]
+fn idle_waiting_edit_reuses_entry_and_start_admits_updated_draft() {
+    use crate::app::ShellOrigin;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let entry = add_start_entry(&mut app, directory.path(), "idle", 100);
+    let job = app
+        .queue
+        .admit_pending(app.discovery.upscale_capabilities())
+        .unwrap()[0]
+        .1;
+    app.show_queue(ShellOrigin::NoSource);
+    assert!(app.open_waiting_job(job));
+    assert_eq!(app.source_entry, Some(entry));
+    assert!(app.queue.scheduler().jobs().is_empty());
+    let output = directory.path().join("edited-output.mkv");
+    app.source_workspace_editor_mut()
+        .unwrap()
+        .remux
+        .set_custom_output_path(output.clone());
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, MediaProcessWake::default),
+        QueueEffect::Handled(true)
+    ));
+    assert_eq!(app.queue.pending_entry_count(), 0);
+    let readmitted = &app.queue.scheduler().jobs()[0];
+    assert_ne!(readmitted.id(), job);
+    assert_eq!(readmitted.operation().output(), output);
+    assert!(app.queue.entry_editor_mut(entry).is_none());
+}

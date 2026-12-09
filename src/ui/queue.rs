@@ -85,7 +85,6 @@ fn file_name(path: &Path) -> String {
 pub(crate) enum SchedulerStatus {
     Idle,
     Running,
-    Stopped,
     CheckingEncoders,
     StartUnavailable,
     Finishing,
@@ -98,7 +97,6 @@ impl SchedulerStatus {
         match self {
             Self::Idle => "Idle",
             Self::Running => "Running",
-            Self::Stopped => "Stopped",
             Self::CheckingEncoders => "Checking encoders",
             Self::StartUnavailable => "Start unavailable",
             Self::Finishing => "Finishing current job",
@@ -110,7 +108,7 @@ impl SchedulerStatus {
         match self {
             Self::Idle => palette.faint(),
             Self::Running => palette.status_positive,
-            Self::Stopped | Self::StartUnavailable => palette.status_negative,
+            Self::StartUnavailable => palette.status_negative,
             Self::CheckingEncoders | Self::Finishing | Self::Cancelling => palette.status_pending,
         }
     }
@@ -181,12 +179,10 @@ impl Controls {
                 QueueRunState::Stopped => (
                     start_label,
                     (unfinished && start_blocker.is_none()).then_some(QueueAction::Start),
-                    if !unfinished {
-                        SchedulerStatus::Idle
-                    } else if start_blocker.is_some() {
+                    if unfinished && start_blocker.is_some() {
                         SchedulerStatus::StartUnavailable
                     } else {
-                        SchedulerStatus::Stopped
+                        SchedulerStatus::Idle
                     },
                 ),
             }
@@ -223,19 +219,7 @@ pub(crate) enum WaitingAction {
 
 #[cfg(any(windows, test))]
 impl WaitingAction {
-    #[cfg(test)]
     pub(crate) const ALL: [Self; 5] = [
-        Self::Earlier,
-        Self::Later,
-        Self::Edit,
-        Self::Duplicate,
-        Self::Remove,
-    ];
-    #[cfg(windows)]
-    pub(crate) const VISIBLE: [Self; 4] =
-        [Self::Earlier, Self::Later, Self::Duplicate, Self::Remove];
-    #[cfg(windows)]
-    pub(crate) const PENDING: [Self; 5] = [
         Self::Earlier,
         Self::Later,
         Self::Edit,
@@ -267,9 +251,8 @@ impl WaitingAction {
         Some(match self {
             Self::Earlier => QueueAction::MoveEarlier(id),
             Self::Later => QueueAction::MoveLater(id),
-            Self::Edit => QueueAction::Edit(id),
             Self::Remove => QueueAction::Remove(id),
-            Self::Duplicate => return None,
+            Self::Edit | Self::Duplicate => return None,
         })
     }
 }
@@ -279,46 +262,23 @@ impl WaitingAction {
 pub(crate) struct WaitingControls {
     pub index: usize,
     count: usize,
-    pub edit_blocked: Option<&'static str>,
-}
-
-#[cfg(any(windows, test))]
-fn edit_unavailable(queue: &MediaQueue) -> Option<&'static str> {
-    if !queue.can_edit() {
-        return Some(match queue.run_state() {
-            QueueRunState::Running => {
-                "Stop the queue and wait for any active job to finish before editing."
-            }
-            QueueRunState::StoppingAfterCurrent | QueueRunState::Stopped => {
-                "Wait for the active job to settle before editing."
-            }
-        });
-    }
-    None
 }
 
 #[cfg(any(windows, test))]
 impl WaitingControls {
-    fn at(queue: &MediaQueue, index: usize, count: usize) -> Self {
-        let edit_blocked = edit_unavailable(queue);
-        Self {
-            index,
-            count,
-            edit_blocked,
-        }
-    }
-
     pub(crate) fn for_job(queue: &MediaQueue, id: JobId) -> Option<Self> {
         let index = queue.waiting_jobs().position(|job| job.id() == id)?;
-        Some(Self::at(queue, index, queue.waiting_jobs().count()))
+        Some(Self {
+            index,
+            count: queue.waiting_jobs().count(),
+        })
     }
 
     pub(crate) fn allows(self, action: WaitingAction) -> bool {
         match action {
             WaitingAction::Earlier => self.index > 0,
             WaitingAction::Later => self.index + 1 < self.count,
-            WaitingAction::Edit => self.edit_blocked.is_none(),
-            WaitingAction::Duplicate | WaitingAction::Remove => true,
+            WaitingAction::Edit | WaitingAction::Duplicate | WaitingAction::Remove => true,
         }
     }
 }
@@ -637,7 +597,7 @@ mod view {
         let icon_width = Button::new("measure-queue-icon", "Move up", Tone::Standard)
             .minimum_height()
             + ui_px(M.compact);
-        let waiting_width = icon_width * WaitingAction::PENDING.len() as f32;
+        let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
         let active_width = measure_actions(&["Cancel job"])
             + ["Processing", "Finalizing output", "Cancelling job"]
                 .into_iter()
@@ -724,7 +684,7 @@ mod view {
                                         .children(active_cancel.take()),
                                     Section::Waiting => waiting_actions(
                                         job,
-                                        WaitingControls::at(queue, index, count),
+                                        WaitingControls { index, count },
                                         palette,
                                         window,
                                         &mut waiting_action,
@@ -842,7 +802,7 @@ mod view {
                                     .iter()
                                     .enumerate()
                                     .map(|(index, entry)| {
-                                        let actions = WaitingAction::PENDING.map(|action| {
+                                        let actions = WaitingAction::ALL.map(|action| {
                                             let mut button = Button::new(
                                                 (action.pending_label_id(), entry.id.get()),
                                                 action.label(),
@@ -970,7 +930,7 @@ mod view {
         let id = job.id();
         let name = file_name(job.operation().input());
         let output = destination(job).to_string_lossy();
-        let buttons = WaitingAction::VISIBLE.map(|action| {
+        let buttons = WaitingAction::ALL.map(|action| {
             let mut button =
                 Button::new((action.label(), id.get()), action.label(), Tone::Standard);
             let focus = if controls.allows(action) {
@@ -988,14 +948,11 @@ mod view {
                 job.operation().display_name()
             ));
             let description = if action == WaitingAction::Edit {
-                controls
-                    .edit_blocked
-                    .map(|reason| format!("{reason} Destination: {output}"))
+                format!("Edit this job for the next start. Destination: {output}")
             } else {
-                None
+                format!("Destination: {output}")
             };
-            element = element
-                .aria_description(description.unwrap_or_else(|| format!("Destination: {output}")));
+            element = element.aria_description(description);
             if let Some(focus) = focus {
                 element = element.track_focus(&focus);
             }

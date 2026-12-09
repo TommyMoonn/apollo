@@ -117,6 +117,42 @@ impl QueueWorkflow {
         self.entries.move_pending(id, earlier)
     }
 
+    /// The foreground owner performs withdrawal and draft publication in one action.
+    fn withdraw_waiting(
+        &mut self,
+        id: JobId,
+        session_id: u64,
+    ) -> Result<entries::QueueEntryId, String> {
+        let job = self
+            .scheduler
+            .waiting_jobs()
+            .find(|job| job.id() == id)
+            .ok_or("This job is no longer waiting.")?;
+        if self.entries.entry_for_job(id).is_some() {
+            return self
+                .entries
+                .withdraw_waiting(&mut self.scheduler, id)
+                .ok_or_else(|| "This job is no longer waiting.".into());
+        }
+        // Batch and retry requests may not have a pre-admission entry. Reconstruct
+        // their draft before removing the scheduler record, so allocation failure
+        // cannot discard an admitted job.
+        let identity = job.source_identity().clone();
+        let mut editor = OperationEditorState::new(
+            session_id,
+            Some(identity.clone()),
+            job.media().clone(),
+            Operation::from(job.operation()),
+        );
+        editor.hydrate(job.operation());
+        let entry = self.entries.insert_ready(identity, editor)?;
+        if !self.scheduler.remove_waiting(id) {
+            self.entries.remove_pending(entry);
+            return Err("This job is no longer waiting.".into());
+        }
+        Ok(entry)
+    }
+
     pub(crate) fn duplicate_waiting(
         &mut self,
         target: WaitingTarget,
@@ -159,6 +195,20 @@ impl QueueWorkflow {
 
 #[cfg(any(windows, test))]
 impl Application {
+    pub(crate) fn open_waiting_job(&mut self, id: JobId) -> bool {
+        if self.is_closing() || self.queue_origin().is_none() {
+            return false;
+        }
+        let session = self.source.allocate_session_id();
+        match self.queue.withdraw_waiting(id, session) {
+            Ok(entry) => self.open_queue_entry(entry),
+            Err(error) => {
+                self.queue_action_error = Some(error);
+                false
+            }
+        }
+    }
+
     pub(crate) fn duplicate_waiting(&mut self, target: WaitingTarget) -> bool {
         if self.is_closing() || self.queue_origin().is_none() {
             return false;

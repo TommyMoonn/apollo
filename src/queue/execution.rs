@@ -1891,7 +1891,6 @@ mod tests {
         let tools = tools(&directory);
         let stopped = WaitingControls::for_job(&queue, first).unwrap();
         assert!(stopped.allows(Action::Edit));
-        assert!(stopped.edit_blocked.is_none());
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
         assert_eq!(queue.active_job(), Some(active));
         assert!(WaitingControls::for_job(&queue, active).is_none());
@@ -1899,18 +1898,12 @@ mod tests {
         let first_controls = WaitingControls::for_job(&queue, first).unwrap();
         assert_eq!(
             Action::ALL.map(|action| first_controls.allows(action)),
-            [false, true, false, true, true]
-        );
-        assert!(
-            first_controls
-                .edit_blocked
-                .unwrap()
-                .contains("Stop the queue")
+            [false, true, true, true, true]
         );
         let third_controls = WaitingControls::for_job(&queue, third).unwrap();
         assert_eq!(
             Action::ALL.map(|action| third_controls.allows(action)),
-            [true, false, false, true, true]
+            [true, false, true, true, true]
         );
         assert!(queue.move_waiting(third, WaitingJobMove::Earlier).unwrap());
         assert_eq!(
@@ -1948,9 +1941,7 @@ mod tests {
         assert!(
             WaitingControls::for_job(&queue, second)
                 .unwrap()
-                .edit_blocked
-                .unwrap()
-                .contains("settle before editing")
+                .allows(Action::Edit)
         );
         handle.set_state(MediaProcessState::Cancelled);
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
@@ -1960,7 +1951,6 @@ mod tests {
             Action::ALL.map(|action| remaining.allows(action)),
             [false, false, true, true, true]
         );
-        assert!(remaining.edit_blocked.is_none());
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
         assert_eq!(queue.active_job(), Some(second));
         assert_eq!(launched, [active, second]);
@@ -2118,6 +2108,191 @@ mod tests {
     }
 
     #[test]
+    fn edit_withdraws_only_waiting_jobs_and_requires_a_new_start() {
+        use crate::{
+            app::{
+                Application, NavigationState, Operation, QueueAction, ShellOrigin,
+                discovery::{MediaToolsDiscovery, MediaToolsState},
+                editor::OperationEditorState,
+                queue::QueueEffect,
+            },
+            ui::queue::{Controls, SchedulerStatus},
+            upscale::draft::UpscaleEncoderCapabilities,
+        };
+        let directory = TestDirectory::new("withdraw-waiting-edit");
+        let (identity, source) = media(&directory, "source.mkv");
+        let tools = tools(&directory);
+        let mut app = Application::default();
+        app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools.clone()));
+        let make_entry = |app: &mut Application, name: &str| {
+            let session = app.source.allocate_session_id();
+            let mut editor = OperationEditorState::new(
+                session,
+                Some(identity.clone()),
+                source.clone(),
+                Operation::Remux,
+            );
+            editor
+                .remux
+                .set_custom_output_path(directory.path().join(name));
+            app.queue
+                .entries
+                .insert_ready(identity.clone(), editor)
+                .unwrap()
+        };
+        let active_entry = make_entry(&mut app, "active.mkv");
+        let edited_entry = make_entry(&mut app, "edited.mkv");
+        let next_entry = make_entry(&mut app, "next.mkv");
+        let original_editor = app.queue.entry_editor(edited_entry).unwrap().clone();
+        let admitted = app
+            .queue
+            .admit_pending(Some(UpscaleEncoderCapabilities::Checking))
+            .unwrap();
+        let active = admitted[0].1;
+        let edited = admitted[1].1;
+        let next = admitted[2].1;
+        assert_eq!(
+            admitted.iter().map(|(entry, _)| *entry).collect::<Vec<_>>(),
+            [active_entry, edited_entry, next_entry]
+        );
+        // A retained request without a mapped entry (e.g. a retry) also has an edit path.
+        let retained_request = remux(&source, directory.path().join("retained.mkv"));
+        let retained = app
+            .queue
+            .enqueue(&identity, &source, retained_request.clone())
+            .unwrap();
+        let first_process = FakeProcessControl::running();
+        let second_process = FakeProcessControl::running();
+        let mut launches = Vec::new();
+        let mut launcher = |id, _| {
+            launches.push(id);
+            Ok(if id == active {
+                first_process.clone()
+            } else {
+                second_process.clone()
+            })
+        };
+        assert!(
+            app.queue
+                .scheduler_mut()
+                .start_with_launcher(&tools, true, &mut launcher)
+        );
+        app.show_queue(ShellOrigin::NoSource);
+        let active_snapshot = app.queue.scheduler().jobs()[0].clone();
+        assert!(!app.open_waiting_job(active));
+        assert!(app.queue.entry_editor_mut(active_entry).is_none());
+        assert!(app.open_waiting_job(edited));
+        assert_eq!(app.source_entry, Some(edited_entry));
+        assert_eq!(app.source_workspace_editor(), Some(&original_editor));
+        assert_eq!(
+            app.navigation(),
+            NavigationState::SourceWorkspace {
+                active_operation: Operation::Remux
+            }
+        );
+        assert_eq!(app.queue.scheduler().run_state(), QueueRunState::Running);
+        assert_eq!(app.queue.scheduler().jobs()[0], active_snapshot);
+        assert!(app.queue.entries.entry_for_job(edited).is_none());
+        assert_eq!(
+            app.queue.entries.pending_ids().collect::<Vec<_>>(),
+            [edited_entry]
+        );
+        assert_eq!(app.unfinished_work_count(), 4);
+        let changed_output = directory.path().join("changed.mkv");
+        app.source_workspace_editor_mut()
+            .unwrap()
+            .remux
+            .set_custom_output_path(changed_output.clone());
+        assert!(matches!(
+            app.queue_action(QueueAction::Start, || panic!("run already active")),
+            QueueEffect::Handled(false)
+        ));
+        assert_eq!(app.queue.scheduler().jobs()[0], active_snapshot);
+        app.close_source();
+        assert_eq!(app.queue_origin(), Some(ShellOrigin::NoSource));
+        assert!(!app.open_waiting_job(edited)); // A second stale click must not duplicate the draft.
+
+        fs::write(
+            app.queue.scheduler().temporary_output_path().unwrap(),
+            b"published",
+        )
+        .unwrap();
+        first_process.set_state(MediaProcessState::Completed);
+        app.queue
+            .scheduler_mut()
+            .poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(app.queue.scheduler().active_job(), Some(next));
+        let next_snapshot = app
+            .queue
+            .scheduler()
+            .jobs()
+            .iter()
+            .find(|job| job.id() == next)
+            .unwrap()
+            .clone();
+        assert!(!app.open_waiting_job(next)); // Advancement won the edit/start race.
+        assert!(!app.open_waiting_job(active)); // Terminal records are immutable too.
+        assert_eq!(
+            app.queue
+                .scheduler()
+                .jobs()
+                .iter()
+                .find(|job| job.id() == next),
+            Some(&next_snapshot)
+        );
+        assert!(app.queue.scheduler_mut().stop_after_current());
+        assert!(app.open_waiting_job(retained));
+        let retained_entry = app.source_entry.unwrap();
+        assert_eq!(
+            app.source_workspace_editor()
+                .unwrap()
+                .validated_request(None),
+            Some(retained_request)
+        );
+        assert_eq!(
+            app.queue.scheduler().run_state(),
+            QueueRunState::StoppingAfterCurrent
+        );
+        app.close_source();
+        fs::write(
+            app.queue.scheduler().temporary_output_path().unwrap(),
+            b"published",
+        )
+        .unwrap();
+        second_process.set_state(MediaProcessState::Completed);
+        app.queue
+            .scheduler_mut()
+            .poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(launches, [active, next]);
+        assert_eq!(app.queue.scheduler().run_state(), QueueRunState::Stopped);
+        assert_eq!(app.queue.scheduler().jobs().len(), 2);
+        assert_eq!(
+            app.queue.entries.pending_ids().collect::<Vec<_>>(),
+            [edited_entry, retained_entry]
+        );
+        assert_eq!(Controls::for_app(&app).status, SchedulerStatus::Idle);
+        let readmitted = app
+            .queue
+            .admit_pending(Some(UpscaleEncoderCapabilities::Checking))
+            .unwrap();
+        assert_eq!(readmitted.len(), 2);
+        assert_eq!(readmitted[0].0, edited_entry);
+        assert_ne!(readmitted[0].1, edited);
+        assert_eq!(
+            app.queue
+                .scheduler()
+                .waiting_jobs()
+                .next()
+                .unwrap()
+                .operation()
+                .output(),
+            changed_output
+        );
+        assert_eq!(app.queue.scheduler().run_state(), QueueRunState::Stopped);
+        assert!(source.path.exists());
+    }
+
+    #[test]
     fn scheduler_controls_follow_owned_job_across_cancel_stop_and_restart() {
         use crate::{
             app::QueueAction,
@@ -2148,7 +2323,7 @@ mod tests {
         let mut launcher = |_, _| Ok(processes.pop_front().expect("one launch per job"));
         let tools = tools(&directory);
         let controls = |queue: &MediaQueue| Controls::new(queue, 0, None);
-        assert_eq!(controls(&queue).status, SchedulerStatus::Stopped);
+        assert_eq!(controls(&queue).status, SchedulerStatus::Idle);
         assert!(controls(&queue).allows(QueueAction::Start, None));
         assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
         assert_eq!(
@@ -2191,7 +2366,7 @@ mod tests {
         );
         first_handle.set_state(MediaProcessState::Cancelled);
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
-        assert_eq!(controls(&queue).status, SchedulerStatus::Stopped);
+        assert_eq!(controls(&queue).status, SchedulerStatus::Idle);
         assert!(controls(&queue).allows(QueueAction::Start, None));
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
         assert!(job_progress(&queue, first_id).is_none());

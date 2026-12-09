@@ -888,13 +888,8 @@ impl ApolloRoot {
             return;
         };
         if !controls.allows(action) {
-            self.core.queue_action_error = Some(
-                controls
-                    .edit_blocked
-                    .filter(|_| action == WaitingAction::Edit)
-                    .unwrap_or("The waiting order has changed. Choose an available move.")
-                    .into(),
-            );
+            self.core.queue_action_error =
+                Some("The waiting order has changed. Choose an available move.".into());
             self.focus_waiting_after(id, controls.index, action, window, cx);
             cx.notify();
             return;
@@ -912,6 +907,20 @@ impl ApolloRoot {
             cx.notify();
             return;
         }
+        if action == WaitingAction::Edit {
+            if self.core.open_waiting_job(id) {
+                if let Some(entry) = self.core.source_workspace_entry_id() {
+                    self.pending_entry_focus
+                        .entry((entry, WaitingAction::Edit))
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
+                }
+                self.invalidate_drag();
+                self.resume_frame_position(cx);
+                window.focus(&self.focus, cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(command) = action.command(id) else {
             return;
         };
@@ -919,16 +928,6 @@ impl ApolloRoot {
         match self.core.queue_action(command, || progress.begin()) {
             QueueEffect::Handled(true) => {
                 self.focus_waiting_after(id, controls.index, action, window, cx)
-            }
-            QueueEffect::Edit(id, origin) => {
-                if let Some(edit) = self.core.prepare_queue_edit(id, origin) {
-                    self.core.activate_queue_edit(edit, origin);
-                    self.resume_frame_position(cx);
-                    self.invalidate_drag();
-                    window.focus(&self.focus, cx);
-                } else {
-                    self.core.queue_action_error = Some("The job can no longer be edited.".into());
-                }
             }
             _ => {
                 self.core.queue_action_error.get_or_insert_with(|| {
@@ -5368,7 +5367,7 @@ impl Render for ApolloRoot {
                     .collect();
                 self.waiting_focus.retain(|(id, _), _| ids.contains(id));
                 for id in ids {
-                    for action in WaitingAction::VISIBLE {
+                    for action in WaitingAction::ALL {
                         self.waiting_focus
                             .entry((id, action))
                             .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
@@ -5411,7 +5410,7 @@ impl Render for ApolloRoot {
                 self.pending_entry_focus
                     .retain(|(id, _), _| pending_entry_ids.contains(id));
                 for entry in &pending_entries {
-                    for action in WaitingAction::PENDING {
+                    for action in WaitingAction::ALL {
                         self.pending_entry_focus
                             .entry((entry.id, action))
                             .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));

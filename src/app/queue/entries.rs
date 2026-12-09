@@ -289,6 +289,24 @@ impl QueueEntries {
             .map(|entry| entry.id)
     }
 
+    /// Withdraw a mapped waiting request before releasing its original draft.
+    #[cfg(any(windows, test))]
+    pub(super) fn withdraw_waiting(
+        &mut self,
+        scheduler: &mut MediaQueue,
+        job: JobId,
+    ) -> Option<QueueEntryId> {
+        let id = self.entry_for_job(job)?;
+        let EntryState::Draft { admitted, .. } = &mut self.entry_mut(id)?.state else {
+            return None;
+        };
+        if !scheduler.remove_waiting(job) {
+            return None;
+        }
+        *admitted = None;
+        Some(id)
+    }
+
     /// Scheduler records own execution and history. Keep the source editor read-only until
     /// its scheduler record is cleared so the workspace can continue showing the source.
     pub(super) fn reconcile_scheduler(&mut self, scheduler: &MediaQueue) {
