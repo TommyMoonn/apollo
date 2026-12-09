@@ -26,7 +26,7 @@ use gpui::{
 
 use crate::app::{
     Application, NavigationState, Operation, QueueAction, background, discovery::MediaToolsState,
-    queue::QueueEffect,
+    queue::QueueEffect, queue::entries::QueueEntryId,
 };
 use crate::media::container::MediaContainer;
 use crate::progress_wake::MediaProgressWakeOwner;
@@ -73,12 +73,21 @@ enum LandingContent {
     Ready,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceContent {
+    Inspecting,
+    Failed,
+    Unavailable,
+    ToolsUnavailable,
+    Ready,
+}
+
 /// Only visible presentation changes trigger a new entrance. Return-origin
 /// revisions and background progress do not change the visible page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SurfaceKey {
     Landing(LandingContent, bool),
-    Operation(Operation, bool),
+    Operation(Operation, WorkspaceContent),
     Queue,
     Settings,
     QueueEdit,
@@ -93,7 +102,18 @@ impl SurfaceKey {
                 Self::Landing(landing_content(core), core.source.error().is_some())
             }
             NavigationState::SourceWorkspace { active_operation } => {
-                Self::Operation(active_operation, core.discovery.ready().is_some())
+                let content = if core.source_workspace_is_inspecting() {
+                    WorkspaceContent::Inspecting
+                } else if core.source_workspace_error().is_some() {
+                    WorkspaceContent::Failed
+                } else if core.source_workspace_media().is_none() {
+                    WorkspaceContent::Unavailable
+                } else if core.discovery.ready().is_none() {
+                    WorkspaceContent::ToolsUnavailable
+                } else {
+                    WorkspaceContent::Ready
+                };
+                Self::Operation(active_operation, content)
             }
             NavigationState::Queue { .. } => Self::Queue,
             NavigationState::Settings { .. } => Self::Settings,
@@ -236,6 +256,7 @@ struct ApolloRoot {
     batch_add_focus: FocusHandle,
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
+    pending_entry_focus: HashMap<QueueEntryId, FocusHandle>,
     expanded_failure: Option<JobId>,
     finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
@@ -631,6 +652,7 @@ impl ApolloRoot {
             batch_add_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             waiting_focus: HashMap::new(),
             finished_focus: HashMap::new(),
+            pending_entry_focus: HashMap::new(),
             expanded_failure: None,
             finished_error: None,
             exit: ExitState::Open,
@@ -704,6 +726,69 @@ impl ApolloRoot {
                 NavigationState::NoSource | NavigationState::SourceWorkspace { .. }
             )
             && self.core.can_accept_source_paths()
+    }
+
+    fn render_open_button(
+        &self,
+        has_source: bool,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut open = Button::new(
+            "open-files",
+            if has_source {
+                "Change file"
+            } else {
+                "Open files"
+            },
+            Tone::Standard,
+        );
+        open.alternate_labels = &["Open files", "Change file"];
+        if self.file_dialog.is_pending() && !self.browse_pending {
+            open.state = ActionState::Busy;
+        } else if self.can_open_files() {
+            open.state = ActionState::Enabled(self.shortcut_click(
+                Command::OpenFiles,
+                cx,
+                |root, window, cx| {
+                    if !root.can_open_files() {
+                        return;
+                    }
+                    window.focus(&root.open_focus, cx);
+                    root.start_file_dialog(
+                        FileDialogRequest::OpenSources {
+                            initial_directory: None,
+                            target: DialogTarget::BatchInput,
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ));
+        }
+        let open = open.render(palette, window);
+        if self.can_open_files() {
+            open.track_focus(&self.open_focus)
+        } else {
+            open
+        }
+    }
+
+    fn render_close_source_button(
+        &self,
+        label: &'static str,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut close = Button::new("close-source", label, Tone::Quiet);
+        if self.exit == ExitState::Open && !self.file_dialog.is_pending() {
+            close.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.close_source(window, cx);
+            })));
+        }
+        close.render_icon(components::IconRole::Back, palette, window)
     }
 
     fn can_append_batch_files(&self) -> bool {
@@ -1063,10 +1148,18 @@ impl ApolloRoot {
         {
             return;
         }
+        let entry_id = self.core.source_workspace_entry_id();
+        let returns_to_queue = self.core.source_workspace_return_to().is_some();
         self.core.close_source();
         self.resume_frame_position(cx);
         self.invalidate_drag();
-        window.focus(&self.focus, cx);
+        if returns_to_queue
+            && let Some(focus) = entry_id.and_then(|id| self.pending_entry_focus.get(&id))
+        {
+            window.focus(focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -1139,6 +1232,15 @@ impl ApolloRoot {
             && self.shortcut_edit.is_none()
             && !self.queue_cancel_confirming
             && !self.file_dialog.is_pending()
+    }
+
+    fn operation_editing_enabled(&self) -> bool {
+        self.can_navigate()
+            && match self.core.navigation() {
+                NavigationState::SourceWorkspace { .. } => self.core.source_workspace_is_editable(),
+                NavigationState::QueueEdit { .. } | NavigationState::BatchEdit => true,
+                _ => false,
+            }
     }
 
     fn navigate(
@@ -1435,7 +1537,7 @@ impl ApolloRoot {
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return components::inline_message("The source is no longer available.", palette);
         };
-        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let enabled = self.operation_editing_enabled();
         let controls = self
             .mixer_controls
             .as_ref()
@@ -1582,9 +1684,7 @@ impl ApolloRoot {
         let Some((session, media, draft)) = self.core.audio_extract_context() else {
             return div();
         };
-        let enabled = self.can_navigate()
-            && !self.core.source.is_inspecting()
-            && !self.output_composing(session, cx);
+        let enabled = self.operation_editing_enabled() && !self.output_composing(session, cx);
         let selected = draft.selected_stream_index();
         let presentation = super::audio_extract::AudioExtractPresentation::new(media);
         div()
@@ -1654,7 +1754,7 @@ impl ApolloRoot {
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return div();
         };
-        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let enabled = self.operation_editing_enabled();
         let on = draft.normalization_enabled();
         let targets = draft.normalization_targets();
         let toggle = components::toggle_switch(
@@ -1782,7 +1882,7 @@ impl ApolloRoot {
                 false,
             );
         };
-        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let enabled = self.operation_editing_enabled();
         let shared = self.core.shared_defaults_editor().is_some();
         let target = draft.target();
         let custom = UpscaleTarget::Custom {
@@ -1847,7 +1947,7 @@ impl ApolloRoot {
                 let subscriptions = std::array::from_fn(|index| {
                     cx.subscribe(&inputs[index], move |root, _, change: &Changed, cx| {
                         if !root.can_navigate()
-                            || root.core.source.is_inspecting()
+                            || !root.operation_editing_enabled()
                             || !root.core.upscale_context().is_some_and(|(id, _, draft)| {
                                 id == session && draft.target().is_custom()
                             })
@@ -2014,7 +2114,7 @@ impl ApolloRoot {
         } else {
             encoding_format_error(media, codec, selection, &state)
         };
-        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let enabled = self.operation_editing_enabled();
 
         let recommendation = if shared {
             None
@@ -2098,7 +2198,7 @@ impl ApolloRoot {
                 let input = cx.new(|cx| TextInput::new_labeled(value.clone(), &label, cx));
                 let subscription = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
                     if !root.can_navigate()
-                        || root.core.source.is_inspecting()
+                        || !root.operation_editing_enabled()
                         || !root
                             .core
                             .upscale_context()
@@ -2335,7 +2435,7 @@ impl ApolloRoot {
             video.width.unwrap_or(640).max(1),
             video.height.unwrap_or(360).max(1),
         );
-        let enabled = self.can_navigate() && !self.core.source.is_inspecting();
+        let enabled = self.can_navigate() && !self.core.source_workspace_is_inspecting();
         let stepping = editor.pending_step.is_some();
         let playing = self.core.frame_work.playback_active();
         let playback_error = editor.playback_error.clone();
@@ -2870,6 +2970,7 @@ impl ApolloRoot {
             let format_subscription =
                 cx.subscribe(&format, move |root, _, change: &Selected, cx| {
                     if !root.can_navigate()
+                        || !root.operation_editing_enabled()
                         || root.operation_session(operation) != Some(session)
                         || root.output_composing(session, cx)
                     {
@@ -3153,7 +3254,7 @@ impl ApolloRoot {
             remux::{RemuxPresentation, remux_ready_feedback},
             text_input::{Changed, TextInput},
         };
-        use crate::app::{dialogs::OutputDraft, queue::QueueSubmission};
+        use crate::app::dialogs::OutputDraft;
         let batch_editing = self.core.navigation() == NavigationState::BatchEdit;
         let editing =
             batch_editing || matches!(self.core.navigation(), NavigationState::QueueEdit { .. });
@@ -3306,9 +3407,7 @@ impl ApolloRoot {
             &video_extensions
         };
         let extension = extensions[format_index];
-        let enabled = self.can_navigate()
-            && !self.core.source.is_inspecting()
-            && self.core.discovery.ready().is_some();
+        let enabled = self.operation_editing_enabled() && self.core.discovery.ready().is_some();
         if self
             .output_controls
             .as_ref()
@@ -3316,7 +3415,7 @@ impl ApolloRoot {
         {
             let input = cx.new(|cx| TextInput::new(stem.clone(), cx));
             let subscription = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
-                if !root.can_navigate() {
+                if !root.operation_editing_enabled() {
                     return;
                 }
                 match operation {
@@ -3384,7 +3483,7 @@ impl ApolloRoot {
         } else if actions_enabled {
             browse.state =
                 ActionState::Enabled(Box::new(cx.listener(move |root, event, window, cx| {
-                    if !root.can_navigate() || root.core.source.is_inspecting() {
+                    if !root.operation_editing_enabled() {
                         return;
                     }
                     if root.output_composing(session, cx) {
@@ -3499,7 +3598,13 @@ impl ApolloRoot {
                     ),
                     palette,
                 )
-            }));
+            }))
+            .children(
+                self.core
+                    .queue_action_error
+                    .as_ref()
+                    .map(|error| components::inline_message(error.clone(), palette)),
+            );
         let ready = actions_enabled
             && valid
             && (operation != Operation::VideoUpscale || self.upscale_fields_valid(session, cx))
@@ -3579,10 +3684,6 @@ impl ApolloRoot {
             }
             actions.extend([cancel.render(palette, window), save.render(palette, window)]);
         } else {
-            let process_now = self.core.process_now_allowed();
-            let reserve_capture = operation == Operation::FrameCapture
-                && self.core.frame_work.copy_active()
-                && self.core.queue.scheduler().pending_count() == 0;
             if operation == Operation::FrameCapture {
                 use crate::app::frame_capture::FrameCopyStatus;
                 let status = self
@@ -3601,7 +3702,8 @@ impl ApolloRoot {
                 );
                 copy.alternate_labels = &["Copy frame", "Copied"];
                 if !self.core.frame_work.copy_active()
-                    && enabled
+                    && self.can_navigate()
+                    && !self.core.source_workspace_is_inspecting()
                     && self.frame_position_committed(session, cx)
                     && self.core.frame_copy_allowed(session)
                 {
@@ -3630,36 +3732,10 @@ impl ApolloRoot {
                         }),
                 );
             }
-            let mut add = Button::new(
-                "add-to-queue",
-                if self.core.queue_confirmation == Some(operation) {
-                    super::ADDED_TO_QUEUE_LABEL
-                } else {
-                    super::ADD_TO_QUEUE_LABEL
-                },
-                if process_now || reserve_capture {
-                    Tone::Standard
-                } else {
-                    Tone::Primary
-                },
-            );
-            add.alternate_labels = &[super::ADD_TO_QUEUE_LABEL, super::ADDED_TO_QUEUE_LABEL];
-            if ready {
-                add.state = ActionState::Enabled(self.shortcut_click(
-                    Command::AddToQueue,
-                    cx,
-                    move |root, window, cx| {
-                        root.submit_operation(
-                            operation,
-                            session,
-                            QueueSubmission::AddToQueue,
-                            window,
-                            cx,
-                        )
-                    },
-                ));
-            }
-            if process_now || reserve_capture {
+            if let Some(entry_id) = self.core.source_workspace_entry_id()
+                && self.core.source_workspace_is_editable()
+            {
+                let can_process_now = self.core.source_entry_process_now_allowed(entry_id);
                 let mut process = Button::new(
                     "process-now",
                     if operation == Operation::FrameCapture {
@@ -3669,24 +3745,29 @@ impl ApolloRoot {
                     },
                     Tone::Primary,
                 );
-                if ready && process_now {
+                if ready && can_process_now {
                     process.state = ActionState::Enabled(self.shortcut_click(
                         Command::ProcessNow,
                         cx,
                         move |root, window, cx| {
-                            root.submit_operation(
-                                operation,
-                                session,
-                                QueueSubmission::ProcessNow,
-                                window,
-                                cx,
-                            )
+                            root.start_source_workspace(operation, session, window, cx)
                         },
                     ));
                 }
-                actions.push(process.render(palette, window));
+                let process = process.render(palette, window);
+                let tooltip = if !ready {
+                    Some("Complete the operation settings before processing.")
+                } else if !can_process_now {
+                    Some("Process now is available when the scheduler is idle.")
+                } else {
+                    None
+                };
+                actions.push(if let Some(tooltip) = tooltip {
+                    components::with_tooltip(process, tooltip, palette)
+                } else {
+                    process
+                });
             }
-            actions.push(add.render(palette, window));
         }
         (body, components::action_bar(palette, actions))
     }
@@ -3757,30 +3838,45 @@ impl ApolloRoot {
             .is_some_and(|field| field.session == session && field.input.read(cx).composing())
     }
 
-    fn submit_operation(
+    fn start_source_workspace(
         &mut self,
         operation: Operation,
         session: u64,
-        submission: crate::app::queue::QueueSubmission,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_navigate()
+            || self.core.source_entry.is_none()
+            || !self.core.source_workspace_is_editable()
+            || !self
+                .core
+                .source_workspace_entry_id()
+                .is_some_and(|id| self.core.source_entry_process_now_allowed(id))
+            || self.operation_session(operation) != Some(session)
             || self.output_composing(session, cx)
             || (operation == Operation::VideoUpscale && !self.upscale_fields_valid(session, cx))
             || (operation == Operation::FrameCapture && !self.frame_fields_ready(session, cx))
         {
             return;
         }
+        let Some(entry_id) = self.core.source_workspace_entry_id() else {
+            return;
+        };
+        self.core.queue_action_error = None;
         let progress = &mut self.progress_wake;
-        if self
+        let admitted = self
             .core
-            .submit_operation(operation, session, submission, || progress.begin())
-            && submission == crate::app::queue::QueueSubmission::ProcessNow
-        {
-            self.invalidate_drag();
-            self.resume_frame_position(cx);
-            window.focus(&self.queue_back_focus, cx);
+            .process_source_entry_now(entry_id, || progress.begin());
+        if admitted {
+            let queue_action_error = self.core.queue_action_error.take();
+            if self.core.enter_queue() {
+                self.core.queue_action_error = queue_action_error;
+                self.invalidate_drag();
+                self.resume_frame_position(cx);
+                window.focus(&self.queue_back_focus, cx);
+            } else {
+                self.core.queue_action_error = queue_action_error;
+            }
         }
         cx.notify();
     }
@@ -4646,7 +4742,7 @@ impl Render for ApolloRoot {
             self.mixer_controls = None;
         }
         if self.upscale_controls.as_ref().is_some_and(|controls| {
-            self.core.source.session_id() != Some(controls.session)
+            self.core.source_workspace_session_id() != Some(controls.session)
                 && self.core.upscale_context().map(|context| context.0) != Some(controls.session)
         }) {
             self.upscale_controls = None;
@@ -4661,7 +4757,7 @@ impl Render for ApolloRoot {
             self.upscale_encoding_controls = None;
         }
         if self.upscale_quality.as_ref().is_some_and(|field| {
-            self.core.source.session_id() != Some(field.session)
+            self.core.source_workspace_session_id() != Some(field.session)
                 && self.core.upscale_context().map(|context| context.0) != Some(field.session)
         }) {
             self.upscale_quality = None;
@@ -4673,48 +4769,7 @@ impl Render for ApolloRoot {
             self.core.navigation(),
             NavigationState::SourceWorkspace { .. }
         );
-        let inspecting = self.core.source.is_inspecting();
-        let mut open = Button::new(
-            "open-files",
-            if has_source {
-                "Change file"
-            } else {
-                "Open files"
-            },
-            Tone::Standard,
-        );
-        open.alternate_labels = &["Open files", "Change file"];
-        if (self.file_dialog.is_pending() && !self.browse_pending) || (has_source && inspecting) {
-            open.state = ActionState::Busy;
-        } else if self.can_open_files() {
-            open.state = ActionState::Enabled(self.shortcut_click(
-                Command::OpenFiles,
-                cx,
-                |root, window, cx| {
-                    if !root.can_open_files() {
-                        return;
-                    }
-                    window.focus(&root.open_focus, cx);
-                    root.start_file_dialog(
-                        FileDialogRequest::OpenSources {
-                            initial_directory: None,
-                            target: DialogTarget::BatchInput,
-                        },
-                        window,
-                        cx,
-                    );
-                },
-            ));
-        }
-        let open = open.render(palette, window);
-        let open = if self.can_open_files() {
-            open.track_focus(&self.open_focus)
-        } else {
-            open
-        };
-        let queue_count = self.core.queue.scheduler().pending_count()
-            + self.core.queue.pending_entry_count()
-            + usize::from(self.core.source.current().is_some());
+        let queue_count = self.core.unfinished_work_count();
         let queue_label = super::queue_count_label(queue_count);
         let mut queue = Button::new("queue", &queue_label, Tone::Standard);
         queue.alternate_labels = &["Queue", "Queue (99)"];
@@ -4763,10 +4818,13 @@ impl Render for ApolloRoot {
                                 error.message(),
                                 error.guidance().unwrap_or_default()
                             ),
-                            Some(open),
+                            Some(self.render_open_button(has_source, palette, window, cx)),
                             palette,
                         ),
-                        None => file_intake::landing(open, palette),
+                        None => file_intake::landing(
+                            self.render_open_button(has_source, palette, window, cx),
+                            palette,
+                        ),
                     },
                 },
                 div()
@@ -4775,18 +4833,15 @@ impl Render for ApolloRoot {
                     .child(queue.render(palette, window)),
             ),
             NavigationState::SourceWorkspace { active_operation } => {
-                let mut close = Button::new("close-source", "Back to file selection", Tone::Quiet);
-                if self.exit == ExitState::Open && !self.file_dialog.is_pending() {
-                    close.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            root.close_source(window, cx);
-                        })));
-                }
-                let close = close.render_icon(components::IconRole::Back, palette, window);
+                let close_label = if self.core.source_workspace_return_to().is_some() {
+                    "Back to queue"
+                } else {
+                    "Back to file selection"
+                };
                 let selector = components::selector(Operation::ALL.map(|operation| {
                     let mut button =
                         Button::new(operation.label(), operation.label(), Tone::Standard);
-                    if self.can_navigate() {
+                    if self.core.source_workspace_is_editable() {
                         let select = self.shortcut_click(
                             Command::for_operation(operation),
                             cx,
@@ -4800,34 +4855,100 @@ impl Render for ApolloRoot {
                     }
                     self.render_operation_button(button, operation, palette, window)
                 }));
-                let identity = self
-                    .core
-                    .source
-                    .current()
-                    .map(|media| {
-                        let presentation = super::workspace::WorkspacePresentation::with_metadata(
-                            media,
-                            self.core.settings.interface.show_source_metadata,
-                        );
-                        shell::header_row(
-                            Some(close),
-                            presentation.file_name,
-                            TextRole::SectionHeading,
-                            presentation.metadata,
-                            None,
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap(ui_px(M.action_gap))
-                                .child(open)
-                                .child(queue.render(palette, window)),
-                            palette,
-                        )
-                    })
-                    .unwrap_or_else(div);
+                let identity = if let Some(media) = self.core.source_workspace_media() {
+                    let presentation = super::workspace::WorkspacePresentation::with_metadata(
+                        media,
+                        self.core.settings.interface.show_source_metadata,
+                    );
+                    shell::header_row(
+                        Some(self.render_close_source_button(close_label, palette, window, cx)),
+                        presentation.file_name,
+                        TextRole::SectionHeading,
+                        presentation.metadata,
+                        None,
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(ui_px(M.action_gap))
+                            .child(self.render_open_button(has_source, palette, window, cx))
+                            .child(queue.render(palette, window)),
+                        palette,
+                    )
+                } else if let Some(path) = self.core.source_workspace_path() {
+                    let title = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned();
+                    let subtitle = self
+                        .core
+                        .source_workspace_is_inspecting()
+                        .then(|| "Checking file".to_owned());
+                    shell::header_row(
+                        Some(self.render_close_source_button(close_label, palette, window, cx)),
+                        title,
+                        TextRole::SectionHeading,
+                        subtitle,
+                        None,
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(ui_px(M.action_gap))
+                            .child(self.render_open_button(has_source, palette, window, cx))
+                            .child(queue.render(palette, window)),
+                        palette,
+                    )
+                } else {
+                    shell::header_row(
+                        Some(self.render_close_source_button(close_label, palette, window, cx)),
+                        "Source",
+                        TextRole::SectionHeading,
+                        None,
+                        None,
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(ui_px(M.action_gap))
+                            .child(self.render_open_button(has_source, palette, window, cx))
+                            .child(queue.render(palette, window)),
+                        palette,
+                    )
+                };
                 let header = shell::header(identity, Some(selector), palette);
-                if self.core.discovery.ready().is_some() {
+                if self.core.source_workspace_is_inspecting() {
+                    (
+                        header,
+                        components::centered_spinner("source-inspection", "Checking file", palette),
+                        div(),
+                    )
+                } else if let Some(error) = self.core.source_workspace_error() {
+                    (
+                        header,
+                        components::centered_state(
+                            components::StateIcon::Error,
+                            "Could not inspect file",
+                            error,
+                            None,
+                            palette,
+                        ),
+                        div(),
+                    )
+                } else if self.core.source_workspace_media().is_none() {
+                    (
+                        header,
+                        components::centered_state(
+                            components::StateIcon::Error,
+                            "Source unavailable",
+                            "Return to file selection or the queue and choose a source.",
+                            None,
+                            palette,
+                        ),
+                        div(),
+                    )
+                } else if self.core.discovery.ready().is_some() {
                     let (body, actions) =
                         self.operation_form(active_operation, palette, window, cx);
                     (header, body, actions)
@@ -5057,7 +5178,7 @@ impl Render for ApolloRoot {
                     .collect();
                 self.waiting_focus.retain(|(id, _), _| ids.contains(id));
                 for id in ids {
-                    for action in WaitingAction::ALL {
+                    for action in WaitingAction::VISIBLE {
                         self.waiting_focus
                             .entry((id, action))
                             .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
@@ -5091,8 +5212,21 @@ impl Render for ApolloRoot {
                             .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
                     }
                 }
+                let pending_entries = self
+                    .core
+                    .queue
+                    .pending_entry_rows(self.core.discovery.upscale_capabilities());
+                let pending_entry_ids: HashSet<_> =
+                    pending_entries.iter().map(|entry| entry.id).collect();
+                self.pending_entry_focus
+                    .retain(|id, _| pending_entry_ids.contains(id));
+                for entry in &pending_entries {
+                    self.pending_entry_focus
+                        .entry(entry.id)
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
+                }
                 let mut add = Button::new("queue-add-files", "Add files", Tone::Standard);
-                if self.file_dialog.is_pending() || self.core.source.is_inspecting() {
+                if self.file_dialog.is_pending() {
                     add.state = ActionState::Busy;
                 } else if self.can_add_queue_files() {
                     add.state = ActionState::Enabled(self.shortcut_click(
@@ -5129,6 +5263,7 @@ impl Render for ApolloRoot {
                         },
                     ));
                 }
+                let primary = primary.render(palette, window);
                 let active_cancel = scheduler.active_job().map(|id| {
                     let mut cancel =
                         Button::new(("cancel-active", id.get()), "Cancel job", Tone::Standard);
@@ -5197,7 +5332,7 @@ impl Render for ApolloRoot {
                             add,
                             scheduler_actions: components::selector(
                                 (scheduler.pending_count() > 0)
-                                    .then(|| [cancel_queue, primary.render(palette, window)])
+                                    .then_some([cancel_queue, primary])
                                     .into_iter()
                                     .flatten(),
                             )
@@ -5209,11 +5344,8 @@ impl Render for ApolloRoot {
                     ),
                     queue::body(
                         scheduler,
-                        &self
-                            .core
-                            .queue
-                            .pending_entry_rows(self.core.discovery.upscale_capabilities()),
                         queue::BodyState {
+                            pending_entries: &pending_entries,
                             active_cancel,
                             clear_finished: (!finished_ids.is_empty()).then_some(clear),
                             action_error: self
@@ -5239,6 +5371,22 @@ impl Render for ApolloRoot {
                                 },
                             )));
                             (state, self.waiting_focus.get(&(id, action)).cloned())
+                        },
+                        |id| {
+                            if !self.can_navigate() || !self.core.queue.entry_is_editable(id) {
+                                return (ActionState::Disabled, None);
+                            }
+                            let state = ActionState::Enabled(Box::new(cx.listener(
+                                move |root, _, window, cx| {
+                                    if root.core.open_queue_entry(id) {
+                                        root.invalidate_drag();
+                                        root.resume_frame_position(cx);
+                                        window.focus(&root.focus, cx);
+                                        cx.notify();
+                                    }
+                                },
+                            )));
+                            (state, self.pending_entry_focus.get(&id).cloned())
                         },
                         |id, action| {
                             if !self.can_navigate() {

@@ -1190,3 +1190,78 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
     assert!(app.frame_context().unwrap().1.pending_step.is_none());
     assert!(!app.frame_work.preview_stream.active());
 }
+
+#[test]
+fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edits() {
+    use crate::app::{Application, Operation, queue::entries::EntrySeed};
+    use crate::media::batch::BatchInspectedMedia;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let identity = SourceIdentity::read(&path).unwrap();
+    let media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: crate::app::discovery::MediaToolsDiscovery::with_state(
+            crate::app::discovery::MediaToolsState::Ready(crate::media::tools::MediaTools::new(
+                "unused-ffmpeg",
+                "unused-ffprobe",
+            )),
+        ),
+        ..Application::default()
+    };
+    let session_id = app.source.allocate_session_id();
+    let entry = app
+        .queue
+        .entries
+        .import(
+            path.clone(),
+            EntrySeed {
+                session_id,
+                operation: Operation::FrameCapture,
+                defaults: app.settings.operations,
+                output_directory: app.settings.output_seed(),
+            },
+        )
+        .unwrap();
+    assert!(app.queue.entries.settle(
+        entry,
+        Ok(BatchInspectedMedia {
+            source_identity: identity,
+            media: media.clone(),
+        }),
+    ));
+    app.source_entry = Some(entry);
+    app.enter_workspace(Operation::FrameCapture);
+    assert!(app.source_workspace_is_editable());
+    let admission = app
+        .queue
+        .admit_pending(app.discovery.upscale_capabilities());
+    assert!(admission.is_ok(), "{admission:?}");
+    assert!(!app.source_workspace_is_editable());
+
+    let session = app.frame_context().unwrap().1.session_id;
+    let admitted = app.queue.scheduler().jobs()[0].operation().clone();
+    assert!(app.frame_draft_mut(session).is_none());
+    assert!(app.select_frame_step(session, FrameStep::Five));
+    assert!(
+        app.edit_frame_position(
+            session,
+            None,
+            Some(500),
+            PositionSettle::Immediate,
+            Instant::now(),
+        )
+        .is_some()
+    );
+    let (_, editor) = app.frame_context().unwrap();
+    assert_eq!(editor.selection.step(), FrameStep::Five);
+    assert_eq!(
+        editor.valid_position(&media),
+        Some(crate::frame_capture::model::FrameTimestamp::from_milliseconds(500).into())
+    );
+    assert_eq!(app.queue.scheduler().jobs()[0].operation(), &admitted);
+}

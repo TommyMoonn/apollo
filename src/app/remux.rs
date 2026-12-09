@@ -10,11 +10,18 @@ impl Application {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::Remux,
-            } => Some((
-                self.source.session_id()?,
-                self.source.current()?,
-                self.source.remux.as_ref()?,
-            )),
+            } => {
+                if self.source_entry.is_some() {
+                    let editor = self.source_workspace_editor()?;
+                    Some((editor.session_id, &editor.media, &editor.remux))
+                } else {
+                    Some((
+                        self.source.session_id()?,
+                        self.source.current()?,
+                        self.source.remux.as_ref()?,
+                    ))
+                }
+            }
             NavigationState::QueueEdit { .. } => {
                 let edit = self.queue_edit()?;
                 (edit.active_operation == Operation::Remux).then_some((
@@ -36,7 +43,10 @@ impl Application {
     }
 
     pub(crate) fn remux_draft_mut(&mut self, session: u64) -> Option<&mut RemuxDraft> {
-        if self.is_closing() || self.remux_context()?.0 != session || self.source.is_inspecting() {
+        if self.is_closing()
+            || self.remux_context()?.0 != session
+            || self.source_workspace_is_inspecting()
+        {
             return None;
         }
         if self.navigation() == NavigationState::BatchEdit {
@@ -52,7 +62,11 @@ impl Application {
             _ => {
                 self.queue_confirmation = None;
                 self.operation_action_error = None;
-                self.source.remux.as_mut()
+                if self.source_entry.is_some() {
+                    Some(&mut self.source_workspace_editor_mut()?.remux)
+                } else {
+                    self.source.remux.as_mut()
+                }
             }
         }
     }

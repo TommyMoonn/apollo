@@ -14,12 +14,31 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct QueueEntryId(u64);
 
+impl QueueEntryId {
+    #[cfg(windows)]
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Seed captured at import, not at navigation or capability settlement.
 pub(crate) struct EntrySeed {
     pub(crate) session_id: u64,
     pub(crate) operation: Operation,
     pub(crate) defaults: OperationDefaults,
     pub(crate) output_directory: Option<PathBuf>,
+}
+
+#[allow(
+    dead_code,
+    reason = "The Windows queue view consumes the complete pending-row projection."
+)]
+pub(crate) struct PendingEntryRow {
+    pub(crate) id: QueueEntryId,
+    pub(crate) name: String,
+    pub(crate) operation: Operation,
+    pub(crate) status: String,
+    pub(crate) editable: bool,
 }
 
 struct QueueEntry {
@@ -31,8 +50,10 @@ struct QueueEntry {
 
 enum EntryState {
     Inspecting(EntrySeed),
-    Failed(String),
-    History(JobId),
+    Failed {
+        reason: String,
+        operation: Operation,
+    },
     Draft {
         editor: Box<OperationEditorState>,
         admitted: Option<JobId>,
@@ -85,8 +106,51 @@ impl QueueEntries {
         Ok(id)
     }
 
-    /// Only unscheduled entries are projected here; admitted rows come from the scheduler.
+    /// Reuse an equivalent editable or currently inspecting entry. A failed inspection is not
+    /// reused, allowing a subsequent import to retry the source.
     #[cfg(any(windows, test))]
+    pub(crate) fn import_or_reuse(
+        &mut self,
+        path: PathBuf,
+        seed: EntrySeed,
+    ) -> Result<(QueueEntryId, bool), String> {
+        let identity = SourceIdentity::read(&path).map_err(|error| error.to_string())?;
+        if let Some(entry) = self.entries.iter().rev().find(|entry| {
+            entry.identity.is_reliably_same(&identity)
+                && matches!(
+                    &entry.state,
+                    EntryState::Inspecting(_) | EntryState::Draft { admitted: None, .. }
+                )
+        }) {
+            return Ok((entry.id, false));
+        }
+        self.import(path, seed).map(|id| (id, true))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn insert_ready(
+        &mut self,
+        identity: SourceIdentity,
+        editor: OperationEditorState,
+    ) -> Result<QueueEntryId, String> {
+        let id = QueueEntryId(self.next_id);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or("Queue entry identifiers are exhausted.")?;
+        self.entries.push(QueueEntry {
+            id,
+            path: editor.media.path.clone(),
+            identity,
+            state: EntryState::Draft {
+                editor: Box::new(editor),
+                admitted: None,
+            },
+        });
+        Ok(id)
+    }
+
+    /// Only unscheduled entries are projected here; admitted rows come from the scheduler.
     pub(crate) fn pending_count(&self) -> usize {
         self.entries
             .iter()
@@ -101,11 +165,46 @@ impl QueueEntries {
             .map(|entry| entry.id)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn path(&self, id: QueueEntryId) -> Option<&std::path::Path> {
         self.entries
             .iter()
             .find(|entry| entry.id == id)
             .map(|entry| entry.path.as_path())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn operation(&self, id: QueueEntryId) -> Option<Operation> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| match &entry.state {
+                EntryState::Inspecting(seed) => seed.operation,
+                EntryState::Failed { operation, .. } => *operation,
+                EntryState::Draft { editor, .. } => editor.active_operation,
+            })
+    }
+
+    pub(crate) fn error(&self, id: QueueEntryId) -> Option<&str> {
+        match &self.entry(id)?.state {
+            EntryState::Failed { reason, .. } => Some(reason),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_inspecting(&self, id: QueueEntryId) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| matches!(&entry.state, EntryState::Inspecting(_)))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn is_editable(&self, id: QueueEntryId) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| matches!(&entry.state, EntryState::Draft { admitted: None, .. }))
+    }
+
+    pub(crate) fn contains(&self, id: QueueEntryId) -> bool {
+        self.entry(id).is_some()
     }
 
     /// The batch inspection worker's index must be resolved to the stable entry ID
@@ -149,13 +248,25 @@ impl QueueEntries {
                     admitted: None,
                 }
             }
-            Err(reason) => EntryState::Failed(reason),
+            Err(reason) => EntryState::Failed {
+                reason,
+                operation: seed.operation,
+            },
         };
         true
     }
 
     pub(crate) fn editor(&self, id: QueueEntryId) -> Option<&OperationEditorState> {
-        match &self.entries.iter().find(|entry| entry.id == id)?.state {
+        match &self.entry(id)?.state {
+            EntryState::Draft { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    /// Transient preview/playback state may still be updated for an admitted source. The
+    /// execution request remains owned by the scheduler and is never changed through this path.
+    pub(crate) fn editor_any_mut(&mut self, id: QueueEntryId) -> Option<&mut OperationEditorState> {
+        match &mut self.entry_mut(id)?.state {
             EntryState::Draft { editor, .. } => Some(editor),
             _ => None,
         }
@@ -178,28 +289,19 @@ impl QueueEntries {
             .map(|entry| entry.id)
     }
 
-    /// Scheduler records own execution and history. Keep the stable row mapping
-    /// until its record is removed, but release editable state once it is terminal.
+    /// Scheduler records own execution and history. Keep the source editor read-only until
+    /// its scheduler record is cleared so the workspace can continue showing the source.
     pub(super) fn reconcile_scheduler(&mut self, scheduler: &MediaQueue) {
         if self.entries.is_empty() {
             return;
         }
-        let jobs: std::collections::HashMap<_, _> = scheduler
-            .jobs()
-            .iter()
-            .map(|job| (job.id(), job.state().is_terminal()))
-            .collect();
+        let jobs: std::collections::HashSet<_> =
+            scheduler.jobs().iter().map(|job| job.id()).collect();
         self.entries.retain_mut(|entry| {
             let Some(id) = entry.admitted_job() else {
                 return true;
             };
-            let Some(terminal) = jobs.get(&id) else {
-                return false;
-            };
-            if *terminal {
-                entry.state = EntryState::History(id);
-            }
-            true
+            jobs.contains(&id)
         });
     }
 
@@ -245,6 +347,7 @@ impl QueueEntries {
 
     /// Compute readiness as one refresh, including conflicts between pending
     /// drafts. This is application work, not a per-row rendering operation.
+    #[cfg(any(windows, test))]
     pub(crate) fn readiness(
         &self,
         scheduler: &MediaQueue,
@@ -275,36 +378,21 @@ impl QueueEntries {
         readiness
     }
 
-    fn admit(
-        &mut self,
-        scheduler: &mut MediaQueue,
+    fn entry(&self, id: QueueEntryId) -> Option<&QueueEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    fn entry_mut(&mut self, id: QueueEntryId) -> Option<&mut QueueEntry> {
+        self.entries.iter_mut().find(|entry| entry.id == id)
+    }
+
+    fn validate_admission<'a>(
+        &'a self,
+        scheduler: &MediaQueue,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Result<Vec<(QueueEntryId, JobId)>, EntryAdmissionError> {
-        if !scheduler.can_edit() {
-            return Err(EntryAdmissionError::QueueBusy);
-        }
-        // Retained waiting requests are part of the next Start. Check them without
-        // reserving their destinations again or changing their execution snapshots.
-        for job in scheduler.waiting_jobs() {
-            let validate = || -> Result<(), String> {
-                let caps = capabilities.ok_or("Media tools are unavailable.")?;
-                let mut operation = job.operation().clone();
-                operation
-                    .refresh_encoder_capabilities(match caps {
-                        UpscaleEncoderCapabilities::Checking => None,
-                        UpscaleEncoderCapabilities::Ready(caps) => Some(caps),
-                    })
-                    .map_err(|error| error.to_string())?;
-                MediaQueue::validate_admission(job.source_identity(), job.media(), &operation)
-                    .map_err(|error| error.to_string())?;
-                if job.collision_policy() == crate::media::output::OutputCollisionPolicy::Exact {
-                    require_vacant_destination(operation.output())
-                        .map_err(|error| error.to_string())?;
-                }
-                Ok(())
-            };
-            validate().map_err(|reason| EntryAdmissionError::Waiting(job.id(), reason))?;
-        }
+    ) -> Result<Vec<AdmissionCandidate<'a>>, EntryAdmissionError> {
+        validate_waiting_jobs(scheduler, capabilities)?;
+
         let candidates = self
             .entries
             .iter()
@@ -316,6 +404,75 @@ impl QueueEntries {
                 Ok((entry.id, &entry.identity, media, operation))
             })
             .collect::<Result<Vec<_>, EntryAdmissionError>>()?;
+        let requests = candidates
+            .iter()
+            .map(|(_, identity, media, operation)| (*identity, *media, operation))
+            .collect::<Vec<_>>();
+        if let Some(error) = scheduler
+            .batch_admission_errors(&requests)
+            .into_iter()
+            .next()
+        {
+            return Err(EntryAdmissionError::Batch {
+                entry: batch_error_index(&error).map(|index| candidates[index].0),
+                error: Box::new(error),
+            });
+        }
+        Ok(candidates)
+    }
+
+    #[cfg(any(windows, test))]
+    fn admit_one(
+        &mut self,
+        id: QueueEntryId,
+        scheduler: &mut MediaQueue,
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> Result<JobId, String> {
+        let (identity, media, operation) = {
+            let entry = self
+                .entry(id)
+                .ok_or_else(|| "This queue entry is no longer available.".to_owned())?;
+            let (media, operation) =
+                entry
+                    .request(capabilities)
+                    .map_err(|readiness| match readiness {
+                        EntryReadiness::Inspecting => {
+                            "Wait for file inspection to finish before processing.".to_owned()
+                        }
+                        EntryReadiness::NotReady(reason) => reason,
+                        EntryReadiness::Ready => "This entry is not ready to process.".to_owned(),
+                        EntryReadiness::Admitted(_) => {
+                            "This entry has already been admitted to the queue.".to_owned()
+                        }
+                    })?;
+            (entry.identity.clone(), media.clone(), operation)
+        };
+        let jobs = scheduler
+            .enqueue_batch(&[(&identity, &media, &operation)])
+            .map_err(|error| batch_error_reason(&error))?;
+        let job = jobs
+            .into_iter()
+            .next()
+            .ok_or_else(|| "The queue did not accept the selected entry.".to_owned())?;
+        let entry = self
+            .entry_mut(id)
+            .ok_or_else(|| "The queue entry disappeared during admission.".to_owned())?;
+        let EntryState::Draft { admitted, .. } = &mut entry.state else {
+            return Err("The selected queue entry is no longer editable.".to_owned());
+        };
+        *admitted = Some(job);
+        Ok(job)
+    }
+
+    fn admit(
+        &mut self,
+        scheduler: &mut MediaQueue,
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> Result<Vec<(QueueEntryId, JobId)>, EntryAdmissionError> {
+        let candidates = self.validate_admission(scheduler, capabilities)?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
         let requests = candidates
             .iter()
             .map(|(_, identity, media, operation)| (*identity, *media, operation))
@@ -349,11 +506,60 @@ impl QueueEntries {
     }
 }
 
+pub(super) fn validate_waiting_jobs(
+    scheduler: &MediaQueue,
+    capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+) -> Result<(), EntryAdmissionError> {
+    if !scheduler.can_edit() {
+        return Err(EntryAdmissionError::QueueBusy);
+    }
+    // Retained waiting requests are part of the next Start. Validate them without
+    // changing their immutable execution snapshots.
+    for job in scheduler.waiting_jobs() {
+        let validate = || -> Result<(), String> {
+            let mut operation = job.operation().clone();
+            // Keep the immutable request snapshot while discovery is pending. The FIFO
+            // head is gated below, and preparation resolves capabilities again at launch.
+            if let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities {
+                operation
+                    .refresh_encoder_capabilities(Some(caps))
+                    .map_err(|error| error.to_string())?;
+            }
+            MediaQueue::validate_admission(job.source_identity(), job.media(), &operation)
+                .map_err(|error| error.to_string())?;
+            if job.collision_policy() == crate::media::output::OutputCollisionPolicy::Exact {
+                require_vacant_destination(operation.output())
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        };
+        validate().map_err(|reason| EntryAdmissionError::Waiting(job.id(), reason))?;
+    }
+    if let Some(job) = scheduler.waiting_jobs().next()
+        && !scheduler.next_job_ready(matches!(
+            capabilities,
+            Some(UpscaleEncoderCapabilities::Ready(_))
+        ))
+    {
+        return Err(EntryAdmissionError::Waiting(
+            job.id(),
+            "Waiting for encoder capabilities before starting this job.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+type AdmissionCandidate<'a> = (
+    QueueEntryId,
+    &'a SourceIdentity,
+    &'a MediaFile,
+    QueuedOperation,
+);
+
 impl QueueEntry {
     fn admitted_job(&self) -> Option<JobId> {
         match self.state {
             EntryState::Draft { admitted, .. } => admitted,
-            EntryState::History(id) => Some(id),
             _ => None,
         }
     }
@@ -368,12 +574,11 @@ impl QueueEntry {
     ) -> Result<(&MediaFile, QueuedOperation), EntryReadiness> {
         match &self.state {
             EntryState::Inspecting(_) => Err(EntryReadiness::Inspecting),
-            EntryState::Failed(reason) => Err(EntryReadiness::NotReady(reason.clone())),
+            EntryState::Failed { reason, .. } => Err(EntryReadiness::NotReady(reason.clone())),
             EntryState::Draft {
                 admitted: Some(job),
                 ..
-            }
-            | EntryState::History(job) => Err(EntryReadiness::Admitted(*job)),
+            } => Err(EntryReadiness::Admitted(*job)),
             EntryState::Draft {
                 editor,
                 admitted: None,
@@ -418,7 +623,18 @@ fn batch_error_reason(error: &BatchEnqueueError) -> String {
 }
 
 impl QueueWorkflow {
-    /// U09.3 will call this immediately before the existing scheduler Start.
+    /// Preserve the legacy single-entry Process now action until U09.4.
+    #[cfg(any(windows, test))]
+    pub(crate) fn admit_entry_now(
+        &mut self,
+        id: QueueEntryId,
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> Result<JobId, String> {
+        self.entries
+            .admit_one(id, &mut self.scheduler, capabilities)
+    }
+
+    /// The unified Start path calls this immediately before the scheduler Start.
     /// Admission by itself never launches a process or changes the run state.
     pub(crate) fn admit_pending(
         &mut self,

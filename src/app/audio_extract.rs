@@ -7,11 +7,18 @@ impl Application {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::AudioExtract,
-            } => Some((
-                self.source.session_id()?,
-                self.source.current()?,
-                self.source.audio_extract.as_ref()?,
-            )),
+            } => {
+                if self.source_entry.is_some() {
+                    let editor = self.source_workspace_editor()?;
+                    Some((editor.session_id, &editor.media, &editor.audio_extract))
+                } else {
+                    Some((
+                        self.source.session_id()?,
+                        self.source.current()?,
+                        self.source.audio_extract.as_ref()?,
+                    ))
+                }
+            }
             NavigationState::QueueEdit { .. } => {
                 let edit = self.queue_edit()?;
                 (edit.active_operation == Operation::AudioExtract).then_some((
@@ -37,7 +44,7 @@ impl Application {
         session: u64,
     ) -> Option<(&MediaFile, &mut AudioExtractDraft)> {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.audio_extract_context()?.0 != session
         {
             return None;
@@ -54,7 +61,14 @@ impl Application {
         }
         self.queue_confirmation = None;
         self.operation_action_error = None;
-        self.source.audio_extract_mut()
+        if self.source_entry.is_some() {
+            let editor = self.source_workspace_editor_mut()?;
+            editor.error = None;
+            editor.error_details_open = false;
+            Some((&editor.media, &mut editor.audio_extract))
+        } else {
+            self.source.audio_extract_mut()
+        }
     }
 }
 

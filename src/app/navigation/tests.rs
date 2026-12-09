@@ -159,3 +159,78 @@ fn settings_round_trip_preserves_origin_and_refuses_nested_routes() {
     assert!(!app.enter_settings());
     assert!(!app.enter_queue());
 }
+
+#[test]
+fn pending_queue_entry_uses_the_source_workspace_and_preserves_its_drafts_and_return_origin() {
+    use crate::{
+        app::editor::OperationEditorState,
+        media::{container::MediaContainer, intake::SourceIdentity},
+    };
+    use std::ffi::{OsStr, OsString};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.mkv");
+    std::fs::write(&source, b"source fixture").unwrap();
+    let mut media = crate::remux::draft::tests::media();
+    media.path = source.clone();
+    let identity = SourceIdentity::read(&source).unwrap();
+    let mut editor = OperationEditorState::new(1, Some(identity.clone()), media, Operation::Remux);
+    editor.remux.set_container(MediaContainer::Mp4);
+    editor
+        .audio_mix
+        .set_output_filename_stem(OsString::from("preserved mix"));
+
+    let mut app = Application::default();
+    let entry = app.queue.entries.insert_ready(identity, editor).unwrap();
+    let origin = ShellOrigin::NoSource;
+    app.show_queue(origin);
+    assert!(app.open_queue_entry(entry));
+    assert_eq!(
+        app.navigation(),
+        NavigationState::SourceWorkspace {
+            active_operation: Operation::Remux
+        }
+    );
+    assert!(app.select_operation(Operation::AudioMix));
+    assert_eq!(app.source_workspace_operation(), Operation::AudioMix);
+
+    let editor = app.queue.entry_editor(entry).unwrap();
+    assert_eq!(editor.active_operation, Operation::AudioMix);
+    assert_eq!(editor.remux.container(), MediaContainer::Mp4);
+    assert_eq!(
+        editor.audio_mix.output_filename_stem(),
+        OsStr::new("preserved mix")
+    );
+
+    assert!(app.enter_settings());
+    assert_eq!(app.source_entry, Some(entry));
+    app.return_from_settings();
+    assert_eq!(
+        app.navigation(),
+        NavigationState::SourceWorkspace {
+            active_operation: Operation::AudioMix
+        }
+    );
+    assert_eq!(
+        app.queue
+            .entry_editor(entry)
+            .unwrap()
+            .audio_mix
+            .output_filename_stem(),
+        OsStr::new("preserved mix")
+    );
+
+    app.close_source();
+    assert_eq!(app.navigation(), NavigationState::Queue { origin });
+    assert_eq!(app.queue.pending_entry_count(), 1);
+    assert!(app.open_queue_entry(entry));
+    assert_eq!(app.active_operation(), Some(Operation::AudioMix));
+    assert_eq!(
+        app.queue
+            .entry_editor(entry)
+            .unwrap()
+            .audio_mix
+            .output_filename_stem(),
+        OsStr::new("preserved mix")
+    );
+}

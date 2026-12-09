@@ -26,11 +26,18 @@ impl Application {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::AudioMix,
-            } => Some((
-                self.source.session_id()?,
-                self.source.current()?,
-                self.source.audio_mix.as_ref()?,
-            )),
+            } => {
+                if self.source_entry.is_some() {
+                    let editor = self.source_workspace_editor()?;
+                    Some((editor.session_id, &editor.media, &editor.audio_mix))
+                } else {
+                    Some((
+                        self.source.session_id()?,
+                        self.source.current()?,
+                        self.source.audio_mix.as_ref()?,
+                    ))
+                }
+            }
             NavigationState::QueueEdit { .. } => {
                 let edit = self.queue_edit()?;
                 (edit.active_operation == Operation::AudioMix).then_some((
@@ -56,7 +63,7 @@ impl Application {
         session: u64,
     ) -> Option<(&MediaFile, &mut AudioMixDraft)> {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.audio_mix_context()?.0 != session
         {
             return None;
@@ -73,7 +80,14 @@ impl Application {
         }
         self.queue_confirmation = None;
         self.operation_action_error = None;
-        self.source.audio_mix_mut()
+        if self.source_entry.is_some() {
+            let editor = self.source_workspace_editor_mut()?;
+            editor.error = None;
+            editor.error_details_open = false;
+            Some((&editor.media, &mut editor.audio_mix))
+        } else {
+            self.source.audio_mix_mut()
+        }
     }
 
     /// Readiness is cached on the typed draft; rendering must not invalidate it.
@@ -88,6 +102,10 @@ impl Application {
         if self.navigation() == NavigationState::BatchEdit {
             let edit = &mut self.batch_edit.as_mut()?.editor;
             return Some(edit.audio_mix.validation(&edit.media).clone());
+        }
+        if self.source_entry.is_some() {
+            let editor = self.source_workspace_editor_any_mut()?;
+            return Some(editor.audio_mix.validation(&editor.media).clone());
         }
         let (media, draft) = self.source.audio_mix_mut()?;
         Some(draft.validation(media).clone())

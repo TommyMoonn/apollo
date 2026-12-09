@@ -202,6 +202,90 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
 }
 
 #[test]
+fn queue_workspace_picker_origin_tracks_the_selected_entry_not_legacy_source_state() {
+    use crate::app::{ShellOrigin, queue::entries::EntrySeed};
+    use crate::media::{batch::BatchInspectedMedia, intake::SourceIdentity};
+
+    let root = tempfile::tempdir().unwrap();
+    let first_path = root.path().join("first.mkv");
+    let second_path = root.path().join("second.mkv");
+    let legacy_path = root.path().join("legacy.mkv");
+    for path in [&first_path, &second_path, &legacy_path] {
+        std::fs::write(path, b"fixture").unwrap();
+    }
+    let mut app = Application::default();
+    assert!(app.enter_queue());
+
+    let first_session = app.source.allocate_session_id();
+    let first = app
+        .queue
+        .entries
+        .import(
+            first_path.clone(),
+            EntrySeed {
+                session_id: first_session,
+                operation: Operation::Remux,
+                defaults: app.settings.operations,
+                output_directory: app.settings.output_seed(),
+            },
+        )
+        .unwrap();
+    let mut first_media = media();
+    first_media.path = first_path.clone();
+    assert!(app.queue.entries.settle(
+        first,
+        Ok(BatchInspectedMedia {
+            source_identity: SourceIdentity::read(&first_path).unwrap(),
+            media: first_media,
+        }),
+    ));
+    assert!(app.open_queue_entry(first));
+
+    let origin = InputDialogOrigin::capture(&app);
+    let mut legacy_media = media();
+    legacy_media.path = legacy_path.clone();
+    app.source
+        .restore(SourceIdentity::read(&legacy_path).unwrap(), legacy_media);
+    assert!(origin.is_current(&app));
+
+    let second_session = app.source.allocate_session_id();
+    let second = app
+        .queue
+        .entries
+        .import(
+            second_path.clone(),
+            EntrySeed {
+                session_id: second_session,
+                operation: Operation::Remux,
+                defaults: app.settings.operations,
+                output_directory: app.settings.output_seed(),
+            },
+        )
+        .unwrap();
+    let mut second_media = media();
+    second_media.path = second_path.clone();
+    assert!(app.queue.entries.settle(
+        second,
+        Ok(BatchInspectedMedia {
+            source_identity: SourceIdentity::read(&second_path).unwrap(),
+            media: second_media,
+        }),
+    ));
+    app.source_entry = Some(second);
+    assert_eq!(
+        app.navigation(),
+        crate::app::NavigationState::SourceWorkspace {
+            active_operation: Operation::Remux,
+        }
+    );
+    assert!(matches!(
+        app.source_entry_return,
+        Some(ShellOrigin::NoSource)
+    ));
+    assert!(!origin.is_current(&app));
+}
+
+#[test]
 fn queue_origin_single_and_rapid_imports_append_without_leaving_queue() {
     use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
     use crate::media::tools::MediaTools;
@@ -244,7 +328,7 @@ fn queue_origin_single_and_rapid_imports_append_without_leaving_queue() {
         app.queue
             .pending_entry_rows(app.discovery.upscale_capabilities())
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|entry| entry.name)
             .collect::<Vec<_>>(),
         vec!["first.mkv", "second.mp4"]
     );
@@ -289,7 +373,7 @@ fn native_multi_selection_routes_to_queue_and_preserves_order() {
         app.queue
             .pending_entry_rows(app.discovery.upscale_capabilities())
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|entry| entry.name)
             .collect::<Vec<_>>(),
         vec!["nguồn một.mkv", "source two.mp4"]
     );

@@ -13,11 +13,18 @@ impl Application {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::VideoUpscale,
-            } => Some((
-                self.source.session_id()?,
-                self.source.current()?,
-                self.source.upscale.as_ref()?,
-            )),
+            } => {
+                if self.source_entry.is_some() {
+                    let editor = self.source_workspace_editor()?;
+                    Some((editor.session_id, &editor.media, &editor.upscale))
+                } else {
+                    Some((
+                        self.source.session_id()?,
+                        self.source.current()?,
+                        self.source.upscale.as_ref()?,
+                    ))
+                }
+            }
             NavigationState::QueueEdit { .. } => {
                 let edit = self.queue_edit()?;
                 (edit.active_operation == Operation::VideoUpscale).then_some((
@@ -42,7 +49,9 @@ impl Application {
         &mut self,
         session: u64,
     ) -> Option<(&MediaFile, &mut UpscaleDraft)> {
-        if self.is_closing() || self.source.is_inspecting() || self.upscale_context()?.0 != session
+        if self.is_closing()
+            || self.source_workspace_is_inspecting()
+            || self.upscale_context()?.0 != session
         {
             return None;
         }
@@ -58,12 +67,19 @@ impl Application {
         }
         self.queue_confirmation = None;
         self.operation_action_error = None;
-        self.source.upscale_mut()
+        if self.source_entry.is_some() {
+            let editor = self.source_workspace_editor_mut()?;
+            editor.error = None;
+            editor.error_details_open = false;
+            Some((&editor.media, &mut editor.upscale))
+        } else {
+            self.source.upscale_mut()
+        }
     }
 
     pub(crate) fn select_upscale_target(&mut self, session: u64, target: UpscaleTarget) -> bool {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.upscale_context().map(|context| context.0) != Some(session)
         {
             return false;
@@ -81,7 +97,7 @@ impl Application {
 
     pub(crate) fn set_upscale_boundary(&mut self, session: u64, width: u32, height: u32) -> bool {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || !self
                 .upscale_context()
                 .is_some_and(|(id, _, draft)| id == session && draft.target().is_custom())
@@ -154,7 +170,7 @@ impl Application {
         edit: impl FnOnce(&mut UpscaleDraft),
     ) -> bool {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.upscale_context().map(|context| context.0) != Some(session)
         {
             return false;

@@ -219,8 +219,10 @@ pub(crate) enum WaitingAction {
 
 #[cfg(any(windows, test))]
 impl WaitingAction {
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 4] = [Self::Earlier, Self::Later, Self::Edit, Self::Remove];
-
+    #[cfg(windows)]
+    pub(crate) const VISIBLE: [Self; 3] = [Self::Earlier, Self::Later, Self::Remove];
     #[cfg(windows)]
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -413,11 +415,13 @@ impl FinishedAction {
 
     pub(crate) fn allows(self, job: &QueuedJob) -> bool {
         match job.state() {
-            QueueJobState::Completed { .. } => matches!(self, Self::Open | Self::Reveal),
+            QueueJobState::Completed { .. } => {
+                matches!(self, Self::Open | Self::Reveal)
+            }
             QueueJobState::Failed(_) => {
                 matches!(self, Self::Retry | Self::Details | Self::CopyDetails)
             }
-            QueueJobState::Cancelled => self == Self::Retry,
+            QueueJobState::Cancelled => matches!(self, Self::Retry),
             _ => false,
         }
     }
@@ -462,6 +466,7 @@ pub(crate) fn failure_details(job: &QueuedJob) -> Option<String> {
 #[cfg(windows)]
 mod view {
     use super::*;
+    use crate::app::queue::entries::{PendingEntryRow, QueueEntryId};
     use crate::ui::{
         components::{self, ActionState, Button, IconRole, StatusIcon, Tone},
         design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
@@ -540,6 +545,7 @@ mod view {
     }
 
     pub(crate) struct BodyState<'a> {
+        pub pending_entries: &'a [PendingEntryRow],
         pub active_cancel: Option<Stateful<Div>>,
         pub clear_finished: Option<Stateful<Div>>,
         pub action_error: Option<&'a str>,
@@ -549,14 +555,15 @@ mod view {
 
     pub(crate) fn body(
         queue: &MediaQueue,
-        pending_entries: &[(String, String)],
         state: BodyState<'_>,
         palette: Palette,
         window: &Window,
         mut waiting_action: impl FnMut(JobId, WaitingAction) -> (ActionState, Option<FocusHandle>),
+        mut pending_action: impl FnMut(QueueEntryId) -> (ActionState, Option<FocusHandle>),
         mut finished_action: impl FnMut(JobId, FinishedAction) -> (ActionState, Option<FocusHandle>),
     ) -> Div {
         let BodyState {
+            pending_entries,
             active_cancel,
             clear_finished,
             action_error,
@@ -595,9 +602,8 @@ mod view {
         let icon_width = Button::new("measure-queue-icon", "Move up", Tone::Standard)
             .minimum_height()
             + ui_px(M.compact);
-        let waiting_width = icon_width * (WaitingAction::ALL.len() - 1) as f32
-            + measure_actions(&[WaitingAction::Edit.label()])
-            + ui_px(M.icon_size + M.tight);
+        let waiting_width =
+            (icon_width * WaitingAction::VISIBLE.len() as f32).max(measure_actions(&["Edit"]));
         let active_width = measure_actions(&["Cancel job"])
             + ["Processing", "Finalizing output", "Cancelling job"]
                 .into_iter()
@@ -682,7 +688,26 @@ mod view {
                                 pending_entries
                                     .iter()
                                     .enumerate()
-                                    .map(|(index, (name, status))| {
+                                    .map(|(index, entry)| {
+                                        let (state, focus) = if entry.editable {
+                                            pending_action(entry.id)
+                                        } else {
+                                            (ActionState::Disabled, None)
+                                        };
+                                        let mut edit = Button::new(
+                                            ("pending-entry-edit", entry.id.get()),
+                                            "Edit",
+                                            Tone::Standard,
+                                        );
+                                        edit.state = state;
+                                        let edit = edit.render(palette, window).when(
+                                            focus.is_some(),
+                                            |button| {
+                                                button.track_focus(
+                                                    focus.as_ref().expect("checked focus handle"),
+                                                )
+                                            },
+                                        );
                                         div()
                                             .flex()
                                             .flex_col()
@@ -697,18 +722,31 @@ mod view {
                                                     .justify_between()
                                                     .gap(ui_px(M.related))
                                                     .child(
-                                                        TextRole::Body
-                                                            .apply(div())
+                                                        div()
+                                                            .flex_1()
                                                             .min_w_0()
-                                                            .truncate()
-                                                            .child(name.clone()),
+                                                            .flex_col()
+                                                            .gap(ui_px(M.tight))
+                                                            .child(
+                                                                TextRole::Body
+                                                                    .apply(div())
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(entry.name.clone()),
+                                                            )
+                                                            .child(
+                                                                TextRole::Status
+                                                                    .apply(div())
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(format!(
+                                                                        "{} · {}",
+                                                                        entry.operation.label(),
+                                                                        entry.status
+                                                                    )),
+                                                            ),
                                                     )
-                                                    .child(
-                                                        TextRole::Status
-                                                            .apply(div())
-                                                            .flex_shrink_0()
-                                                            .child(status.clone()),
-                                                    ),
+                                                    .child(edit),
                                             )
                                     })
                                     .collect::<Vec<_>>()
@@ -863,7 +901,7 @@ mod view {
         let id = job.id();
         let name = file_name(job.operation().input());
         let output = destination(job).to_string_lossy();
-        let buttons = WaitingAction::ALL.map(|action| {
+        let buttons = WaitingAction::VISIBLE.map(|action| {
             let mut button =
                 Button::new((action.label(), id.get()), action.label(), Tone::Standard);
             let focus = if controls.allows(action) {
@@ -1310,14 +1348,14 @@ mod tests {
         };
         assert_eq!(
             allowed(&jobs[0]),
-            [FinishedAction::Open, FinishedAction::Reveal]
+            [FinishedAction::Open, FinishedAction::Reveal,]
         );
         assert_eq!(
             allowed(&jobs[4]),
             [
                 FinishedAction::Retry,
                 FinishedAction::Details,
-                FinishedAction::CopyDetails
+                FinishedAction::CopyDetails,
             ]
         );
         assert_eq!(allowed(&jobs[5]), [FinishedAction::Retry]);

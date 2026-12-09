@@ -121,11 +121,18 @@ impl Application {
         self.navigation_revision
     }
 
-    fn set_navigation(&mut self, navigation: NavigationState) {
+    pub(super) fn set_navigation(&mut self, navigation: NavigationState) {
         if self.navigation != navigation {
             self.frame_work.cancel_playback();
             if self.active_operation() == Some(Operation::FrameCapture) {
-                if let Some(editor) = self.source.frame_capture.as_mut() {
+                let editor = if let Some(id) = self.source_entry {
+                    self.queue
+                        .entry_editor_any_mut(id)
+                        .map(|editor| &mut editor.frame_capture)
+                } else {
+                    self.source.frame_capture.as_mut()
+                };
+                if let Some(editor) = editor {
                     editor.suspend_support();
                     editor.copy_status = super::frame_capture::FrameCopyStatus::Idle;
                 }
@@ -197,6 +204,36 @@ impl Application {
         self.set_navigation(NavigationState::Queue { origin });
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn open_queue_entry(&mut self, id: super::queue::entries::QueueEntryId) -> bool {
+        let Some(origin) = self.queue_origin() else {
+            return false;
+        };
+        if self.is_closing() || !self.queue.entry_is_editable(id) {
+            return false;
+        }
+        let Some(operation) = self
+            .queue
+            .entry_editor(id)
+            .map(|editor| editor.active_operation)
+        else {
+            return false;
+        };
+        self.source_entry_stack
+            .push(super::source::SourceEntrySelection {
+                entry: self.source_entry,
+                return_to: self.source_entry_return,
+            });
+        self.source_entry = Some(id);
+        self.source_entry_return = Some(origin);
+        self.pending_source_entry = None;
+        self.queue_confirmation = None;
+        self.queue_action_error = None;
+        self.operation_action_error = None;
+        self.show_workspace(operation);
+        true
+    }
+
     pub(crate) fn queue_origin(&self) -> Option<ShellOrigin> {
         match self.navigation {
             NavigationState::Queue { origin } => Some(origin),
@@ -243,7 +280,19 @@ impl Application {
             ShellOrigin::NoSource => self.show_no_source(),
             ShellOrigin::BatchSetup => self.show_batch_setup(),
             ShellOrigin::SourceWorkspace { active_operation } => {
-                self.show_workspace(active_operation)
+                if self
+                    .source_entry
+                    .is_some_and(|id| !self.queue.entry_exists(id))
+                {
+                    self.source_entry = None;
+                    self.source_entry_return = None;
+                    self.source_entry_stack.clear();
+                    self.pending_source_entry = None;
+                    self.source.close();
+                    self.show_no_source();
+                } else {
+                    self.show_workspace(active_operation)
+                }
             }
         }
     }
@@ -254,10 +303,21 @@ impl Application {
         let Some(previous) = self.active_operation() else {
             return false;
         };
-        if self.is_closing() || previous == operation || self.source.current().is_none() {
+        if self.is_closing()
+            || previous == operation
+            || self.source_workspace_media().is_none()
+            || !self.source_workspace_is_editable()
+        {
             return false;
         }
+        if let Some(id) = self.source_entry {
+            let Some(editor) = self.queue.entry_editor_mut(id) else {
+                return false;
+            };
+            editor.active_operation = operation;
+        }
         self.queue_confirmation = None;
+        self.queue_action_error = None;
         self.operation_action_error = None;
         self.show_workspace(operation);
         self.settings.remember_operation(operation);
@@ -377,12 +437,26 @@ impl Application {
     }
 
     pub(crate) fn close_source(&mut self) {
-        self.show_no_source();
-        self.source.close();
+        self.pending_source_entry = None;
+        if let Some(origin) = self.source_entry_return {
+            let previous = self.source_entry_stack.pop();
+            self.source_entry = previous.and_then(|selection| selection.entry);
+            self.source_entry_return = previous.and_then(|selection| selection.return_to);
+            if self.source_entry.is_none() && self.source.current().is_none() {
+                self.source.close();
+            }
+            self.show_queue(origin);
+        } else {
+            self.source_entry = None;
+            self.source_entry_stack.clear();
+            self.source.close();
+            self.show_no_source();
+        }
         self.frame_work.cancel_copy();
         self.frame_work.cancel_preview();
         self.frame_work.cancel_index();
         self.queue_confirmation = None;
+        self.queue_action_error = None;
         self.operation_action_error = None;
     }
 }

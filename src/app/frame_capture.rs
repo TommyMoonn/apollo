@@ -896,7 +896,14 @@ impl super::Application {
         match self.navigation() {
             super::NavigationState::SourceWorkspace {
                 active_operation: super::Operation::FrameCapture,
-            } => Some((self.source.current()?, self.source.frame_capture.as_ref()?)),
+            } => {
+                if self.source_entry.is_some() {
+                    let editor = self.source_workspace_editor()?;
+                    Some((&editor.media, &editor.frame_capture))
+                } else {
+                    Some((self.source.current()?, self.source.frame_capture.as_ref()?))
+                }
+            }
             super::NavigationState::QueueEdit { .. } => {
                 let edit = self.queue_edit()?;
                 (edit.active_operation == super::Operation::FrameCapture)
@@ -923,8 +930,16 @@ impl super::Application {
             super::NavigationState::SourceWorkspace {
                 active_operation: super::Operation::FrameCapture,
             } => {
-                let (media, editor) = self.source.frame_capture_mut()?;
-                Some((media, editor, &mut self.frame_work))
+                if self.source_entry.is_some() {
+                    let id = self.source_entry?;
+                    let queue = &mut self.queue;
+                    let frame_work = &mut self.frame_work;
+                    let editor = queue.entry_editor_any_mut(id)?;
+                    Some((&editor.media, &mut editor.frame_capture, frame_work))
+                } else {
+                    let (media, editor) = self.source.frame_capture_mut()?;
+                    Some((media, editor, &mut self.frame_work))
+                }
             }
             super::NavigationState::QueueEdit { .. } => {
                 let edit = self.queue_edit.as_mut()?;
@@ -961,6 +976,7 @@ impl super::Application {
             }
         } else {
             self.queue_confirmation = None;
+            self.queue_action_error = None;
             self.operation_action_error = None;
         }
     }
@@ -972,12 +988,20 @@ impl super::Application {
                 .then_some(&mut edit.frame_capture.selection);
         }
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.frame_context()?.1.session_id != session
         {
             return None;
         }
         self.clear_frame_action_feedback();
+        if matches!(
+            self.navigation(),
+            super::NavigationState::SourceWorkspace { .. }
+        ) && self.source_entry.is_some()
+        {
+            let editor = self.source_workspace_editor_mut()?;
+            return Some(&mut editor.frame_capture.selection);
+        }
         let (_, editor, _) = self.frame_parts_mut()?;
         Some(&mut editor.selection)
     }
@@ -991,7 +1015,7 @@ impl super::Application {
         now: Instant,
     ) -> Option<Instant> {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.frame_context()?.1.session_id != session
         {
             return None;
@@ -1127,7 +1151,7 @@ impl super::Application {
 
     pub(crate) fn select_frame_step(&mut self, session: u64, step: FrameStep) -> bool {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || !self.frame_context().is_some_and(|(media, editor)| {
                 editor.session_id == session
                     && !media.video_streams.is_empty()
@@ -1136,6 +1160,7 @@ impl super::Application {
         {
             return false;
         }
+        self.clear_frame_action_feedback();
         let Some((_, editor, _)) = self.frame_parts_mut() else {
             return false;
         };
@@ -1153,7 +1178,7 @@ impl super::Application {
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> bool {
         if self.is_closing()
-            || self.source.is_inspecting()
+            || self.source_workspace_is_inspecting()
             || self.discovery.ready().is_none()
             || !self.frame_context().is_some_and(|(media, editor)| {
                 editor.session_id == session && editor.can_step(media, direction, step)
@@ -1344,7 +1369,7 @@ impl super::Application {
         self.active_operation() == Some(super::Operation::FrameCapture)
             && !self.frame_work.playback.active()
             && self.clipboard_start_allowed()
-            && !self.source.is_inspecting()
+            && !self.source_workspace_is_inspecting()
             && self.frame_context().is_some_and(|(media, editor)| {
                 editor.session_id == session
                     && editor.source_identity.is_some()
@@ -1368,7 +1393,13 @@ impl super::Application {
             return false;
         };
         self.clear_frame_action_feedback();
-        if let Some(editor) = self.source.frame_capture.as_mut() {
+        let editor = if self.source_entry.is_some() {
+            self.source_workspace_editor_any_mut()
+                .map(|editor| &mut editor.frame_capture)
+        } else {
+            self.source.frame_capture.as_mut()
+        };
+        if let Some(editor) = editor {
             editor.copy_status = FrameCopyStatus::Copying;
         }
         match request {
@@ -1388,7 +1419,7 @@ impl super::Application {
     fn frame_copy_is_current(&self, session: u64, request: Option<&CopyFrameRequest>) -> bool {
         self.active_operation() == Some(super::Operation::FrameCapture)
             && !self.is_closing()
-            && !self.source.is_inspecting()
+            && !self.source_workspace_is_inspecting()
             && self.frame_context().is_some_and(|(media, editor)| {
                 editor.copy_status == FrameCopyStatus::Copying
                     && editor.accepts_copy(session, request)
@@ -1408,7 +1439,13 @@ impl super::Application {
         if !self.frame_copy_is_current(session, request) {
             return;
         }
-        if let Some(editor) = self.source.frame_capture.as_mut() {
+        let editor = if self.source_entry.is_some() {
+            self.source_workspace_editor_any_mut()
+                .map(|editor| &mut editor.frame_capture)
+        } else {
+            self.source.frame_capture.as_mut()
+        };
+        if let Some(editor) = editor {
             self.operation_action_error = editor
                 .settle_copy(result)
                 .map(|error| (super::Operation::FrameCapture, error));
@@ -1446,7 +1483,7 @@ impl super::Application {
 
     pub(crate) fn frame_playback_allowed(&self, session: u64) -> bool {
         !self.is_closing()
-            && !self.source.is_inspecting()
+            && !self.source_workspace_is_inspecting()
             && self.discovery.ready().is_some()
             && !self.frame_work.copy_active()
             && self.frame_context().is_some_and(|(media, editor)| {
@@ -1612,7 +1649,7 @@ impl super::Application {
         let Some(tools) = self.discovery.ready().cloned() else {
             return false;
         };
-        if self.frame_context().is_none() || self.source.is_inspecting() {
+        if self.frame_context().is_none() || self.source_workspace_is_inspecting() {
             return false;
         }
         let mut changed = self.poll_frame_playback(now);

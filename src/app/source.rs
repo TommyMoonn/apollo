@@ -15,6 +15,23 @@ use std::{
     thread,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct SourceEntrySelection {
+    pub(crate) entry: Option<super::queue::entries::QueueEntryId>,
+    pub(crate) return_to: Option<super::ShellOrigin>,
+}
+
+#[allow(
+    dead_code,
+    reason = "Pending source replacement is consumed by the Windows GPUI workspace and exercised by shared tests."
+)]
+#[derive(Clone, Copy)]
+pub(crate) struct PendingSourceEntry {
+    pub(crate) id: super::queue::entries::QueueEntryId,
+    pub(crate) selected_entry: Option<super::queue::entries::QueueEntryId>,
+    pub(crate) return_to: Option<super::ShellOrigin>,
+}
+
 #[derive(Default)]
 pub(crate) struct SourceSession {
     intake: MediaIntake,
@@ -280,7 +297,7 @@ impl SourceSession {
         self.inspection = Some(MediaInspection { request, receiver });
     }
 
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub(crate) fn inspection_path(&self) -> Option<&Path> {
         self.inspection
             .as_ref()
@@ -288,7 +305,205 @@ impl SourceSession {
     }
 }
 
+#[cfg(any(windows, test))]
 impl super::Application {
+    pub(crate) fn source_workspace_editor(&self) -> Option<&super::editor::OperationEditorState> {
+        self.source_entry.and_then(|id| self.queue.entry_editor(id))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn source_workspace_operation(&self) -> super::Operation {
+        self.source_workspace_editor()
+            .map(|editor| editor.active_operation)
+            .or_else(|| {
+                self.source_entry
+                    .and_then(|id| self.queue.entries.operation(id))
+            })
+            .unwrap_or_else(|| self.settings.initial_operation())
+    }
+
+    pub(crate) fn source_workspace_editor_mut(
+        &mut self,
+    ) -> Option<&mut super::editor::OperationEditorState> {
+        let id = self.source_entry?;
+        let editor = self.queue.entry_editor_mut(id)?;
+        self.queue_action_error = None;
+        Some(editor)
+    }
+
+    pub(crate) fn source_workspace_editor_any_mut(
+        &mut self,
+    ) -> Option<&mut super::editor::OperationEditorState> {
+        self.source_entry
+            .and_then(|id| self.queue.entry_editor_any_mut(id))
+    }
+
+    pub(crate) fn source_workspace_media(&self) -> Option<&MediaFile> {
+        match self.source_entry {
+            Some(id) => self.queue.entry_editor(id).map(|editor| &editor.media),
+            None => self.source.current(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn source_workspace_path(&self) -> Option<&Path> {
+        match self.source_entry {
+            Some(id) => self.queue.entry_path(id),
+            None => self
+                .source
+                .current()
+                .map(|media| media.path.as_path())
+                .or_else(|| self.source.inspection_path()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn source_workspace_session_id(&self) -> Option<u64> {
+        match self.source_entry {
+            Some(id) => self.queue.entry_editor(id).map(|editor| editor.session_id),
+            None => self.source.session_id(),
+        }
+    }
+
+    pub(crate) fn source_workspace_is_inspecting(&self) -> bool {
+        if !matches!(
+            self.navigation(),
+            super::NavigationState::SourceWorkspace { .. }
+        ) {
+            return false;
+        }
+        match self.source_entry {
+            Some(id) => self.queue.entry_is_inspecting(id),
+            None => self.source.is_inspecting(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn source_workspace_error(&self) -> Option<String> {
+        match self.source_entry {
+            Some(id) => self.queue.entry_error(id).map(str::to_owned),
+            None => self.source.error().map(|error| {
+                let mut message = error.message().to_owned();
+                if let Some(guidance) = error.guidance() {
+                    message.push(' ');
+                    message.push_str(guidance);
+                }
+                message
+            }),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn source_workspace_is_editable(&self) -> bool {
+        if let Some(id) = self.source_entry {
+            self.queue.entry_is_editable(id)
+        } else {
+            self.source.current().is_some() && !self.source.is_inspecting()
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn source_workspace_entry_id(&self) -> Option<super::queue::entries::QueueEntryId> {
+        self.source_entry
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn source_workspace_return_to(&self) -> Option<super::ShellOrigin> {
+        self.source_entry_return
+    }
+
+    pub(crate) fn settle_pending_source_entry(&mut self) -> bool {
+        use super::{NavigationState, SettingsOrigin, ShellOrigin};
+
+        #[derive(Clone, Copy)]
+        enum ReturnRoute {
+            Workspace(super::Operation),
+            Queue(super::Operation),
+            SettingsShell(super::Operation),
+            SettingsQueue(super::Operation),
+        }
+
+        let Some(pending) = self.pending_source_entry else {
+            return false;
+        };
+        if self.source_entry != pending.selected_entry {
+            self.pending_source_entry = None;
+            return true;
+        }
+        let route = match self.navigation() {
+            NavigationState::SourceWorkspace { active_operation } => {
+                Some(ReturnRoute::Workspace(active_operation))
+            }
+            NavigationState::Queue {
+                origin: ShellOrigin::SourceWorkspace { active_operation },
+            } => Some(ReturnRoute::Queue(active_operation)),
+            NavigationState::Settings {
+                origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace { active_operation }),
+            } => Some(ReturnRoute::SettingsShell(active_operation)),
+            NavigationState::Settings {
+                origin: SettingsOrigin::Queue(ShellOrigin::SourceWorkspace { active_operation }),
+            } => Some(ReturnRoute::SettingsQueue(active_operation)),
+            _ => None,
+        };
+        let Some(route) = route else {
+            self.pending_source_entry = None;
+            return true;
+        };
+
+        if self.queue.entry_editor(pending.id).is_some() {
+            let operation = match route {
+                ReturnRoute::Workspace(operation)
+                | ReturnRoute::Queue(operation)
+                | ReturnRoute::SettingsShell(operation)
+                | ReturnRoute::SettingsQueue(operation) => operation,
+            };
+            self.frame_work.cancel_playback();
+            self.frame_work.cancel_copy();
+            self.frame_work.cancel_preview();
+            self.frame_work.cancel_index();
+            if let Some(editor) = self.queue.entry_editor_mut(pending.id) {
+                editor.active_operation = operation;
+            }
+            self.source_entry = Some(pending.id);
+            self.source_entry_return = pending.return_to;
+            self.pending_source_entry = None;
+            self.queue_confirmation = None;
+            self.queue_action_error = None;
+            self.operation_action_error = None;
+            match route {
+                ReturnRoute::Workspace(_) => self.show_workspace(operation),
+                ReturnRoute::Queue(_) => self.show_queue(ShellOrigin::SourceWorkspace {
+                    active_operation: operation,
+                }),
+                ReturnRoute::SettingsShell(_) => {
+                    self.set_navigation(NavigationState::Settings {
+                        origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace {
+                            active_operation: operation,
+                        }),
+                    });
+                }
+                ReturnRoute::SettingsQueue(_) => {
+                    self.set_navigation(NavigationState::Settings {
+                        origin: SettingsOrigin::Queue(ShellOrigin::SourceWorkspace {
+                            active_operation: operation,
+                        }),
+                    });
+                }
+            }
+            self.settings.remember_operation(operation);
+            return true;
+        }
+        if !self.queue.entry_is_inspecting(pending.id) {
+            if let Some(reason) = self.queue.entry_error(pending.id) {
+                self.queue_action_error =
+                    Some(format!("Could not inspect the replacement file: {reason}"));
+            }
+            self.pending_source_entry = None;
+            return true;
+        }
+        false
+    }
+
     /// One admission gate for native selection and external file drops.
     #[cfg(any(windows, test))]
     pub(crate) fn can_accept_source_paths(&self) -> bool {
@@ -296,9 +511,6 @@ impl super::Application {
             && self.discovery.ready().is_some()
             && self.batch_origin().is_some()
             && !self.frame_work.copy_active()
-            // A source replacement is serialized with the current source inspection. Queue
-            // imports are independent entries, so they remain available while either source
-            // or queue inspection is pending.
             && (self.queue_origin().is_some() || !self.source.is_inspecting())
     }
 
@@ -312,13 +524,11 @@ impl super::Application {
         if !origin.is_current(self) || !self.can_accept_source_paths() {
             return;
         }
-        let Some(path) = paths.first() else {
+        self.queue_action_error = None;
+        let Some(path) = paths.first().cloned() else {
             return;
         };
         let tools = self.discovery.ready().cloned();
-        self.frame_work.cancel_playback();
-        self.settings.remember_source(path);
-
         // Queue-origin intake never navigates away. Multi-file intake from any
         // shell is represented by the same queue entries and inspection owner.
         let queue_origin = self.queue_origin().or_else(|| {
@@ -340,7 +550,6 @@ impl super::Application {
                 .map(|_| self.source.allocate_session_id())
                 .collect();
             let operation = self.settings.initial_operation();
-            self.settings.remember_operation(operation);
             let result = self.queue.import_paths(
                 paths,
                 super::queue::QueueImportSeed {
@@ -356,26 +565,63 @@ impl super::Application {
                 self.queue_action_error = Some(error);
                 return;
             }
+            self.settings.remember_source(&path);
+            self.settings.remember_operation(operation);
+            self.source.clear_error();
+            self.pending_source_entry = None;
             self.show_queue(origin);
             return;
         }
 
-        let Some(tools) = tools else {
-            self.source.set_error(MediaError::probe_failure(
-                "Media tools are unavailable. Return to the source screen and retry tool discovery."));
-            return;
-        };
         self.queue_confirmation = None;
         self.operation_action_error = None;
-        match self
-            .source
-            .begin_load(path, self.settings.operations, self.settings.output_seed())
-        {
-            Some(MediaLoadStart::Reused) => self.source_published(),
-            Some(MediaLoadStart::Probe(request)) => {
-                self.source.start_inspection(tools, request, wake)
+        let operation = self.source_workspace_operation();
+        let ids = self.queue.import_paths(
+            paths,
+            super::queue::QueueImportSeed {
+                session_ids: vec![self.source.allocate_session_id()],
+                operation,
+                defaults: self.settings.operations,
+                output_directory: self.settings.output_seed(),
+            },
+            tools,
+            wake,
+        );
+        let id = match ids {
+            Ok(ids) => ids[0],
+            Err(error) => {
+                self.queue_action_error = Some(error);
+                return;
             }
-            None => {}
+        };
+        self.settings.remember_source(&path);
+        self.source.clear_error();
+        if let Some(editor) = self.queue.entry_editor(id) {
+            let operation = editor.active_operation;
+            self.source_entry = Some(id);
+            self.pending_source_entry = None;
+            self.queue_confirmation = None;
+            self.operation_action_error = None;
+            self.frame_work.cancel_playback();
+            self.frame_work.cancel_copy();
+            self.frame_work.cancel_preview();
+            self.frame_work.cancel_index();
+            self.show_workspace(operation);
+            self.settings.remember_operation(operation);
+        } else if matches!(
+            self.navigation(),
+            super::NavigationState::SourceWorkspace { .. }
+        ) {
+            self.pending_source_entry = Some(PendingSourceEntry {
+                id,
+                selected_entry: self.source_entry,
+                return_to: self.source_entry_return,
+            });
+        } else {
+            self.source_entry = Some(id);
+            self.source_entry_return = None;
+            self.pending_source_entry = None;
+            self.show_workspace(operation);
         }
     }
 }

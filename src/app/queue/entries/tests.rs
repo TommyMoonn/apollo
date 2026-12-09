@@ -101,6 +101,60 @@ fn inspection_settlement_preserves_order_and_ignores_retired_results() {
 }
 
 #[test]
+fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
+    let directory = tempfile::tempdir().unwrap();
+    let media = source(directory.path(), "source.mp4");
+    let mut entries = QueueEntries::default();
+    let first = import(&mut entries, &media, 1);
+    let seed = EntrySeed {
+        session_id: 2,
+        operation: Operation::Remux,
+        defaults: OperationDefaults::default(),
+        output_directory: None,
+    };
+    let (reused, created) = entries.import_or_reuse(media.path.clone(), seed).unwrap();
+    assert_eq!(reused, first);
+    assert!(!created);
+    assert_eq!(entries.pending_count(), 1);
+
+    assert!(entries.settle(first, Ok(inspected(&media))));
+    let (reused, created) = entries
+        .import_or_reuse(
+            media.path.clone(),
+            EntrySeed {
+                session_id: 3,
+                operation: Operation::Remux,
+                defaults: OperationDefaults::default(),
+                output_directory: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(reused, first);
+    assert!(!created);
+
+    let mut queue = QueueWorkflow {
+        entries,
+        ..QueueWorkflow::default()
+    };
+    queue.admit_pending(CHECKING).unwrap();
+    let (new_entry, created) = queue
+        .entries
+        .import_or_reuse(
+            media.path.clone(),
+            EntrySeed {
+                session_id: 4,
+                operation: Operation::Remux,
+                defaults: OperationDefaults::default(),
+                output_directory: None,
+            },
+        )
+        .unwrap();
+    assert!(created);
+    assert_ne!(new_entry, first);
+    assert_eq!(queue.entries.pending_count(), 1);
+}
+
+#[test]
 fn changed_or_failed_inspection_retains_unready_entry() {
     let directory = tempfile::tempdir().unwrap();
     let media = source(directory.path(), "source.mp4");
@@ -243,7 +297,7 @@ fn destination_conflicts_and_stale_waiting_sources_block_the_entire_set() {
 }
 
 #[test]
-fn scheduler_history_keeps_the_entry_id_without_retaining_editable_drafts() {
+fn scheduler_history_keeps_the_entry_id_and_read_only_source_editor() {
     let directory = tempfile::tempdir().unwrap();
     let media = source(directory.path(), "source.mkv");
     let mut queue = QueueWorkflow::default();
@@ -252,7 +306,8 @@ fn scheduler_history_keeps_the_entry_id_without_retaining_editable_drafts() {
     assert!(queue.cancel());
     assert_eq!(queue.entries.entry_for_job(job), Some(entry));
     assert!(queue.scheduler.jobs()[0].state().is_terminal());
-    assert!(queue.entries.editor(entry).is_none());
+    assert!(queue.entries.editor(entry).is_some());
+    assert!(queue.entries.editor_mut(entry).is_none());
     assert_eq!(queue.entries.pending_ids().count(), 0);
     assert_eq!(queue.scheduler.clear_finished(), 1);
     queue.entries.reconcile_scheduler(&queue.scheduler);

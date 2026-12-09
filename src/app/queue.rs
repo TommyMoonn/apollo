@@ -2,7 +2,7 @@
 
 #[allow(
     dead_code,
-    reason = "Queue entry lifecycle is exercised through the Windows intake and queue UI; shared tests run on other targets."
+    reason = "Queue entry lifecycle is consumed by the Windows GPUI intake and queue UI; shared tests run on other targets."
 )]
 pub(crate) mod entries;
 use super::{
@@ -92,7 +92,8 @@ struct QueueInspectionSession {
 
 #[cfg(any(windows, test))]
 impl QueueInspectionSession {
-    fn start_next(&mut self, entries: &mut entries::QueueEntries) {
+    fn start_next(&mut self, entries: &mut entries::QueueEntries) -> bool {
+        let mut changed = false;
         while self.owner.is_none() && !self.pending.is_empty() {
             let count = self
                 .pending
@@ -106,7 +107,7 @@ impl QueueInspectionSession {
                 Ok(owner) => self.owner = Some(owner),
                 Err(error) => {
                     for id in self.active_entries.drain(..) {
-                        entries.settle(
+                        changed |= entries.settle(
                             id,
                             Err(format!("Media inspection worker could not start: {error}")),
                         );
@@ -114,6 +115,7 @@ impl QueueInspectionSession {
                 }
             }
         }
+        changed
     }
 }
 
@@ -144,42 +146,45 @@ impl QueueWorkflow {
         &self.scheduler
     }
 
-    #[cfg(any(windows, test))]
-    #[allow(
-        dead_code,
-        reason = "Used by the Windows-only native intake and queue UI."
-    )]
     pub(crate) fn pending_entry_count(&self) -> usize {
         self.entries.pending_count()
     }
 
     #[cfg(any(windows, test))]
-    #[allow(
-        dead_code,
-        reason = "Used by the Windows-only native intake and queue UI."
-    )]
     pub(crate) fn pending_entry_rows(
         &self,
         capabilities: Option<crate::upscale::draft::UpscaleEncoderCapabilities<'_>>,
-    ) -> Vec<(String, String)> {
-        self.entries
-            .readiness(&self.scheduler, capabilities)
-            .into_iter()
+    ) -> Vec<entries::PendingEntryRow> {
+        let readiness = self.entries.readiness(&self.scheduler, capabilities);
+        self.pending_rows_from_readiness(&readiness)
+    }
+
+    #[cfg(any(windows, test))]
+    fn pending_rows_from_readiness(
+        &self,
+        readiness: &[(entries::QueueEntryId, entries::EntryReadiness)],
+    ) -> Vec<entries::PendingEntryRow> {
+        readiness
+            .iter()
             .filter_map(|(id, readiness)| {
-                let path = self.entries.path(id)?;
+                let path = self.entries.path(*id)?;
                 let status = match readiness {
                     entries::EntryReadiness::Inspecting => "Inspecting".to_owned(),
                     entries::EntryReadiness::Ready => "Ready".to_owned(),
                     entries::EntryReadiness::NotReady(reason) => format!("Not ready · {reason}"),
                     entries::EntryReadiness::Admitted(_) => return None,
                 };
-                Some((
-                    path.file_name()
+                Some(entries::PendingEntryRow {
+                    id: *id,
+                    name: path
+                        .file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
                         .into_owned(),
+                    operation: self.entries.operation(*id)?,
                     status,
-                ))
+                    editable: self.entries.is_editable(*id),
+                })
             })
             .collect()
     }
@@ -201,6 +206,7 @@ impl QueueWorkflow {
         }
         let mut accepted = Vec::new();
         let mut ids = Vec::new();
+        let mut created_ids = Vec::new();
         for (path, session_id) in paths.into_iter().zip(seed.session_ids) {
             let seed = entries::EntrySeed {
                 session_id,
@@ -208,25 +214,31 @@ impl QueueWorkflow {
                 defaults: seed.defaults,
                 output_directory: seed.output_directory.clone(),
             };
-            match self.entries.import(path.clone(), seed) {
-                Ok(id) => {
-                    accepted.push(path);
+            match self.entries.import_or_reuse(path.clone(), seed) {
+                Ok((id, created)) => {
                     ids.push(id);
+                    if created {
+                        accepted.push((path, id));
+                        created_ids.push(id);
+                    }
                 }
                 Err(error) => {
-                    for id in ids {
+                    for id in created_ids {
                         self.entries.remove_pending(id);
                     }
                     return Err(error);
                 }
             }
         }
-        if accepted.is_empty() {
+        if ids.is_empty() {
             return Err("No files could be added to the queue.".to_owned());
+        }
+        if accepted.is_empty() {
+            return Ok(ids);
         }
         if self.inspection.is_none() {
             let Some(tools) = tools else {
-                for id in &ids {
+                for id in &created_ids {
                     self.entries.settle(
                         *id,
                         Err("Media tools are unavailable. Retry tool discovery, then add the file again.".to_owned()),
@@ -246,9 +258,7 @@ impl QueueWorkflow {
             .inspection
             .as_mut()
             .expect("inspection session was initialized");
-        session
-            .pending
-            .extend(accepted.into_iter().zip(ids.iter().copied()));
+        session.pending.extend(accepted);
         session.start_next(&mut self.entries);
         Ok(ids)
     }
@@ -278,11 +288,16 @@ impl QueueWorkflow {
                 session.active_entries.clear();
             }
         }
-        session.start_next(&mut self.entries);
+        changed |= session.start_next(&mut self.entries);
         if session.owner.is_none() && session.pending.is_empty() {
             self.inspection = None;
         }
         changed
+    }
+
+    #[cfg(not(any(windows, test)))]
+    pub(crate) fn poll_inspection(&mut self) -> bool {
+        false
     }
 
     #[cfg(any(windows, test))]
@@ -301,6 +316,50 @@ impl QueueWorkflow {
     )]
     pub(crate) fn is_inspecting(&self) -> bool {
         self.inspection.is_some()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn entry_editor(&self, id: entries::QueueEntryId) -> Option<&OperationEditorState> {
+        self.entries.editor(id)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn entry_editor_mut(
+        &mut self,
+        id: entries::QueueEntryId,
+    ) -> Option<&mut OperationEditorState> {
+        self.entries.editor_mut(id)
+    }
+
+    pub(crate) fn entry_editor_any_mut(
+        &mut self,
+        id: entries::QueueEntryId,
+    ) -> Option<&mut OperationEditorState> {
+        self.entries.editor_any_mut(id)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn entry_path(&self, id: entries::QueueEntryId) -> Option<&Path> {
+        self.entries.path(id)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn entry_error(&self, id: entries::QueueEntryId) -> Option<&str> {
+        self.entries.error(id)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn entry_is_inspecting(&self, id: entries::QueueEntryId) -> bool {
+        self.entries.is_inspecting(id)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn entry_is_editable(&self, id: entries::QueueEntryId) -> bool {
+        self.entries.is_editable(id)
+    }
+
+    pub(crate) fn entry_exists(&self, id: entries::QueueEntryId) -> bool {
+        self.entries.contains(id)
     }
 
     pub(crate) fn enqueue(
@@ -324,6 +383,19 @@ impl QueueWorkflow {
         let changed = self.scheduler.cancel_queue();
         self.entries.reconcile_scheduler(&self.scheduler);
         changed
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn process_entry_now(
+        &mut self,
+        id: entries::QueueEntryId,
+        capabilities: Option<crate::upscale::draft::UpscaleEncoderCapabilities<'_>>,
+        tools: &MediaTools,
+        capabilities_ready: bool,
+        wake: impl FnMut() -> MediaProcessWake,
+    ) -> Result<bool, String> {
+        self.admit_entry_now(id, capabilities)?;
+        Ok(self.start(tools, capabilities_ready, wake))
     }
 
     fn start(
@@ -420,8 +492,8 @@ pub(crate) enum QueueEditReturn {
 }
 
 impl Application {
-    /// Admit the current typed operation draft through the existing scheduler.
-    #[cfg(any(windows, test))]
+    /// Exercise legacy source-draft submission in the retained application tests.
+    #[cfg(test)]
     pub(crate) fn submit_operation(
         &mut self,
         operation: Operation,
@@ -494,6 +566,7 @@ impl Application {
 
     pub(crate) fn process_now_allowed(&self) -> bool {
         self.queue.scheduler().pending_count() == 0
+            && self.queue.pending_entry_count() == 0
             && !self.queue.scheduler().is_started()
             && self.queue_start_allowed()
     }

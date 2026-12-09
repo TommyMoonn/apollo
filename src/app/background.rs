@@ -12,6 +12,8 @@ impl Application {
             self.refresh_batch_capabilities();
         }
         let queue_changed = self.poll_media_queue(wake);
+        let queue_inspection_changed = self.queue.poll_inspection();
+        let pending_source_changed = self.settle_pending_source_entry();
         let settlement = self.source.poll();
         if settlement == SourceSettlement::Published {
             self.frame_work.cancel_playback();
@@ -23,6 +25,8 @@ impl Application {
         let batch_changed = self.poll_batch_inspection();
         discovery_finished
             || queue_changed
+            || queue_inspection_changed
+            || pending_source_changed
             || settlement != SourceSettlement::Unchanged
             || batch_changed
     }

@@ -114,6 +114,7 @@ pub(crate) struct FileDialogCompletion {
 pub(crate) struct InputDialogOrigin {
     navigation_revision: u64,
     source_session: Option<u64>,
+    source_entry: Option<super::queue::entries::QueueEntryId>,
 }
 
 impl InputDialogOrigin {
@@ -121,14 +122,20 @@ impl InputDialogOrigin {
         Self {
             navigation_revision: app.navigation_revision(),
             source_session: app.source.session_id(),
+            source_entry: app.source_entry,
         }
     }
 
     pub(crate) fn is_current(self, app: &Application) -> bool {
         self.navigation_revision == app.navigation_revision()
-            // Queue intake is independent of the source workspace. A source inspection may
-            // settle while the picker is open without invalidating the queue destination.
-            && (app.queue_origin().is_some() || self.source_session == app.source.session_id())
+            // Queue intake is independent of the selected source. In a queue-backed workspace,
+            // the entry ID is authoritative and unrelated legacy source settlement is ignored.
+            && (app.queue_origin().is_some()
+                || match (self.source_entry, app.source_entry) {
+                    (Some(expected), Some(current)) => expected == current,
+                    (None, None) => self.source_session == app.source.session_id(),
+                    _ => false,
+                })
     }
 }
 
