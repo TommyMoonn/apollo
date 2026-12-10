@@ -27,7 +27,7 @@ use gpui::{
 use crate::app::{
     Application, NavigationState, Operation, QueueAction, background,
     discovery::MediaToolsState,
-    queue::{QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
+    queue::{QueueConfirmation, QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
 };
 use crate::media::container::MediaContainer;
 use crate::progress_wake::MediaProgressWakeOwner;
@@ -252,7 +252,9 @@ struct ApolloRoot {
     dialog_focus: FocusHandle,
     retry_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
-    queue_cancel_confirming: bool,
+    queue_confirmation: Option<(QueueConfirmation, String)>,
+    active_cancel_focus: FocusHandle,
+    clear_finished_focus: FocusHandle,
     queue_removal: Option<(QueueRemoval, String, Option<usize>)>,
     bulk_edit_confirmation: Option<BulkEditConfirmation>,
     queue_cancel_focus: FocusHandle,
@@ -654,7 +656,9 @@ impl ApolloRoot {
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             retry_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             previous_focus: None,
-            queue_cancel_confirming: false,
+            queue_confirmation: None,
+            active_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            clear_finished_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             queue_removal: None,
             bulk_edit_confirmation: None,
             queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -1208,24 +1212,6 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn clear_finished(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        let progress = &mut self.progress_wake;
-        if matches!(
-            self.core
-                .queue_action(QueueAction::ClearFinished, || progress.begin()),
-            QueueEffect::Handled(true)
-        ) {
-            self.expanded_failure = None;
-            self.finished_error = None;
-            self.finished_focus.clear();
-            window.focus(&self.queue_back_focus, cx);
-        }
-        cx.notify();
-    }
-
     fn focus_waiting_after(
         &self,
         id: JobId,
@@ -1268,37 +1254,135 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn request_cancel_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_navigate()
-            || self.core.queue_origin().is_none()
-            || !self.queue_controls().cancel_queue
-        {
+    fn request_queue_confirmation(
+        &mut self,
+        action: QueueAction,
+        expected_job: Option<JobId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() || self.core.queue_origin().is_none() {
             return;
         }
+        let (target, message, focus) = match action {
+            QueueAction::CancelCurrent if self.queue_controls().allows(action, expected_job) => {
+                let Some(id) = expected_job else {
+                    return;
+                };
+                let Some(job) = self
+                    .core
+                    .queue
+                    .scheduler()
+                    .jobs()
+                    .iter()
+                    .find(|job| job.id() == id)
+                else {
+                    return;
+                };
+                let path = &job.media().path;
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                (
+                    QueueConfirmation::CancelJob(id),
+                    format!(
+                        "Cancel {name} ({})? Other queued jobs continue according to the current run state. Source and completed files are kept.",
+                        job.operation().display_name()
+                    ),
+                    self.active_cancel_focus.clone(),
+                )
+            }
+            QueueAction::CancelQueue if self.queue_controls().cancel_queue => {
+                let target = self.core.queue.cancellation_targets();
+                let QueueConfirmation::CancelQueue { jobs, pending } = &target else {
+                    unreachable!()
+                };
+                let message = format!(
+                    "Cancel {} unfinished jobs and stop processing? Finished records, source files and completed files are kept.",
+                    jobs.len() + pending.len()
+                );
+                (target, message, self.queue_cancel_focus.clone())
+            }
+            QueueAction::ClearFinished => {
+                let target = self.core.queue.finished_targets();
+                let QueueConfirmation::ClearFinished { jobs, pending } = &target else {
+                    unreachable!()
+                };
+                let count = jobs.len() + pending.len();
+                if count == 0 {
+                    return;
+                }
+                (
+                    target,
+                    format!(
+                        "Remove {count} finished records? Source and completed files are kept."
+                    ),
+                    self.clear_finished_focus.clone(),
+                )
+            }
+            _ => return,
+        };
         self.invalidate_drag();
-        self.previous_focus = window.focused(cx);
-        self.queue_cancel_confirming = true;
+        self.previous_focus = Some(focus);
+        self.queue_confirmation = Some((target, message));
         self.confirmation_modal.focus_cancel(window, cx);
         cx.notify();
     }
 
-    fn resolve_cancel_queue(
+    fn resolve_queue_confirmation(
         &mut self,
         confirmed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !std::mem::take(&mut self.queue_cancel_confirming) {
+        let Some((target, _)) = self.queue_confirmation.take() else {
             return;
-        }
-        if confirmed {
-            self.dispatch_queue_action(QueueAction::CancelQueue, None, cx);
-            self.expanded_failure = None;
-            self.finished_error = None;
-        }
+        };
         let previous = self.previous_focus.take();
-        let focus = if self.queue_controls().cancel_queue && self.can_navigate() {
-            previous.unwrap_or_else(|| self.queue_cancel_focus.clone())
+        let active = match &target {
+            QueueConfirmation::CancelJob(id) => Some(*id),
+            _ => None,
+        };
+        let clearing = matches!(&target, QueueConfirmation::ClearFinished { .. });
+        if confirmed && self.can_navigate() && self.core.queue_origin().is_some() {
+            if self.core.confirm_queue_action(target) {
+                self.core.queue_action_error = None;
+                if clearing {
+                    let scheduler = self.core.queue.scheduler();
+                    if self
+                        .expanded_failure
+                        .is_some_and(|id| !scheduler.jobs().iter().any(|job| job.id() == id))
+                    {
+                        self.expanded_failure = None;
+                    }
+                    if self
+                        .finished_error
+                        .as_ref()
+                        .is_some_and(|(id, _)| !scheduler.jobs().iter().any(|job| job.id() == *id))
+                    {
+                        self.finished_error = None;
+                    }
+                }
+            } else {
+                self.core.queue_action_error =
+                    Some("The selected jobs are no longer eligible for this action.".into());
+            }
+        }
+        let survives = if clearing {
+            let QueueConfirmation::ClearFinished { jobs, pending } =
+                self.core.queue.finished_targets()
+            else {
+                unreachable!()
+            };
+            !jobs.is_empty() || !pending.is_empty()
+        } else if let Some(id) = active {
+            self.queue_controls().cancel_job == Some(id)
+        } else {
+            self.queue_controls().cancel_queue
+        };
+        let focus = if survives && self.can_navigate() {
+            previous.unwrap_or_else(|| self.queue_back_focus.clone())
         } else {
             self.queue_back_focus.clone()
         };
@@ -1306,30 +1390,33 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn cancel_queue_view(
+    fn queue_confirmation_view(
         &self,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Deferred {
-        let mut keep = Button::new("keep-queue", "Keep queue", Tone::Standard);
-        keep.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-            root.resolve_cancel_queue(false, window, cx);
-        })));
-        let mut cancel = Button::new("confirm-cancel-queue", "Cancel queue", Tone::Primary);
-        if self.queue_controls().cancel_queue {
-            cancel.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_cancel_queue(true, window, cx);
+        let (target, message) = self
+            .queue_confirmation
+            .as_ref()
+            .expect("open queue confirmation");
+        let (title, label) = match target {
+            QueueConfirmation::CancelJob(_) => ("Cancel job?", "Cancel job"),
+            QueueConfirmation::CancelQueue { .. } => ("Cancel queue?", "Cancel queue"),
+            QueueConfirmation::ClearFinished { .. } => ("Clear finished?", "Clear finished"),
+        };
+        let mut keep = Button::new("keep-queue-records", "Keep", Tone::Standard);
+        keep.state =
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.resolve_queue_confirmation(false, window, cx)
             })));
-        }
-        self.confirmation_modal.render(
-            "Cancel queue?",
-            "Stop unfinished jobs and clear the queue, including finished entries? Completed files are kept.",
-            keep,
-            cancel,
-            palette,
-            window,
-        )
+        let mut confirm = Button::new("confirm-queue-action", label, Tone::Primary);
+        confirm.state =
+            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                root.resolve_queue_confirmation(true, window, cx)
+            })));
+        self.confirmation_modal
+            .render(title, message, keep, confirm, palette, window)
     }
 
     fn accept_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -1447,7 +1534,7 @@ impl ApolloRoot {
             && self.bulk_edit_confirmation.is_none()
             && self.theme_remove_id.is_none()
             && self.shortcut_edit.is_none()
-            && !self.queue_cancel_confirming
+            && self.queue_confirmation.is_none()
             && self.queue_removal.is_none()
             && !self.file_dialog.is_pending()
     }
@@ -4929,8 +5016,8 @@ impl ApolloRoot {
         if self.theme_remove_id.is_some() {
             self.resolve_theme_removal(false, window, cx);
         }
-        if self.queue_cancel_confirming {
-            self.resolve_cancel_queue(false, window, cx);
+        if self.queue_confirmation.is_some() {
+            self.resolve_queue_confirmation(false, window, cx);
         }
         if self.queue_removal.is_some() {
             self.resolve_queue_removal(false, window, cx);
@@ -5619,6 +5706,8 @@ impl Render for ApolloRoot {
                     .core
                     .queue
                     .pending_entry_rows(self.core.discovery.upscale_capabilities());
+                let cancelled_entries = self.core.queue.cancelled_entry_rows();
+                let has_finished = !finished_ids.is_empty() || !cancelled_entries.is_empty();
                 let bulk_edit_groups = self.core.queue.bulk_edit_groups();
                 let pending_entry_ids: HashSet<_> =
                     pending_entries.iter().map(|entry| entry.id).collect();
@@ -5684,16 +5773,23 @@ impl Render for ApolloRoot {
                     let mut cancel =
                         Button::new(("cancel-active", id.get()), "Cancel job", Tone::Standard);
                     if controls.cancel_job == Some(id) && self.can_navigate() {
-                        cancel.state =
-                            ActionState::Enabled(Box::new(cx.listener(move |root, _, _, cx| {
-                                root.dispatch_queue_action(
+                        cancel.state = ActionState::Enabled(Box::new(cx.listener(
+                            move |root, _, window, cx| {
+                                root.request_queue_confirmation(
                                     QueueAction::CancelCurrent,
                                     Some(id),
+                                    window,
                                     cx,
                                 );
-                            })));
+                            },
+                        )));
                     }
-                    cancel.render(palette, window)
+                    let cancel = cancel.render(palette, window);
+                    if controls.cancel_job == Some(id) && self.can_navigate() {
+                        cancel.track_focus(&self.active_cancel_focus)
+                    } else {
+                        cancel
+                    }
                 });
                 let mut cancel_queue =
                     Button::new("cancel-queue", "Cancel queue", Tone::Destructive);
@@ -5701,7 +5797,12 @@ impl Render for ApolloRoot {
                     cancel_queue.state =
                         ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                             window.focus(&root.queue_cancel_focus, cx);
-                            root.request_cancel_queue(window, cx);
+                            root.request_queue_confirmation(
+                                QueueAction::CancelQueue,
+                                None,
+                                window,
+                                cx,
+                            );
                         })));
                 }
                 let cancel_queue = cancel_queue.render(palette, window);
@@ -5727,15 +5828,25 @@ impl Render for ApolloRoot {
                     remove_all
                 };
                 let mut clear = Button::new("clear-finished", "Clear finished", Tone::Standard);
-                if !finished_ids.is_empty() && self.can_navigate() {
+                if has_finished && self.can_navigate() {
                     clear.state =
                         ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            root.clear_finished(window, cx);
+                            root.request_queue_confirmation(
+                                QueueAction::ClearFinished,
+                                None,
+                                window,
+                                cx,
+                            );
                         })));
                 }
                 let clear = clear
                     .render(palette, window)
                     .aria_description("Remove finished job records only. Output files are kept.");
+                let clear = if has_finished && self.can_navigate() {
+                    clear.track_focus(&self.clear_finished_focus)
+                } else {
+                    clear
+                };
                 let back = back.render_icon(components::IconRole::Back, palette, window);
                 let back = if self.can_navigate() {
                     back.track_focus(&self.queue_back_focus)
@@ -5747,6 +5858,7 @@ impl Render for ApolloRoot {
                         scheduler,
                         queue::HeaderState {
                             pending_entries: self.core.queue.pending_entry_count(),
+                            cancelled_entries: cancelled_entries.len(),
                             back,
                             add,
                             scheduler_actions: components::selector(
@@ -5766,6 +5878,7 @@ impl Render for ApolloRoot {
                         scheduler,
                         queue::BodyState {
                             pending_entries: &pending_entries,
+                            cancelled_entries: &cancelled_entries,
                             bulk_edit_buttons: queue::bulk_edit_buttons(
                                 &bulk_edit_groups,
                                 palette,
@@ -5794,7 +5907,7 @@ impl Render for ApolloRoot {
                                 },
                             ),
                             active_cancel,
-                            clear_finished: (!finished_ids.is_empty()).then_some(clear),
+                            clear_finished: has_finished.then_some(clear),
                             action_error: self.core.queue_action_error.as_deref(),
                             expanded: self.expanded_failure,
                             row_error: self
@@ -6148,7 +6261,7 @@ impl Render for ApolloRoot {
                     if root.exit == ExitState::Open
                         && root.pending_batch_operation.is_none()
                         && root.bulk_edit_confirmation.is_none()
-                        && !root.queue_cancel_confirming
+                        && root.queue_confirmation.is_none()
                         && root.queue_removal.is_none()
                         && root.theme_remove_id.is_none()
                         && matches!(root.shortcut_edit, Some(ShortcutEdit::Capture { .. }))
@@ -6167,7 +6280,7 @@ impl Render for ApolloRoot {
                 if root.pending_batch_operation.is_some()
                     || root.exit == ExitState::Confirming
                     || root.bulk_edit_confirmation.is_some()
-                    || root.queue_cancel_confirming
+                    || root.queue_confirmation.is_some()
                     || root.queue_removal.is_some()
                     || root.theme_remove_id.is_some()
                 {
@@ -6183,7 +6296,7 @@ impl Render for ApolloRoot {
                         } else if root.theme_remove_id.is_some() {
                             root.resolve_theme_removal(false, window, cx);
                         } else {
-                            root.resolve_cancel_queue(false, window, cx);
+                            root.resolve_queue_confirmation(false, window, cx);
                         }
                         cx.stop_propagation();
                     } else if event.keystroke.key == "tab"
@@ -6249,8 +6362,8 @@ impl Render for ApolloRoot {
                         Some(self.bulk_edit_confirmation_view(palette, window, cx))
                     } else if self.queue_removal.is_some() {
                         Some(self.queue_removal_view(palette, window, cx))
-                    } else if self.queue_cancel_confirming {
-                        Some(self.cancel_queue_view(palette, window, cx))
+                    } else if self.queue_confirmation.is_some() {
+                        Some(self.queue_confirmation_view(palette, window, cx))
                     } else if let Some(id) = &self.theme_remove_id {
                         Some(self.theme_removal_view(id, palette, window, cx))
                     } else if self.shortcut_edit.is_some() {

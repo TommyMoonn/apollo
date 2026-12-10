@@ -53,6 +53,20 @@ pub(crate) enum QueueRemoval {
     All(Vec<WaitingTarget>),
 }
 
+/// Stable destructive targets, captured before opening a confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QueueConfirmation {
+    CancelJob(JobId),
+    CancelQueue {
+        jobs: Vec<JobId>,
+        pending: Vec<entries::QueueEntryId>,
+    },
+    ClearFinished {
+        jobs: Vec<JobId>,
+        pending: Vec<entries::QueueEntryId>,
+    },
+}
+
 #[cfg(any(windows, test))]
 impl QueueWorkflow {
     pub(crate) fn bulk_edit_groups(&self) -> Vec<BulkEditGroup> {
@@ -519,6 +533,85 @@ impl Default for QueueWorkflow {
 }
 
 impl QueueWorkflow {
+    pub(crate) fn cancellation_targets(&self) -> QueueConfirmation {
+        QueueConfirmation::CancelQueue {
+            jobs: self
+                .scheduler
+                .jobs()
+                .iter()
+                .filter(|job| job.state().is_pending())
+                .map(QueuedJob::id)
+                .collect(),
+            pending: self.entries.pending_ids().collect(),
+        }
+    }
+
+    pub(crate) fn finished_targets(&self) -> QueueConfirmation {
+        QueueConfirmation::ClearFinished {
+            jobs: self
+                .scheduler
+                .jobs()
+                .iter()
+                .filter(|job| job.state().is_terminal())
+                .map(QueuedJob::id)
+                .collect(),
+            pending: self.entries.cancelled_ids().collect(),
+        }
+    }
+
+    fn confirm_destructive(&mut self, targets: QueueConfirmation) -> bool {
+        let changed = match targets {
+            QueueConfirmation::CancelJob(id) => self.scheduler.cancel_job(id),
+            QueueConfirmation::CancelQueue { jobs, pending } => {
+                if self
+                    .scheduler
+                    .active_job()
+                    .is_some_and(|id| !jobs.contains(&id))
+                {
+                    return false;
+                }
+                let mut changed = self.scheduler.cancel_jobs(&jobs);
+                for id in pending {
+                    if self.entries.cancel_pending(id) {
+                        changed = true;
+                        #[cfg(any(windows, test))]
+                        if let Some(session) = &mut self.inspection {
+                            session.pending.retain(|(_, pending)| *pending != id);
+                        }
+                    }
+                }
+                changed
+            }
+            QueueConfirmation::ClearFinished { jobs, pending } => {
+                self.scheduler.clear_finished_jobs(&jobs) + self.entries.clear_cancelled(&pending)
+                    > 0
+            }
+        };
+        self.entries.reconcile_scheduler(&self.scheduler);
+        changed
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cancelled_entry_rows(&self) -> Vec<entries::PendingEntryRow> {
+        self.entries
+            .cancelled_ids()
+            .filter_map(|id| {
+                let path = self.entries.path(id)?;
+                Some(entries::PendingEntryRow {
+                    id,
+                    name: path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    operation: self.entries.operation(id)?,
+                    status: "Cancelled".into(),
+                    editable: false,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn scheduler(&self) -> &MediaQueue {
         &self.scheduler
     }
@@ -554,7 +647,9 @@ impl QueueWorkflow {
                     entries::EntryReadiness::Inspecting => "Inspecting".to_owned(),
                     entries::EntryReadiness::Ready => "Ready".to_owned(),
                     entries::EntryReadiness::NotReady(reason) => format!("Not ready · {reason}"),
-                    entries::EntryReadiness::Admitted(_) => return None,
+                    entries::EntryReadiness::Admitted(_) | entries::EntryReadiness::Cancelled => {
+                        return None;
+                    }
                 };
                 Some(entries::PendingEntryRow {
                     id: *id,
@@ -750,6 +845,10 @@ impl QueueWorkflow {
 
     pub(crate) fn entry_exists(&self, id: entries::QueueEntryId) -> bool {
         self.entries.contains(id)
+            && !self
+                .entries
+                .cancelled_ids()
+                .any(|cancelled| cancelled == id)
     }
 
     pub(crate) fn enqueue(
@@ -1013,6 +1112,18 @@ impl Application {
         changed
     }
 
+    /// The GPUI confirmation boundary supplies the original snapshot, not the current selection.
+    pub(crate) fn confirm_queue_action(&mut self, targets: QueueConfirmation) -> bool {
+        if self.is_closing() {
+            return false;
+        }
+        let changed = self.queue.confirm_destructive(targets);
+        if changed && self.batch_setup.is_some() {
+            self.refresh_batch_admission();
+        }
+        changed
+    }
+
     pub(crate) fn queue_action(
         &mut self,
         action: QueueAction,
@@ -1053,14 +1164,15 @@ impl Application {
                     wake,
                 ))
             }
-            QueueAction::CancelCurrent => Handled(self.queue.scheduler.cancel_current()),
+            QueueAction::CancelCurrent => Handled(
+                self.queue
+                    .scheduler()
+                    .active_job()
+                    .is_some_and(|id| self.confirm_queue_action(QueueConfirmation::CancelJob(id))),
+            ),
             QueueAction::StopAfterCurrent => Handled(self.queue.scheduler.stop_after_current()),
             QueueAction::CancelQueue => {
-                let changed = self.queue.scheduler.cancel_and_clear();
-                if changed && self.batch_setup.is_some() {
-                    self.refresh_batch_admission();
-                }
-                Handled(changed)
+                Handled(self.confirm_queue_action(self.queue.cancellation_targets()))
             }
             QueueAction::Edit(id) => {
                 let Some(origin) = self.queue_origin() else {
@@ -1116,7 +1228,9 @@ impl Application {
                     .map(|_| true);
                 Handled(self.record_queue_mutation(result))
             }
-            QueueAction::ClearFinished => Handled(self.queue.scheduler.clear_finished() > 0),
+            QueueAction::ClearFinished => {
+                Handled(self.confirm_queue_action(self.queue.finished_targets()))
+            }
             QueueAction::OpenOutput(id) | QueueAction::ShowInFolder(id) => {
                 if self.queue_origin().is_none() {
                     return Handled(false);

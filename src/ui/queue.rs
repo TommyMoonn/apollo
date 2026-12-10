@@ -45,9 +45,10 @@ impl Section {
 }
 
 #[cfg(any(windows, test))]
-fn summary(jobs: &[QueuedJob], pending_entries: usize) -> String {
+fn summary(jobs: &[QueuedJob], pending_entries: usize, cancelled_entries: usize) -> String {
     let [processing, waiting, finished] = Section::ALL.map(|section| section.jobs(jobs).count());
     let waiting = waiting + pending_entries;
+    let finished = finished + cancelled_entries;
     format!("{processing} processing · {waiting} waiting · {finished} finished")
 }
 
@@ -467,6 +468,7 @@ mod view {
 
     pub(crate) struct HeaderState {
         pub pending_entries: usize,
+        pub cancelled_entries: usize,
         pub back: Stateful<Div>,
         pub add: Stateful<Div>,
         pub scheduler_actions: Div,
@@ -481,6 +483,7 @@ mod view {
     ) -> Div {
         let HeaderState {
             pending_entries,
+            cancelled_entries,
             back,
             add,
             scheduler_actions,
@@ -516,7 +519,7 @@ mod view {
                 Some(back),
                 "Queue",
                 TextRole::PageTitle,
-                Some(summary(queue.jobs(), pending_entries)),
+                Some(summary(queue.jobs(), pending_entries, cancelled_entries)),
                 Some(status),
                 div()
                     .flex()
@@ -577,6 +580,7 @@ mod view {
 
     pub(crate) struct BodyState<'a> {
         pub pending_entries: &'a [PendingEntryRow],
+        pub cancelled_entries: &'a [PendingEntryRow],
         pub bulk_edit_buttons: Vec<Stateful<Div>>,
         pub active_cancel: Option<Stateful<Div>>,
         pub clear_finished: Option<Stateful<Div>>,
@@ -599,6 +603,7 @@ mod view {
     ) -> Div {
         let BodyState {
             pending_entries,
+            cancelled_entries,
             mut bulk_edit_buttons,
             active_cancel,
             clear_finished,
@@ -607,7 +612,7 @@ mod view {
             row_error,
         } = state;
         let jobs = queue.jobs();
-        if jobs.is_empty() && pending_entries.is_empty() {
+        if jobs.is_empty() && pending_entries.is_empty() && cancelled_entries.is_empty() {
             return div()
                 .flex()
                 .flex_col()
@@ -682,6 +687,7 @@ mod view {
                     .filter(|section| {
                         section.jobs(jobs).next().is_some()
                             || (*section == Section::Waiting && !pending_entries.is_empty())
+                            || (*section == Section::Finished && !cancelled_entries.is_empty())
                     })
                     .enumerate()
                     .map(|(section_index, section)| {
@@ -941,6 +947,99 @@ mod view {
                                                             .when(!stacked(section), |actions| {
                                                                 actions.flex_shrink_0()
                                                             }),
+                                                    ),
+                                            )
+                                    })
+                                    .collect::<Vec<_>>()
+                            } else if section == Section::Finished {
+                                cancelled_entries
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, entry)| {
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(ui_px(density_metrics().row_gap))
+                                            .when(index > 0 || count > 0, |row| {
+                                                row.child(components::separator(palette))
+                                            })
+                                            .child(
+                                                div()
+                                                    .id(("cancelled-entry", entry.id.get()))
+                                                    .role(Role::Group)
+                                                    .aria_label(format!(
+                                                        "{}, {}, Cancelled",
+                                                        entry.name,
+                                                        entry.operation.label()
+                                                    ))
+                                                    .flex()
+                                                    .items_center()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .flex_shrink_0()
+                                                    .py(ui_px(density_metrics().extra_row_padding))
+                                                    .gap(ui_px(M.related))
+                                                    .when(stacked(section), |row| {
+                                                        row.flex_col().items_start()
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .when(stacked(section), |identity| {
+                                                                identity.w_full()
+                                                            })
+                                                            .when(!stacked(section), |identity| {
+                                                                identity.flex_1()
+                                                            })
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .justify_center()
+                                                            .gap(ui_px(
+                                                                density_metrics().detail_gap,
+                                                            ))
+                                                            .child(components::with_tooltip(
+                                                                TextRole::Body
+                                                                    .apply(div())
+                                                                    .id("cancelled-source-name")
+                                                                    .truncate()
+                                                                    .child(entry.name.clone()),
+                                                                entry.name.clone(),
+                                                                palette,
+                                                            ))
+                                                            .child(
+                                                                TextRole::Secondary
+                                                                    .apply(div())
+                                                                    .text_color(rgba(
+                                                                        palette.secondary(),
+                                                                    ))
+                                                                    .child(entry.operation.label()),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(ui_px(M.related))
+                                                            .when(stacked(section), |group| {
+                                                                group.w_full()
+                                                            })
+                                                            .when(!stacked(section), |group| {
+                                                                group
+                                                                    .w(finished_width)
+                                                                    .flex_shrink_0()
+                                                            })
+                                                            .child(
+                                                                components::status(
+                                                                    Some(StatusIcon::Cancelled),
+                                                                    "Cancelled",
+                                                                    palette,
+                                                                    window,
+                                                                    None,
+                                                                )
+                                                                .when(!stacked(section), |status| {
+                                                                    status.w(status_width)
+                                                                }),
+                                                            ),
                                                     ),
                                             )
                                     })
@@ -1394,7 +1493,10 @@ mod tests {
         assert_eq!(ids(Section::Processing), [2]);
         assert_eq!(ids(Section::Waiting), [4, 3]);
         assert_eq!(ids(Section::Finished), [1, 5, 6]);
-        assert_eq!(summary(&jobs, 0), "1 processing · 2 waiting · 3 finished");
+        assert_eq!(
+            summary(&jobs, 0, 0),
+            "1 processing · 2 waiting · 3 finished"
+        );
         assert!(
             failure_details(&jobs[4])
                 .unwrap()
@@ -1422,18 +1524,19 @@ mod tests {
         assert!(allowed(&jobs[1]).is_empty());
         assert!(allowed(&jobs[2]).is_empty());
         assert!(failure_details(&jobs[0]).is_none());
-        assert_eq!(summary(&[], 0), "0 processing · 0 waiting · 0 finished");
-        assert_eq!(summary(&[], 3), "0 processing · 3 waiting · 0 finished");
+        assert_eq!(summary(&[], 0, 0), "0 processing · 0 waiting · 0 finished");
+        assert_eq!(summary(&[], 3, 0), "0 processing · 3 waiting · 0 finished");
+        assert_eq!(summary(&[], 1, 2), "0 processing · 1 waiting · 2 finished");
         assert_eq!(
-            summary(&jobs[0..1], 0),
+            summary(&jobs[0..1], 0, 0),
             "0 processing · 0 waiting · 1 finished"
         );
         assert_eq!(
-            summary(&jobs[1..2], 0),
+            summary(&jobs[1..2], 0, 0),
             "0 processing · 1 waiting · 0 finished"
         );
         assert_eq!(
-            summary(&jobs[2..3], 0),
+            summary(&jobs[2..3], 0, 0),
             "1 processing · 0 waiting · 0 finished"
         );
         assert_eq!(Section::Waiting.title(), "Waiting");

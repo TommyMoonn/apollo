@@ -22,7 +22,6 @@ pub struct MediaQueue {
     run_state: QueueRunState,
     active_job: Option<JobId>,
     cancellation_pending: bool,
-    discard_active_on_settlement: bool,
     execution: MediaExecution,
 }
 
@@ -46,7 +45,6 @@ impl MediaQueue {
             run_state: QueueRunState::Stopped,
             active_job: None,
             cancellation_pending: false,
-            discard_active_on_settlement: false,
             execution: MediaExecution::new(),
         }
     }
@@ -77,7 +75,7 @@ impl MediaQueue {
     }
 
     pub fn cancellation_pending(&self) -> bool {
-        self.cancellation_pending || self.discard_active_on_settlement
+        self.cancellation_pending
     }
 
     pub fn is_started(&self) -> bool {
@@ -266,27 +264,40 @@ impl MediaQueue {
 
     /// Stop execution while retaining terminal records for shutdown diagnostics.
     pub fn cancel_queue(&mut self) -> bool {
-        let mut changed = self.run_state != QueueRunState::Stopped;
-        self.run_state = QueueRunState::Stopped;
+        let targets = self
+            .jobs
+            .iter()
+            .filter(|job| job.state().is_pending())
+            .map(QueuedJob::id)
+            .collect::<Vec<_>>();
+        self.cancel_jobs(&targets)
+    }
+
+    /// Cancel only the captured unfinished jobs. A different active job is never cancelled.
+    pub(crate) fn cancel_jobs(&mut self, targets: &[JobId]) -> bool {
+        if self.active_job.is_some_and(|id| !targets.contains(&id)) {
+            return false;
+        }
+        let mut changed = false;
         for job in &mut self.jobs {
-            if matches!(job.state(), QueueJobState::Waiting) {
+            if targets.contains(&job.id()) && matches!(job.state(), QueueJobState::Waiting) {
                 job.set_state(QueueJobState::Cancelled);
                 changed = true;
             }
         }
-        self.cancel_current() || changed
+        let active_targeted = self.active_job.is_some_and(|id| targets.contains(&id));
+        if changed || active_targeted {
+            changed |= self.run_state != QueueRunState::Stopped;
+            self.run_state = QueueRunState::Stopped;
+            if active_targeted {
+                changed |= self.cancel_current();
+            }
+        }
+        changed
     }
 
-    /// Cancel the current queue and remove its records, without deleting published files.
-    /// Keep the active execution until settlement; any new submissions are independent.
-    pub(crate) fn cancel_and_clear(&mut self) -> bool {
-        if self.pending_count() == 0 || self.discard_active_on_settlement {
-            return false;
-        }
-        self.cancel_queue();
-        self.discard_active_on_settlement = self.active_job.is_some();
-        self.clear_finished();
-        true
+    pub(crate) fn cancel_job(&mut self, expected: JobId) -> bool {
+        self.active_job == Some(expected) && self.cancel_current()
     }
 
     pub fn replace_waiting_operation(
@@ -414,8 +425,19 @@ impl MediaQueue {
     }
 
     pub fn clear_finished(&mut self) -> usize {
+        let targets = self
+            .jobs
+            .iter()
+            .filter(|job| job.state().is_terminal())
+            .map(QueuedJob::id)
+            .collect::<Vec<_>>();
+        self.clear_finished_jobs(&targets)
+    }
+
+    pub(crate) fn clear_finished_jobs(&mut self, targets: &[JobId]) -> usize {
         let previous_len = self.jobs.len();
-        self.jobs.retain(|job| !job.state().is_terminal());
+        self.jobs
+            .retain(|job| !job.state().is_terminal() || !targets.contains(&job.id()));
         previous_len - self.jobs.len()
     }
 
@@ -473,15 +495,8 @@ impl MediaQueue {
                 unreachable!("an active queue job must own a non-idle media execution")
             }
         };
-        // A cancellation can race successful publication or fail during cleanup.
-        // Discard settled records on bulk cancellation, but keep failures visible.
-        if std::mem::take(&mut self.discard_active_on_settlement)
-            && !matches!(terminal_state, QueueJobState::Failed(_))
-        {
-            self.jobs.retain(|job| job.id() != active_job);
-        } else {
-            self.job_mut(active_job).set_state(terminal_state);
-        }
+        // Preserve the actual settlement outcome even when cancellation races publication.
+        self.job_mut(active_job).set_state(terminal_state);
         self.active_job = None;
         self.cancellation_pending = false;
         assert!(
@@ -2442,7 +2457,54 @@ mod tests {
     }
 
     #[test]
-    fn cancel_and_clear_keeps_active_until_settlement_and_preserves_files() {
+    fn stale_active_cancel_and_history_clear_do_not_target_newly_settled_jobs() {
+        let directory = TestDirectory::new("stale-confirmation");
+        let (identity, media) = media(&directory, "source.mkv");
+        let mut queue = MediaQueue::new();
+        let output = directory.path().join("published.mkv");
+        let first = queue
+            .enqueue(&identity, &media, remux(&media, output.clone()))
+            .unwrap();
+        fs::write(&output, b"published").unwrap();
+        queue.job_mut(first).set_state(QueueJobState::Completed {
+            output: output.clone(),
+        });
+        let active = queue
+            .enqueue(
+                &identity,
+                &media,
+                remux(&media, directory.path().join("active.mkv")),
+            )
+            .unwrap();
+        let next = queue
+            .enqueue(
+                &identity,
+                &media,
+                remux(&media, directory.path().join("next.mkv")),
+            )
+            .unwrap();
+        let tools = tools(&directory);
+        let process = FakeProcessControl::running();
+        let handle = process.clone();
+        let mut processes = [process, FakeProcessControl::running()].into_iter();
+        let mut launcher = |_, _| Ok(processes.next().expect("only two launches"));
+        assert!(queue.start_with_launcher(&tools, true, &mut launcher));
+        let clear = [first];
+        handle.set_state(MediaProcessState::Cancelled);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(queue.active_job(), Some(next));
+        assert!(!queue.cancel_job(active));
+        assert!(!queue.cancel_jobs(&[active]));
+        assert!(!queue.cancellation_pending());
+        assert_eq!(queue.clear_finished_jobs(&clear), 1);
+        assert_eq!(queue.jobs()[0].id(), active);
+        assert_eq!(queue.jobs()[0].state(), &QueueJobState::Cancelled);
+        assert_eq!(queue.active_job(), Some(next));
+        assert_eq!(fs::read(output).unwrap(), b"published");
+    }
+
+    #[test]
+    fn targeted_cancel_keeps_history_until_settlement_and_preserves_files() {
         let directory = TestDirectory::new("cancel-and-clear");
         let (identity, media) = media(&directory, "source.mkv");
         let mut queue = MediaQueue::new();
@@ -2479,9 +2541,22 @@ mod tests {
         let temporary = queue.temporary_output_path().unwrap().to_path_buf();
         fs::write(&temporary, b"partial").unwrap();
 
-        assert!(queue.cancel_and_clear());
-        assert!(!queue.cancel_and_clear());
-        assert_eq!(queue.jobs().len(), 1);
+        let targets = queue
+            .jobs()
+            .iter()
+            .filter(|job| job.state().is_pending())
+            .map(|job| job.id())
+            .collect::<Vec<_>>();
+        let late = queue
+            .enqueue(
+                &identity,
+                &media,
+                remux(&media, directory.path().join("late.mkv")),
+            )
+            .unwrap();
+        assert!(queue.cancel_jobs(&targets));
+        assert!(!queue.cancel_jobs(&targets));
+        assert_eq!(queue.jobs().len(), 4);
         assert_eq!(queue.active_job(), Some(active));
         assert!(queue.cancellation_pending());
         assert_eq!(queue.run_state(), QueueRunState::Stopped);
@@ -2491,18 +2566,29 @@ mod tests {
         handle.set_state(MediaProcessState::Cancelled);
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
 
-        assert!(queue.jobs().is_empty());
+        assert_eq!(queue.jobs().len(), 4);
+        assert!(matches!(
+            queue.jobs()[0].state(),
+            QueueJobState::Completed { .. }
+        ));
+        assert!(
+            queue.jobs()[1..3]
+                .iter()
+                .all(|job| job.state() == &QueueJobState::Cancelled)
+        );
+        assert_eq!(queue.jobs()[3].id(), late);
+        assert_eq!(queue.jobs()[3].state(), &QueueJobState::Waiting);
         assert!(!queue.cancellation_pending());
         assert!(!queue.is_running());
         assert!(!temporary.exists());
         assert_eq!(fs::read(&completed_output).unwrap(), b"published");
         assert!(media.path.exists());
         assert_eq!(queue.run_state(), QueueRunState::Stopped);
-        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(queue.pending_count(), 1);
     }
 
     #[test]
-    fn cancel_and_clear_preserves_new_admission_and_reports_settlement_failure() {
+    fn targeted_cancel_preserves_new_admission_and_reports_settlement_outcome() {
         for fails in [false, true] {
             let directory = TestDirectory::new("cancel-and-clear-race");
             let (identity, media) = media(&directory, "source.mkv");
@@ -2522,7 +2608,7 @@ mod tests {
             }
             // The worker may already have claimed completion before the cancel request.
             handle.set_state(MediaProcessState::Completed);
-            assert!(queue.cancel_and_clear());
+            assert!(queue.cancel_queue());
             let new = queue
                 .enqueue(
                     &identity,
@@ -2534,7 +2620,7 @@ mod tests {
             assert_eq!(queue.run_state(), QueueRunState::Stopped);
             assert!(!queue.cancellation_pending());
             assert_eq!(queue.active_job(), None);
-            assert_eq!(queue.jobs().len(), if fails { 2 } else { 1 });
+            assert_eq!(queue.jobs().len(), 2);
             assert_eq!(queue.jobs().last().unwrap().id(), new);
             assert_eq!(
                 queue.jobs().last().unwrap().state(),
@@ -2550,6 +2636,10 @@ mod tests {
                 ));
             } else {
                 assert_eq!(fs::read(output).unwrap(), b"complete");
+                assert!(matches!(
+                    queue.jobs()[0].state(),
+                    QueueJobState::Completed { .. }
+                ));
             }
         }
     }

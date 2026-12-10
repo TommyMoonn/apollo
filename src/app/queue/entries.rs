@@ -50,6 +50,9 @@ struct QueueEntry {
 
 enum EntryState {
     Inspecting(EntrySeed),
+    Cancelled {
+        operation: Operation,
+    },
     Failed {
         reason: String,
         operation: Operation,
@@ -104,6 +107,7 @@ pub(crate) enum EntryReadiness {
     NotReady(String),
     Ready,
     Admitted(JobId),
+    Cancelled,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -248,7 +252,9 @@ impl QueueEntries {
             .find(|entry| entry.id == id)
             .map(|entry| match &entry.state {
                 EntryState::Inspecting(seed) => seed.operation,
-                EntryState::Failed { operation, .. } => *operation,
+                EntryState::Failed { operation, .. } | EntryState::Cancelled { operation } => {
+                    *operation
+                }
                 EntryState::Draft { editor, .. } => editor.active_operation,
             })
     }
@@ -507,6 +513,35 @@ impl QueueEntries {
             };
             jobs.contains(&id)
         });
+    }
+
+    pub(crate) fn cancelled_ids(&self) -> impl Iterator<Item = QueueEntryId> + '_ {
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.state, EntryState::Cancelled { .. }))
+            .map(|entry| entry.id)
+    }
+
+    pub(crate) fn cancel_pending(&mut self, id: QueueEntryId) -> bool {
+        let Some(entry) = self.entry_mut(id).filter(|entry| entry.is_pending()) else {
+            return false;
+        };
+        let operation = match &entry.state {
+            EntryState::Inspecting(seed) => seed.operation,
+            EntryState::Failed { operation, .. } => *operation,
+            EntryState::Draft { editor, .. } => editor.active_operation,
+            EntryState::Cancelled { .. } => return false,
+        };
+        entry.state = EntryState::Cancelled { operation };
+        true
+    }
+
+    pub(crate) fn clear_cancelled(&mut self, targets: &[QueueEntryId]) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|entry| {
+            !matches!(entry.state, EntryState::Cancelled { .. }) || !targets.contains(&entry.id)
+        });
+        before - self.entries.len()
     }
 
     pub(crate) fn remove_pending(&mut self, id: QueueEntryId) -> bool {
@@ -791,7 +826,7 @@ impl QueueEntry {
     }
 
     fn is_pending(&self) -> bool {
-        self.admitted_job().is_none()
+        !matches!(self.state, EntryState::Cancelled { .. }) && self.admitted_job().is_none()
     }
 
     fn request(
@@ -800,6 +835,7 @@ impl QueueEntry {
     ) -> Result<(&MediaFile, QueuedOperation), EntryReadiness> {
         match &self.state {
             EntryState::Inspecting(_) => Err(EntryReadiness::Inspecting),
+            EntryState::Cancelled { .. } => Err(EntryReadiness::Cancelled),
             EntryState::Failed { reason, .. } => Err(EntryReadiness::NotReady(reason.clone())),
             EntryState::Draft {
                 admitted: Some(job),

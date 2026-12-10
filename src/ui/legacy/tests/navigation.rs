@@ -320,7 +320,12 @@ fn workspace_queue_edit_is_blocked_during_automatic_advancement() {
     assert_eq!(queue.jobs()[1].id(), waiting_id);
     assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);
     assert!(app.handle_queue_action(QueueAction::CancelQueue));
-    assert!(app.core.queue.scheduler().jobs().is_empty());
+    assert_eq!(app.core.queue.scheduler().jobs().len(), 2);
+    assert_eq!(app.core.queue.scheduler().jobs()[1].id(), waiting_id);
+    assert_eq!(
+        app.core.queue.scheduler().jobs()[1].state(),
+        &QueueJobState::Cancelled
+    );
 
     fs::remove_dir_all(directory).unwrap();
 }

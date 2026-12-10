@@ -385,3 +385,32 @@ fn encoder_readiness_does_not_admit_auto_before_discovery_or_reset_the_draft() {
         matches!(job.operation(), QueuedOperation::Upscale(request) if request.encoder_settings.selection() == VideoEncoderSelection::Cpu)
     );
 }
+
+#[test]
+fn cancelled_inspection_and_drafts_are_history_not_admission_candidates() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = source(directory.path(), "first.mp4");
+    let second = source(directory.path(), "second.mp4");
+    let mut queue = QueueWorkflow::default();
+    let inspecting = import(&mut queue.entries, &first, 1);
+    let draft = ready(&mut queue.entries, &second, 2);
+    let cancellation = queue.cancellation_targets();
+    let late = ready(&mut queue.entries, &source(directory.path(), "late.mp4"), 3);
+    // Capturing a confirmation alone has no effect. Dismissing discards only the snapshot.
+    assert_eq!(queue.pending_entry_count(), 3);
+    assert!(queue.confirm_destructive(cancellation));
+    assert!(!queue.entries.settle(inspecting, Ok(inspected(&first))));
+    assert!(queue.entries.editor_mut(draft).is_none());
+    assert_eq!(
+        queue.entries.cancelled_ids().collect::<Vec<_>>(),
+        [inspecting, draft]
+    );
+    assert_eq!(queue.entries.pending_ids().collect::<Vec<_>>(), [late]);
+    assert_eq!(queue.pending_entry_rows(CHECKING).len(), 1);
+    let clear = queue.finished_targets();
+    assert!(queue.entries.cancel_pending(late));
+    assert!(queue.confirm_destructive(clear));
+    assert_eq!(queue.entries.cancelled_ids().collect::<Vec<_>>(), [late]);
+    assert!(queue.admit_pending(CHECKING).unwrap().is_empty());
+    assert!(first.path.exists() && second.path.exists());
+}

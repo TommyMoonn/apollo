@@ -67,7 +67,10 @@ fn queue_cancel_requires_confirmation_and_dismissal_keeps_waiting_jobs() {
     app.handle_queue_view_action(QueueAction::CancelQueue);
     app.resolve_queue_cancellation(true);
     assert!(!app.confirm_cancel_queue);
-    assert!(app.core.queue.scheduler().jobs().is_empty());
+    assert_eq!(
+        app.core.queue.scheduler().jobs()[0].state(),
+        &QueueJobState::Cancelled
+    );
     assert_eq!(
         app.core.queue.scheduler().run_state(),
         QueueRunState::Stopped
@@ -516,7 +519,7 @@ fn dispatch_submission(app: &mut ApolloApp, operation: Operation, process_now: b
 }
 
 #[test]
-fn migrated_form_actions_admit_equivalent_requests_and_restart_after_queue_clear() {
+fn migrated_form_actions_admit_equivalent_requests_and_restart_after_cancellation() {
     for operation in [
         Operation::AudioMix,
         Operation::Remux,
@@ -655,9 +658,10 @@ fn migrated_form_actions_admit_equivalent_requests_and_restart_after_queue_clear
         assert!(app.core.process_now_allowed());
         dispatch_submission(&mut app, operation, true);
         let queue = app.core.queue.scheduler();
-        assert_eq!(queue.jobs().len(), 1);
-        assert_eq!(queue.jobs()[0].operation(), &first_request);
-        assert!(queue.jobs()[0].state().is_terminal());
+        assert_eq!(queue.jobs().len(), 3);
+        assert_eq!(queue.jobs()[1].state(), &QueueJobState::Cancelled);
+        assert_eq!(queue.jobs()[2].operation(), &first_request);
+        assert!(queue.jobs().iter().all(|job| job.state().is_terminal()));
         fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -142,10 +142,10 @@ Imported files are already queue members before scheduler admission; there is no
 
 Queue controls:
 
-- `Cancel job` requests cancellation of the active job and continues advancement only while the queue is Running. The active job remains owned and displays Cancelling until process and output settlement finishes.
+- `Cancel job` confirms a captured active `JobId`, revalidates it against the current execution, and continues advancement only while the queue is Running. The active job remains owned and displays Cancelling until process and output settlement finishes.
 - `Stop after current` lets the active job finish, stops advancement, and preserves Waiting jobs.
-- `Cancel queue` requires confirmation, stops advancement, removes waiting and finished records, and requests active cancellation. The active record remains until execution and output settlement finish; successful or cancelled results are then removed, while a failure remains visible for diagnosis. Published files are never deleted. New admissions after cancellation are not removed by settlement. Individual job cancellation and shutdown retain their existing terminal-result semantics.
-- `Clear finished` removes every terminal job, including failures.
+- `Cancel queue` confirms a snapshot of unfinished scheduler jobs and pre-admission entry IDs. It stops advancement, marks targeted waiting jobs cancelled and requests cancellation of the targeted active execution. Actual settlement determines the terminal outcome, including successful publication or cleanup failure. Existing terminal history and later admissions remain intact. Unscheduled entries, including inspecting entries, become cancelled records in `QueueEntries`, outside scheduler admission; late inspection results cannot revive them.
+- `Clear finished` confirms a snapshot of terminal scheduler jobs and cancelled pre-admission entries. It removes only captured records that are still terminal, never source or output files; records settling after the dialog opens remain visible.
 - Queue history is application-scoped for the current session and is not restored after exit. Back, Add files, source replacement and tool changes retain all jobs. Clear finished removes terminal records only, never output files. Opening Queue from batch setup suspends the view without retiring the batch; Back restores it. New file intake is disabled while that batch is suspended to avoid replacing the retained draft.
 
 ## Upscale sizing and encoding
