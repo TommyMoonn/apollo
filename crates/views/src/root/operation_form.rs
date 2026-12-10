@@ -5,14 +5,9 @@ use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, ui_px},
 };
-use app_core::app::{Operation, QueueAction, background, queue::QueueEffect};
+use app_core::app::{Operation, QueueAction, queue::QueueEffect};
 use app_core::settings::shortcuts::Command;
 use gpui::{App, Context, FocusHandle, Window, div, prelude::*};
-
-pub(super) const FRAME_FORMATS: [::media::frame_capture::model::FrameCaptureFormat; 2] = [
-    ::media::frame_capture::model::FrameCaptureFormat::Png,
-    ::media::frame_capture::model::FrameCaptureFormat::Jpeg,
-];
 
 struct OutputControls {
     operation: Operation,
@@ -74,7 +69,7 @@ impl ApolloRoot {
         use ::ui::dropdown::{Dropdown, Selected};
         let labels: &'static [&'static str] = match operation {
             Operation::AudioExtract => &crate::audio_extract::FORMAT_OPTIONS,
-            Operation::FrameCapture => &["PNG", "JPEG"],
+            Operation::FrameCapture => &crate::frame_capture::FORMAT_OPTIONS,
             Operation::Remux => &crate::remux::FORMAT_OPTIONS,
             Operation::AudioMix => &crate::audio_mix::FORMAT_OPTIONS,
             Operation::VideoUpscale => return None,
@@ -106,14 +101,7 @@ impl ApolloRoot {
                             crate::audio_mix::select_format(&mut root.core, session, change.0)
                         }
                         Operation::FrameCapture => {
-                            if let Some(&format) = FRAME_FORMATS.get(change.0)
-                                && let Some(draft) = root.core.frame_draft_mut(session)
-                            {
-                                draft.set_format(format);
-                                true
-                            } else {
-                                false
-                            }
+                            crate::frame_capture::select_format(&mut root.core, session, change.0)
                         }
                         Operation::VideoUpscale => false,
                     };
@@ -173,29 +161,7 @@ impl ApolloRoot {
             Operation::AudioMix => crate::audio_mix::output_snapshot(&mut self.core),
             Operation::AudioExtract => crate::audio_extract::output_snapshot(&self.core),
             Operation::VideoUpscale => crate::upscale::output_snapshot(&self.core),
-            Operation::FrameCapture => self.core.frame_context().map(|(media, editor)| {
-                use ::media::frame_capture::draft::FrameCaptureReadyError;
-                let feedback = editor
-                    .selection
-                    .validation(media)
-                    .err()
-                    .map(|error| match error {
-                        FrameCaptureReadyError::Timestamp(error) => error.to_string(),
-                        FrameCaptureReadyError::Request(error) => error.to_string(),
-                    });
-                (
-                    editor.session_id,
-                    usize::from(editor.selection.format() == FRAME_FORMATS[1]),
-                    editor.selection.output_directory().to_path_buf(),
-                    editor
-                        .selection
-                        .output_filename_stem()
-                        .to_string_lossy()
-                        .into_owned(),
-                    editor.selection.output_filename_stem().to_str().is_some(),
-                    feedback,
-                )
-            }),
+            Operation::FrameCapture => crate::frame_capture::output_snapshot(&self.core),
         };
         let Some((session, format_index, directory, stem, editable_name, feedback)) = snapshot
         else {
@@ -422,52 +388,7 @@ impl ApolloRoot {
             && (operation != Operation::FrameCapture || self.frame_fields_ready(session, cx));
         let mut actions = Vec::new();
         if operation == Operation::FrameCapture {
-            use app_core::app::frame_capture::FrameCopyStatus;
-            let status = self
-                .core
-                .frame_context()
-                .map(|(_, editor)| editor.copy_status)
-                .unwrap_or_default();
-            let mut copy = Button::new(
-                "copy-frame",
-                if status == FrameCopyStatus::Copied {
-                    "Copied"
-                } else {
-                    "Copy frame"
-                },
-                Tone::Standard,
-            );
-            copy.alternate_labels = &["Copy frame", "Copied"];
-            if !self.core.copy_active()
-                && self.can_navigate()
-                && !self.core.source_workspace_is_inspecting()
-                && self.frame_position_committed(session, cx)
-                && self.core.frame_copy_allowed(session)
-            {
-                copy.state = ActionState::Enabled(self.shortcut_click(
-                    Command::CopyFrame,
-                    cx,
-                    move |root, _, cx| {
-                        if root.can_navigate() && root.frame_position_committed(session, cx) {
-                            let wake = root.lifecycle.wake.clone();
-                            root.core.start_frame_copy(
-                                session,
-                                ::media::media::process::MediaProcessWake::new(move |_| {
-                                    background::notify(&wake)
-                                }),
-                            );
-                            cx.notify();
-                        }
-                    },
-                ));
-            }
-            actions.push(
-                copy.render_leading_icon(components::IconRole::Copy, palette, window)
-                    .aria_label("Copy frame")
-                    .when(status == FrameCopyStatus::Copied, |button| {
-                        button.aria_description("Copied")
-                    }),
-            );
+            actions.push(self.frame_copy_button(session, palette, window, cx));
         }
         if self.core.source_workspace_entry_id().is_some()
             && self.core.source_workspace_is_editable()

@@ -29,6 +29,60 @@ pub(super) fn format_duration(duration: Duration) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}")
 }
 
+#[cfg(windows)]
+pub(super) const FORMAT_OPTIONS: [&str; 2] = ["PNG", "JPEG"];
+
+#[cfg(windows)]
+pub(super) const FRAME_FORMATS: [::media::frame_capture::model::FrameCaptureFormat; 2] = [
+    ::media::frame_capture::model::FrameCaptureFormat::Png,
+    ::media::frame_capture::model::FrameCaptureFormat::Jpeg,
+];
+
+#[cfg(windows)]
+pub(super) fn select_format(
+    core: &mut app_core::app::Application,
+    session: u64,
+    index: usize,
+) -> bool {
+    if let Some(&format) = FRAME_FORMATS.get(index)
+        && let Some(draft) = core.frame_draft_mut(session)
+    {
+        draft.set_format(format);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn output_snapshot(
+    core: &app_core::app::Application,
+) -> Option<crate::output::OutputSnapshot> {
+    core.frame_context().map(|(media, editor)| {
+        use ::media::frame_capture::draft::FrameCaptureReadyError;
+        let feedback = editor
+            .selection
+            .validation(media)
+            .err()
+            .map(|error| match error {
+                FrameCaptureReadyError::Timestamp(error) => error.to_string(),
+                FrameCaptureReadyError::Request(error) => error.to_string(),
+            });
+        (
+            editor.session_id,
+            usize::from(editor.selection.format() == FRAME_FORMATS[1]),
+            editor.selection.output_directory().to_path_buf(),
+            editor
+                .selection
+                .output_filename_stem()
+                .to_string_lossy()
+                .into_owned(),
+            editor.selection.output_filename_stem().to_str().is_some(),
+            feedback,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

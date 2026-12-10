@@ -1,6 +1,7 @@
 //! Queue bulk settings composition, confirmation and session-scoped presentation.
 
-use super::{ApolloRoot, operation_form::FRAME_FORMATS};
+use super::ApolloRoot;
+use crate::frame_capture::FRAME_FORMATS;
 use crate::shell;
 use ::ui::{
     components::{self, ActionState, Button, Tone},

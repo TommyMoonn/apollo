@@ -1,8 +1,5 @@
 //! Foreground wake subscription, worker settlement and graceful close.
-use std::time::Instant;
-
 use super::ApolloRoot;
-use crate::platform::native::WindowOwner;
 use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::Palette,
@@ -104,19 +101,8 @@ impl ApolloRoot {
                 self.settings_file.mark_dirty();
                 self.persist_settings();
             }
-            self.resume_frame_position(cx);
-            let wake = self.lifecycle.wake.clone();
-            let frame_changed = self
-                .core
-                .poll_frame_position(Instant::now(), move || background::notify(&wake));
-            let wake = self.lifecycle.wake.clone();
-            let copy_changed = self.core.poll_frame_copy(
-                WindowOwner::from_window(window)
-                    .ok()
-                    .map(WindowOwner::native_handle),
-                move || background::notify(&wake),
-            );
-            if !changed && !frame_changed && !copy_changed {
+            let frame_changed = self.settle_frame_work(window, cx);
+            if !changed && !frame_changed {
                 return;
             }
             self.reconcile_queue_focus(window, cx);
@@ -181,7 +167,7 @@ impl ApolloRoot {
     fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.begin_shutdown() {
             self.flush_settings_on_close(window, cx);
-            self.frame_preview.clear(window);
+            self.frame_ui.clear_preview(window);
             self.lifecycle.exit = ExitState::Settling;
             self.previous_focus = None;
             window.focus(&self.focus, cx);
