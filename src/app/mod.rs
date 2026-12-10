@@ -7,7 +7,6 @@ pub(crate) mod audio_mix;
 #[cfg(any(windows, test))]
 pub(crate) mod background;
 pub(crate) mod batch;
-pub use batch::{BatchAvailability, BatchItemId, BatchReadiness};
 pub(crate) mod dialogs;
 pub(crate) mod discovery;
 pub(crate) mod editor;
@@ -20,9 +19,7 @@ mod navigation;
 pub(crate) mod source;
 #[cfg(any(windows, test))]
 pub(crate) mod upscale;
-pub use navigation::{
-    BatchOrigin, NavigationState, Operation, QueueEditOrigin, SettingsOrigin, ShellOrigin,
-};
+pub use navigation::{NavigationState, Operation, SettingsOrigin, ShellOrigin};
 
 #[derive(Default)]
 pub struct Application {
@@ -31,18 +28,15 @@ pub struct Application {
     navigation_revision: u64,
     pub(crate) settings: crate::settings::AppSettings,
     pub(crate) discovery: discovery::MediaToolsDiscovery,
-    pub(crate) source: source::SourceSession,
+    pub(crate) source_error: Option<crate::media::error::MediaError>,
+    pub(crate) session_ids: source::SessionIds,
     pub(crate) source_entry: Option<queue::entries::QueueEntryId>,
     pub(crate) source_entry_return: Option<ShellOrigin>,
     pub(crate) source_entry_stack: Vec<source::SourceEntrySelection>,
     pub(crate) pending_source_entry: Option<source::PendingSourceEntry>,
     pub(crate) frame_work: frame_capture::FrameCaptureWork,
     pub(crate) queue: queue::QueueWorkflow,
-    queue_edit: Option<queue::QueueEditState>,
-    pub(crate) batch_setup: Option<batch::BatchSetupState>,
     pub(crate) batch_edit: Option<batch::BatchEditState>,
-    batch_inspection: Option<batch::BatchInspectionSession>,
-    pub(crate) queue_confirmation: Option<Operation>,
     pub(crate) queue_action_error: Option<String>,
     pub(crate) operation_action_error: Option<(Operation, crate::media::error::MediaError)>,
 }
@@ -68,7 +62,6 @@ impl Application {
         self.queue.cancel();
         self.pending_source_entry = None;
         self.frame_work.begin_shutdown();
-        self.cancel_batch_inspection_for_shutdown();
         #[cfg(any(windows, test))]
         self.queue.cancel_inspection();
         true
@@ -81,14 +74,10 @@ impl Application {
         debug_assert!(self.is_closing());
         self.poll_media_queue(wake);
         self.discovery.poll();
-        self.source.poll();
         self.queue.poll_inspection();
-        self.poll_batch_inspection_for_shutdown();
         let frame_settled = self.frame_work.poll_shutdown();
         !self.queue.scheduler().is_running()
             && frame_settled
-            && !self.source.is_inspecting()
-            && !self.batch_inspecting()
             && !self.queue_is_inspecting()
             && !self.discovery.is_pending()
     }
@@ -143,6 +132,7 @@ impl Application {
         self.unfinished_work_count() > 0
     }
 
+    #[cfg(test)]
     pub(crate) fn queue_start_allowed(&self) -> bool {
         !self.is_closing() && !self.frame_work.copy_active() && self.discovery.ready().is_some()
     }

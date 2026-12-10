@@ -275,7 +275,6 @@ impl ShortcutPreferences {
                 active_operation: Operation::FrameCapture,
             } => FRAME,
             NavigationState::SourceWorkspace { .. } => SOURCE,
-            NavigationState::BatchSetup | NavigationState::QueueEdit { .. } => return None,
             NavigationState::Queue { .. } => QUEUE,
             NavigationState::Settings { .. } => SETTINGS,
             NavigationState::BatchEdit => EDIT,

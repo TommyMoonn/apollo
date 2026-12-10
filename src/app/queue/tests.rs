@@ -303,10 +303,6 @@ fn unfinished_work_count_includes_pending_entries_and_waiting_jobs_once() {
         .unwrap();
 
     assert_eq!(app.unfinished_work_count(), 2);
-
-    let mut legacy_source = Application::default();
-    legacy_source.source.restore(queued_identity, queued_media);
-    assert_eq!(legacy_source.unfinished_work_count(), 0);
 }
 
 #[test]

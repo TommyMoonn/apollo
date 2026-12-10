@@ -137,3 +137,7 @@ The repository reserves these local roots:
 They are intentionally ignored by Git and must never become build prerequisites. A clean clone must build and test without them.
 
 Tracked development tooling belongs under `scripts/`. Offline bundle preparation is owner-managed; `.agent-work/`, generated archives and retired local bundle directories are excluded from workspace snapshots. Legacy planning paths remain passively protected by Git ignore rules.
+
+### Renderer dependency boundary
+
+Apollo uses standalone GPUI on Windows; the previous renderer and its dependency graph are retired. The non-Windows build exposes media and scheduler modules, with application and presentation contracts also compiled for unit tests. Run native `just verify` on Windows before accepting changes to GPUI. For dependency changes, inspect `cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build,dev`, reconcile the third-party inventory, and refresh the offline vendor bundle using the committed lockfile. The retired preferences format remains historical; do not remove settings migration or overwrite old user data.

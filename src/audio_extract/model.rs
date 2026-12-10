@@ -32,6 +32,7 @@ impl AudioExtractFormat {
 pub(crate) enum BatchTrackPolicy {
     #[default]
     ReviewMultiple,
+    #[cfg(any(windows, test))]
     First,
 }
 

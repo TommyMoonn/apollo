@@ -1,9 +1,3 @@
-use crate::remux::draft::RemuxDraft;
-
-use std::{cell::Cell, ffi::OsString};
-
-use egui::Ui;
-
 use crate::{
     media::{
         container::MediaContainer,
@@ -12,15 +6,6 @@ use crate::{
     },
     remux::validation::RemuxValidationError,
 };
-
-use super::{
-    OperationSurfaceMode, layout, media_error, show_queued_submission_actions, theme, widgets,
-};
-
-const OUTPUT_LABEL: &str = "Output";
-const BROWSE_LABEL: &str = "Browse";
-const CONTAINER_OPTIONS: [&str; 2] = ["MP4", "MKV"];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemuxPresentation {
     mp4_compatible: bool,
@@ -69,130 +54,6 @@ impl RemuxPresentation {
 struct RemuxStreamPresentation {
     stream_index: u32,
     description: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RemuxSelectionAction {
-    #[default]
-    None,
-    BrowseOutput,
-    QueueRequested,
-    RemuxRequested,
-    SaveQueueChanges,
-    CancelQueueEdit,
-}
-
-pub fn show<'a>(
-    ui: &mut Ui,
-    media: &MediaFile,
-    presentation: &RemuxPresentation,
-    state: &mut RemuxDraft,
-    mode: impl Into<OperationSurfaceMode<'a>>,
-) -> RemuxSelectionAction {
-    let mode = mode.into();
-    let action = Cell::new(RemuxSelectionAction::None);
-    let validation = state.validation(media);
-    let feedback = validation
-        .as_ref()
-        .err()
-        .and_then(|error| remux_ready_feedback(error, presentation));
-    layout::operation_surface(
-        ui,
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-
-            let _ = widgets::section_label(ui, OUTPUT_LABEL);
-            ui.add_space(theme::SPACING.compact);
-            let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
-            let selector_width = widgets::select_menu_intrinsic_width(ui, &CONTAINER_OPTIONS);
-            let row = widgets::operation_output_row(
-                ui,
-                &mut output_stem,
-                state.container().extension(),
-                BROWSE_LABEL,
-                selector_width,
-                |ui| show_container_selector(ui, state),
-            );
-            if row.filename.changed() {
-                state.set_output_filename_stem(OsString::from(output_stem));
-            }
-            if row.browse.clicked() {
-                action.set(RemuxSelectionAction::BrowseOutput);
-            }
-
-            if let Some(feedback) = feedback.as_deref() {
-                ui.add_space(theme::SPACING.tight);
-                let _ = widgets::inline_status(ui, feedback, widgets::InlineStatusKind::Error);
-            }
-            if let Some(error) = mode.inline_action_error() {
-                ui.add_space(theme::SPACING.related);
-                media_error::show_operation_action(ui, error);
-            }
-        },
-        |ui| match mode {
-            OperationSurfaceMode::Normal {
-                process_now_allowed,
-                queue_confirmation,
-                ..
-            } => {
-                match show_queued_submission_actions(
-                    ui,
-                    super::PROCESS_NOW_LABEL,
-                    process_now_allowed,
-                    validation.is_ok(),
-                    queue_confirmation,
-                ) {
-                    Some(crate::app::queue::QueueSubmission::ProcessNow) => {
-                        action.set(RemuxSelectionAction::RemuxRequested)
-                    }
-                    Some(crate::app::queue::QueueSubmission::AddToQueue) => {
-                        action.set(RemuxSelectionAction::QueueRequested)
-                    }
-                    None => {}
-                }
-            }
-            edit_mode => {
-                let (save_label, cancel_label) = edit_mode
-                    .edit_labels()
-                    .expect("editor mode has edit labels");
-                let save_allowed = validation.is_ok();
-                if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
-                    action.set(RemuxSelectionAction::SaveQueueChanges);
-                }
-                if widgets::secondary_button(ui, cancel_label).clicked() {
-                    action.set(RemuxSelectionAction::CancelQueueEdit);
-                }
-            }
-        },
-    );
-
-    action.get()
-}
-
-fn show_container_selector(ui: &mut Ui, state: &mut RemuxDraft) {
-    let mut requested = None;
-    widgets::select_menu(
-        ui,
-        container_label(state.container()),
-        &CONTAINER_OPTIONS,
-        |ui| {
-            if widgets::select_menu_option(ui, "MP4", state.container() == MediaContainer::Mp4)
-                .clicked()
-            {
-                requested = Some(MediaContainer::Mp4);
-                ui.close();
-            }
-            if widgets::select_menu_option(ui, "MKV", state.container() == MediaContainer::Matroska)
-                .clicked()
-            {
-                requested = Some(MediaContainer::Matroska);
-                ui.close();
-            }
-        },
-    );
-    if let Some(container) = requested {
-        state.set_container(container);
-    }
 }
 
 pub(super) fn remux_ready_feedback(

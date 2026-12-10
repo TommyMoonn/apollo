@@ -7,26 +7,25 @@
 pub(crate) mod entries;
 #[cfg(any(windows, test))]
 use super::batch::BatchDefaults;
-use super::{
-    Application, NavigationState, Operation, QueueEditOrigin, editor::OperationEditorState,
-};
+use super::{Application, NavigationState, Operation, editor::OperationEditorState};
 #[cfg(any(windows, test))]
 use crate::media::batch::{BatchInspectionOwner, BatchInspectionResult};
 
+#[cfg(test)]
 use crate::{
-    media::{
-        error::MediaError, intake::SourceIdentity, model::MediaFile, process::MediaProcessWake,
-        tools::MediaTools,
-    },
+    media::{intake::SourceIdentity, model::MediaFile},
+    queue::QueuedOperation,
+};
+use crate::{
+    media::{process::MediaProcessWake, tools::MediaTools},
     queue::{
-        JobId, MediaQueue, QueueEnqueueError, QueueJobState, QueueMutationError, QueueRunState,
-        QueuedJob, QueuedOperation, WaitingJobMove,
+        JobId, MediaQueue, QueueJobState, QueueMutationError, QueueRunState, QueuedJob,
+        WaitingJobMove,
     },
 };
 #[cfg(any(windows, test))]
 use std::{collections::VecDeque, sync::Arc};
 use std::{
-    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::mpsc,
 };
@@ -392,7 +391,7 @@ impl Application {
         if self.is_closing() || self.queue_origin().is_none() {
             return false;
         }
-        let session = self.source.allocate_session_id();
+        let session = self.session_ids.allocate();
         match self.queue.withdraw_waiting(id, session) {
             Ok(entry) => self.open_queue_entry(entry),
             Err(error) => {
@@ -406,7 +405,7 @@ impl Application {
         if self.is_closing() || self.queue_origin().is_none() {
             return false;
         }
-        let session = self.source.allocate_session_id();
+        let session = self.session_ids.allocate();
         match self.queue.duplicate_waiting(target, session) {
             Ok(_) => {
                 self.queue_action_error = None;
@@ -427,34 +426,23 @@ pub enum QueueAction {
     CancelCurrent,
     StopAfterCurrent,
     CancelQueue,
-    Edit(JobId),
     MoveEarlier(JobId),
     MoveLater(JobId),
     Remove(JobId),
     Retry(JobId),
     OpenOutput(JobId),
     ShowInFolder(JobId),
-    PreviewFrame(JobId),
     ClearFinished,
     Back,
     #[default]
     None,
 }
 
-/// A normal form can append work or admit and start a job immediately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QueueSubmission {
-    ProcessNow,
-    AddToQueue,
-}
-
 /// Native and presentation work stays in the adapter.
 pub(crate) enum QueueEffect {
     Handled(bool),
     AddFiles,
-    Edit(JobId, QueueEditOrigin),
     Output(crate::native::OutputAction, PathBuf),
-    PreviewFrame(JobId, PathBuf),
     Returned,
 }
 
@@ -844,21 +832,14 @@ impl QueueWorkflow {
                 .any(|cancelled| cancelled == id)
     }
 
+    #[cfg(test)]
     pub(crate) fn enqueue(
         &mut self,
         source_identity: &SourceIdentity,
         media: &MediaFile,
         operation: QueuedOperation,
-    ) -> Result<JobId, QueueEnqueueError> {
+    ) -> Result<JobId, crate::queue::QueueEnqueueError> {
         self.scheduler.enqueue(source_identity, media, operation)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn enqueue_batch(
-        &mut self,
-        requests: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
-    ) -> Result<Vec<JobId>, crate::queue::BatchEnqueueError> {
-        self.scheduler.enqueue_batch(requests)
     }
 
     pub(crate) fn cancel(&mut self) -> bool {
@@ -921,45 +902,6 @@ fn queue_execution_wake(
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QueueEditState {
-    pub(crate) job_id: JobId,
-    pub(crate) editor: OperationEditorState,
-}
-impl Deref for QueueEditState {
-    type Target = OperationEditorState;
-    fn deref(&self) -> &Self::Target {
-        &self.editor
-    }
-}
-impl DerefMut for QueueEditState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.editor
-    }
-}
-impl QueueEditState {
-    fn new(session_id: u64, job: &QueuedJob) -> Self {
-        let mut editor = OperationEditorState::new(
-            session_id,
-            Some(job.source_identity().clone()),
-            job.media().clone(),
-            Operation::from(job.operation()),
-        );
-        editor.hydrate(job.operation());
-        Self {
-            job_id: job.id(),
-            editor,
-        }
-    }
-}
-
-pub(crate) enum QueueEditReturn {
-    Queue,
-    Source(Box<QueuedOperation>),
-}
-
-/// Use the same label for every surface that starts the whole unfinished set.
-#[cfg(any(windows, test))]
 pub(crate) fn start_label(unfinished: usize) -> &'static str {
     if unfinished == 1 {
         "Start processing"
@@ -969,78 +911,6 @@ pub(crate) fn start_label(unfinished: usize) -> &'static str {
 }
 
 impl Application {
-    /// Exercise legacy source-draft submission in the retained application tests.
-    #[cfg(test)]
-    pub(crate) fn submit_operation(
-        &mut self,
-        operation: Operation,
-        session: u64,
-        submission: QueueSubmission,
-        wake: impl FnMut() -> MediaProcessWake,
-    ) -> bool {
-        if self.is_closing()
-            || self.navigation()
-                != (NavigationState::SourceWorkspace {
-                    active_operation: operation,
-                })
-            || self.source.is_inspecting()
-            || self.discovery.ready().is_none()
-            || self.source.session_id() != Some(session)
-            || (submission == QueueSubmission::ProcessNow && !self.process_now_allowed())
-        {
-            return false;
-        }
-        let Some((identity, media)) = self.source.current_with_identity() else {
-            return false;
-        };
-        let request = match operation {
-            Operation::Remux => self
-                .source
-                .remux
-                .as_ref()
-                .map(|draft| QueuedOperation::Remux(draft.request(media))),
-            Operation::AudioMix => self
-                .source
-                .audio_mix
-                .as_ref()
-                .map(|draft| QueuedOperation::AudioMix(draft.request(media))),
-            Operation::AudioExtract => self
-                .source
-                .audio_extract
-                .as_ref()
-                .and_then(|draft| draft.request(media))
-                .map(QueuedOperation::AudioExtract),
-            Operation::VideoUpscale => self
-                .source
-                .upscale
-                .as_ref()
-                .and_then(|draft| {
-                    draft.request_for_capabilities(media, self.discovery.upscale_capabilities()?)
-                })
-                .map(QueuedOperation::Upscale),
-            Operation::FrameCapture => self
-                .source
-                .frame_capture
-                .as_ref()
-                .filter(|editor| {
-                    editor.pending_step.is_none() && !self.frame_work.playback_active()
-                })
-                .and_then(|editor| editor.validated_request(media).ok())
-                .map(QueuedOperation::FrameCapture),
-        };
-        let Some(request) = request else {
-            return false;
-        };
-        let result = self.queue.enqueue(identity, media, request).map(Some);
-        let admitted = result.is_ok();
-        self.record_queue_submission(operation, result);
-        if admitted && submission == QueueSubmission::ProcessNow {
-            self.enter_queue();
-            self.queue_action(QueueAction::Start, wake);
-        }
-        admitted
-    }
-
     /// Label the entire intended start set, not only the current workspace.
     #[cfg(any(windows, test))]
     pub(crate) fn start_label(&self) -> &'static str {
@@ -1048,7 +918,7 @@ impl Application {
     }
 
     fn start_gate(&self) -> Result<(), &'static str> {
-        if self.is_closing() || matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
+        if self.is_closing() || matches!(self.navigation(), NavigationState::BatchEdit) {
             return Err("Starting is not available in the current view.");
         }
         if !self.queue.scheduler().can_edit() {
@@ -1074,13 +944,6 @@ impl Application {
         })
     }
 
-    pub(crate) fn process_now_allowed(&self) -> bool {
-        self.queue.scheduler().pending_count() == 0
-            && self.queue.pending_entry_count() == 0
-            && !self.queue.scheduler().is_started()
-            && self.queue_start_allowed()
-    }
-
     pub(crate) fn poll_media_queue(&mut self, wake: impl FnMut() -> MediaProcessWake) -> bool {
         let before = self.queue.scheduler();
         let pending = before.pending_count();
@@ -1094,13 +957,9 @@ impl Application {
         );
         let after = self.queue.scheduler();
         let jobs_changed = pending != after.pending_count() || active != after.active_job();
-        let changed = jobs_changed
+        jobs_changed
             || run_state != after.run_state()
-            || progress.as_ref() != after.active_progress();
-        if jobs_changed && !self.is_closing() && self.batch_setup.is_some() {
-            self.refresh_batch_admission();
-        }
-        changed
+            || progress.as_ref() != after.active_progress()
     }
 
     /// The GPUI confirmation boundary supplies the original snapshot, not the current selection.
@@ -1108,11 +967,7 @@ impl Application {
         if self.is_closing() {
             return false;
         }
-        let changed = self.queue.confirm_destructive(targets);
-        if changed && self.batch_setup.is_some() {
-            self.refresh_batch_admission();
-        }
-        changed
+        self.queue.confirm_destructive(targets)
     }
 
     pub(crate) fn queue_action(
@@ -1128,11 +983,7 @@ impl Application {
             self.queue_action_error = None;
         }
         let effect = match action {
-            QueueAction::AddFiles
-                if self.queue_origin().is_some() && self.batch_origin().is_some() =>
-            {
-                AddFiles
-            }
+            QueueAction::AddFiles if self.queue_origin().is_some() => AddFiles,
             QueueAction::AddFiles => Handled(false),
             QueueAction::Start => {
                 if let Err(reason) = self.start_gate() {
@@ -1164,27 +1015,6 @@ impl Application {
             QueueAction::StopAfterCurrent => Handled(self.queue.scheduler.stop_after_current()),
             QueueAction::CancelQueue => {
                 Handled(self.confirm_queue_action(self.queue.cancellation_targets()))
-            }
-            QueueAction::Edit(id) => {
-                let Some(origin) = self.queue_origin() else {
-                    return Handled(false);
-                };
-                if !self.queue.scheduler.can_edit() {
-                    self.queue_action_error =
-                        Some(QueueMutationError::AutomaticAdvancementActive.to_string());
-                    return Handled(false);
-                }
-                if !self
-                    .queue
-                    .scheduler
-                    .waiting_jobs()
-                    .any(|job| job.id() == id)
-                {
-                    self.queue_action_error =
-                        Some("This job is no longer waiting. Choose a waiting job to edit.".into());
-                    return Handled(false);
-                }
-                Edit(id, QueueEditOrigin::Queue(origin))
             }
             QueueAction::MoveEarlier(id) | QueueAction::MoveLater(id) => {
                 let direction = if matches!(action, QueueAction::MoveEarlier(_)) {
@@ -1244,23 +1074,6 @@ impl Application {
                 };
                 Output(action, output.to_path_buf())
             }
-            QueueAction::PreviewFrame(id) => {
-                if self.queue_origin().is_none() {
-                    return Handled(false);
-                }
-                self.queue
-                    .scheduler
-                    .jobs()
-                    .iter()
-                    .find(|job| job.id() == id)
-                    .and_then(|job| match (job.operation(), job.state()) {
-                        (QueuedOperation::FrameCapture(_), QueueJobState::Completed { output }) => {
-                            Some(output.clone())
-                        }
-                        _ => None,
-                    })
-                    .map_or(Handled(false), |output| PreviewFrame(id, output))
-            }
             QueueAction::Back => {
                 if self.queue_origin().is_none() {
                     return Handled(false);
@@ -1302,212 +1115,6 @@ impl Application {
                 ));
                 false
             }
-        }
-    }
-
-    pub(crate) fn queue_edit(&self) -> Option<&QueueEditState> {
-        self.queue_edit.as_ref()
-    }
-    pub(crate) fn queue_edit_with_capabilities(
-        &mut self,
-    ) -> Option<(
-        &mut QueueEditState,
-        crate::upscale::draft::UpscaleEncoderCapabilities<'_>,
-    )> {
-        let capabilities = self.discovery.settled_capabilities().map_or(
-            crate::upscale::draft::UpscaleEncoderCapabilities::Checking,
-            crate::upscale::draft::UpscaleEncoderCapabilities::Ready,
-        );
-        Some((self.queue_edit.as_mut()?, capabilities))
-    }
-
-    pub(crate) fn queue_edit_mut(&mut self) -> Option<&mut QueueEditState> {
-        self.queue_edit.as_mut()
-    }
-
-    // Prepare before retiring the old editor, so rejected requests leave it intact.
-    pub(crate) fn prepare_queue_edit(
-        &mut self,
-        id: JobId,
-        origin: QueueEditOrigin,
-    ) -> Option<QueueEditState> {
-        if self.is_closing()
-            || !self.queue.scheduler.can_edit()
-            || !self.can_enter_queue_edit(origin)
-        {
-            return None;
-        }
-        let job = self
-            .queue
-            .scheduler
-            .jobs()
-            .iter()
-            .find(|job| job.id() == id && matches!(job.state(), QueueJobState::Waiting))?;
-        Some(QueueEditState::new(self.source.allocate_session_id(), job))
-    }
-
-    pub(crate) fn activate_queue_edit(&mut self, edit: QueueEditState, origin: QueueEditOrigin) {
-        self.queue_edit = Some(edit);
-        self.enter_queue_edit(origin);
-    }
-
-    pub(crate) fn finish_queue_edit(&mut self) -> Option<QueueEditReturn> {
-        let NavigationState::QueueEdit { origin } = self.navigation() else {
-            return None;
-        };
-        if self
-            .queue_edit
-            .as_ref()
-            .is_some_and(|edit| edit.active_operation == Operation::FrameCapture)
-        {
-            self.frame_work.cancel_playback();
-            self.frame_work.cancel_preview();
-            self.frame_work.cancel_index();
-        }
-        match origin {
-            QueueEditOrigin::Queue(origin) => {
-                self.queue_edit = None;
-                self.show_queue(origin);
-                Some(QueueEditReturn::Queue)
-            }
-            QueueEditOrigin::SourceWorkspace => {
-                let id = self.queue_edit.as_ref()?.job_id;
-                let job = self
-                    .queue
-                    .scheduler
-                    .jobs()
-                    .iter()
-                    .find(|job| job.id() == id)?;
-                let operation = Box::new(job.operation().clone());
-                self.source
-                    .restore(job.source_identity().clone(), job.media().clone());
-                self.queue_edit = None;
-                Some(QueueEditReturn::Source(operation))
-            }
-        }
-    }
-
-    pub(crate) fn select_queue_edit_tool(&mut self, operation: Operation) -> bool {
-        if self.is_closing() || !matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
-            return false;
-        }
-        let fixed_operation = matches!(
-            self.navigation(),
-            NavigationState::QueueEdit {
-                origin: QueueEditOrigin::Queue(_)
-            }
-        );
-        let Some(edit) = self.queue_edit.as_mut() else {
-            return false;
-        };
-        if fixed_operation && edit.active_operation != operation {
-            return false;
-        }
-        if edit.active_operation != operation {
-            edit.active_operation = operation;
-            edit.error = None;
-            edit.error_details_open = false;
-        }
-        true
-    }
-
-    pub(crate) fn save_queue_edit(&mut self) -> bool {
-        let NavigationState::QueueEdit { origin } = self.navigation() else {
-            return false;
-        };
-        if self.is_closing() {
-            return false;
-        }
-        let capabilities = self.discovery.upscale_capabilities();
-        let Some(edit) = self.queue_edit.as_mut() else {
-            return false;
-        };
-        if !self.queue.scheduler.can_edit() {
-            edit.error = Some(MediaError::invalid_request(
-                QueueMutationError::AutomaticAdvancementActive.to_string(),
-            ));
-            edit.error_details_open = true;
-            return false;
-        }
-        // Queue entry edits settings for the retained operation, not a different tool.
-        // The legacy source-workspace origin remains only for its retained adapter.
-        if matches!(origin, QueueEditOrigin::Queue(_))
-            && let Some(job) = self
-                .queue
-                .scheduler
-                .waiting_jobs()
-                .find(|job| job.id() == edit.job_id)
-            && Operation::from(job.operation()) != edit.active_operation
-        {
-            edit.error = Some(MediaError::invalid_request(
-                "Queue edits cannot change the retained operation.",
-            ));
-            edit.error_details_open = true;
-            return false;
-        }
-        if edit.active_operation == Operation::FrameCapture
-            && (edit.frame_capture.pending_step.is_some() || self.frame_work.playback_active())
-        {
-            return false;
-        }
-        let Some(operation) = edit.validated_request(capabilities) else {
-            return false;
-        };
-        match self
-            .queue
-            .scheduler
-            .replace_waiting_operation(edit.job_id, operation)
-        {
-            Ok(()) => true,
-            Err(error) => {
-                edit.error = Some(match &error {
-                    QueueMutationError::SourceUnavailable(error) => {
-                        MediaError::from_intake_error(error)
-                    }
-                    QueueMutationError::SourceChanged => {
-                        MediaError::source_changed(error.to_string())
-                    }
-                    QueueMutationError::InvalidRequest(error) => error.user_error(),
-                    QueueMutationError::Output(error) => MediaError::from_output_error(error),
-                    _ => MediaError::invalid_request(format!(
-                        "Could not save queue changes: {error}"
-                    )),
-                });
-                edit.error_details_open = true;
-                false
-            }
-        }
-    }
-
-    pub(crate) fn record_queue_submission(
-        &mut self,
-        operation: Operation,
-        result: Result<Option<JobId>, QueueEnqueueError>,
-    ) {
-        self.queue_confirmation = None;
-        self.operation_action_error = None;
-        match result {
-            Ok(Some(_)) => self.queue_confirmation = Some(operation),
-            Ok(None) => {}
-            Err(error) => {
-                self.operation_action_error =
-                    Some((operation, media_error_from_queue_enqueue(&error)))
-            }
-        }
-    }
-}
-
-fn media_error_from_queue_enqueue(error: &QueueEnqueueError) -> MediaError {
-    match error {
-        QueueEnqueueError::Source(error) => MediaError::from_intake_error(error),
-        QueueEnqueueError::SourceDoesNotMatchMedia => {
-            MediaError::source_unavailable(error.to_string())
-        }
-        QueueEnqueueError::Output(error) => MediaError::from_output_error(error),
-        QueueEnqueueError::SourceChanged => MediaError::source_changed(error.to_string()),
-        QueueEnqueueError::InvalidRequest(error) => error.user_error(),
-        QueueEnqueueError::JobIdExhausted | QueueEnqueueError::DestinationReserved(_) => {
-            MediaError::invalid_request(error.to_string())
         }
     }
 }

@@ -260,12 +260,14 @@ impl CopyFrameExtractionOwner {
     }
 
     /// Request cancellation but retain the process until its terminal notification.
+    #[cfg(any(windows, test))]
     pub(crate) fn request_cancel(&self) {
         if let Some(active) = &self.active {
             active.cancel();
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn poll_shutdown(&mut self) -> bool {
         self.poll();
         self.active.is_none()

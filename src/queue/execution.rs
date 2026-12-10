@@ -296,6 +296,7 @@ impl MediaQueue {
         changed
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn cancel_job(&mut self, expected: JobId) -> bool {
         self.active_job == Some(expected) && self.cancel_current()
     }
@@ -2140,7 +2141,7 @@ mod tests {
         let mut app = Application::default();
         app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools.clone()));
         let make_entry = |app: &mut Application, name: &str| {
-            let session = app.source.allocate_session_id();
+            let session = app.session_ids.allocate();
             let mut editor = OperationEditorState::new(
                 session,
                 Some(identity.clone()),
@@ -3175,6 +3176,92 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn shutdown_reports_failed_output_settlement_without_advancing() {
+        use crate::app::{Application, ShellOrigin};
+        let directory = TestDirectory::new("application-shutdown");
+        let (identity, source) = media(&directory, "source.mkv");
+        let output = directory.path().join("output.mkv");
+        let mut app = Application::default();
+        app.show_queue(ShellOrigin::NoSource);
+        let scheduler = app.queue.scheduler_mut();
+        scheduler
+            .enqueue(&identity, &source, remux(&source, output.clone()))
+            .unwrap();
+        let waiting = scheduler
+            .enqueue(
+                &identity,
+                &source,
+                remux(&source, directory.path().join("waiting.mkv")),
+            )
+            .unwrap();
+        let handle = FakeProcessControl::deferred_cancellation();
+        let mut process = Some(handle.clone());
+        let mut launcher = |_, _| Ok(process.take().expect("shutdown must not advance"));
+        let tools = tools(&directory);
+        assert!(scheduler.start_with_launcher(&tools, true, &mut launcher));
+        assert!(app.has_unfinished_work());
+        assert!(app.begin_shutdown());
+        assert!(!app.poll_shutdown(MediaProcessWake::default));
+        handle.set_state(MediaProcessState::Completed);
+        app.queue
+            .scheduler_mut()
+            .poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert!(app.poll_shutdown(MediaProcessWake::default));
+        assert!(matches!(
+            app.shutdown_failure(),
+            Some(QueueJobFailure::Execution(
+                MediaExecutionFailure::Output { .. }
+            ))
+        ));
+        assert!(
+            app.queue
+                .scheduler()
+                .jobs()
+                .iter()
+                .any(|job| job.id() == waiting && matches!(job.state(), QueueJobState::Cancelled))
+        );
+        assert!(!output.exists());
+        assert!(!app.has_unfinished_work());
+    }
+
+    #[test]
+    fn output_actions_use_the_published_path() {
+        use crate::app::{Application, QueueAction, ShellOrigin, queue::QueueEffect};
+        use crate::native::OutputAction;
+        let directory = TestDirectory::new("published-output-action");
+        let (identity, source) = media(&directory, "source.mkv");
+        let output = directory.path().join("output.mkv");
+        let mut app = Application::default();
+        app.show_queue(ShellOrigin::NoSource);
+        let scheduler = app.queue.scheduler_mut();
+        let id = scheduler
+            .enqueue(&identity, &source, remux(&source, output.clone()))
+            .unwrap();
+        assert!(matches!(
+            app.queue_action(QueueAction::OpenOutput(id), MediaProcessWake::default),
+            QueueEffect::Handled(false)
+        ));
+        let scheduler = app.queue.scheduler_mut();
+        let handle = FakeProcessControl::running();
+        let mut process = Some(handle.clone());
+        let mut launcher = |_, _| Ok(process.take().expect("one launch"));
+        let tools = tools(&directory);
+        assert!(scheduler.start_with_launcher(&tools, true, &mut launcher));
+        fs::write(scheduler.temporary_output_path().unwrap(), b"published").unwrap();
+        handle.set_state(MediaProcessState::Completed);
+        scheduler.poll_with_launcher(Some(&tools), true, &mut launcher);
+        for (action, expected) in [
+            (QueueAction::OpenOutput(id), OutputAction::Open),
+            (QueueAction::ShowInFolder(id), OutputAction::Reveal),
+        ] {
+            assert!(
+                matches!(app.queue_action(action, MediaProcessWake::default), QueueEffect::Output(actual, path) if actual == expected && path == output)
+            );
+        }
+        assert_eq!(fs::read(output).unwrap(), b"published");
     }
 
     #[test]

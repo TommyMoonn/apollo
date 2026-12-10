@@ -1,9 +1,7 @@
-//! Shared source identity, plus the fixed-source egui editors retained for U02/U06.
-use super::{fonts, layout, media_lifecycle, theme, widgets};
-use crate::{app::Operation, media::model::MediaFile};
-use egui::{Label, RichText, TextStyle, Ui};
-use std::{cell::Cell, path::Path};
-
+//! Source identity and metadata presentation.
+use super::media_lifecycle;
+use crate::media::model::MediaFile;
+use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspacePresentation {
     pub(crate) file_name: String,
@@ -25,86 +23,6 @@ impl WorkspacePresentation {
             },
         }
     }
-}
-
-pub fn show_fixed_editor(
-    ui: &mut Ui,
-    presentation: &WorkspacePresentation,
-    active_operation: Operation,
-    context: &str,
-    enabled: bool,
-    operation_switching: bool,
-) -> Option<Operation> {
-    let action = Cell::new(None);
-    ui.add_enabled_ui(enabled, |ui| {
-        show_fixed_source_header(ui, presentation, context);
-        ui.add_space(theme::SPACING.related);
-        ui.add_enabled_ui(operation_switching, |ui| {
-            show_operation_switcher(ui, active_operation, &action);
-        });
-    });
-    action.get()
-}
-
-fn show_fixed_source_header(ui: &mut Ui, presentation: &WorkspacePresentation, context: &str) {
-    ui.spacing_mut().item_spacing.y = theme::SPACING.tight;
-    ui.add(
-        Label::new(
-            RichText::new(context)
-                .text_style(fonts::technical_text_style())
-                .color(theme::SECONDARY_FAINT),
-        )
-        .selectable(false),
-    );
-    ui.add(
-        Label::new(RichText::new(&presentation.file_name).text_style(TextStyle::Body))
-            .truncate()
-            .selectable(false),
-    );
-    if let Some(metadata) = presentation.metadata.as_deref() {
-        ui.add(
-            Label::new(
-                RichText::new(metadata)
-                    .text_style(fonts::technical_text_style())
-                    .color(theme::SECONDARY_FAINT),
-            )
-            .truncate()
-            .selectable(false),
-        );
-    }
-}
-
-fn show_operation_switcher(
-    ui: &mut Ui,
-    active_operation: Operation,
-    action: &Cell<Option<Operation>>,
-) {
-    let widths = Operation::ALL
-        .map(|operation| widgets::mode_button_intrinsic_size(ui, operation.label()).x);
-    if layout::workspace_switcher_fits_one_line(ui.available_width(), &widths) {
-        show_operation_row(ui, &Operation::ALL, active_operation, action);
-    } else {
-        show_operation_row(ui, &Operation::ALL[..3], active_operation, action);
-        ui.add_space(theme::SPACING.compact);
-        show_operation_row(ui, &Operation::ALL[3..], active_operation, action);
-    }
-}
-
-fn show_operation_row(
-    ui: &mut Ui,
-    operations: &[Operation],
-    active_operation: Operation,
-    action: &Cell<Option<Operation>>,
-) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SPACING.related;
-        for &operation in operations {
-            if widgets::mode_button(ui, operation.label(), operation == active_operation).clicked()
-            {
-                action.set(Some(operation));
-            }
-        }
-    });
 }
 
 fn source_file_name(path: &Path) -> String {

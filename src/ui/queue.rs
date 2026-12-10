@@ -248,6 +248,7 @@ impl WaitingAction {
         }
     }
 
+    #[cfg(windows)]
     pub(crate) fn command(self, id: JobId) -> Option<QueueAction> {
         Some(match self {
             Self::Earlier => QueueAction::MoveEarlier(id),

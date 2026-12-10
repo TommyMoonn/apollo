@@ -11,8 +11,7 @@ use crate::frame_capture::{
     },
     model::{FrameCaptureDefaults, FramePosition},
     preview::{
-        FramePreview, PREVIEW_DEBOUNCE, PreviewCompletion, PreviewExtractionError,
-        PreviewExtractionOwner, PreviewImage, PreviewRequest, decode_preview_png,
+        FramePreview, PREVIEW_DEBOUNCE, PreviewExtractionError, PreviewImage, PreviewRequest,
     },
 };
 #[cfg(any(windows, test))]
@@ -21,28 +20,14 @@ use crate::frame_capture::{
     playback::{PREVIEW_LOOKAHEAD, PlaybackEvent, PlaybackHistory, PlaybackOwner},
 };
 use crate::media::{
-    error::MediaError,
-    intake::SourceIdentity,
-    model::MediaFile,
-    process::{MediaProcessStartError, MediaProcessWake},
+    error::MediaError, intake::SourceIdentity, model::MediaFile, process::MediaProcessWake,
     tools::MediaTools,
 };
 use std::{
     collections::VecDeque,
-    io,
     ops::{Deref, DerefMut},
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
     time::Instant,
 };
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameNavigationAvailability {
-    pub previous: bool,
-    pub next: bool,
-    pub loading: bool,
-    pub failed: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionSettle {
     Debounced,
@@ -140,104 +125,6 @@ pub(crate) struct PendingFrameStep {
     query_limit: usize,
 }
 
-pub(crate) fn frame_navigation_availability(
-    media: &MediaFile,
-    editor: &FrameCaptureEditorState,
-) -> FrameNavigationAvailability {
-    if editor.source_identity.is_none() {
-        return FrameNavigationAvailability {
-            previous: false,
-            next: false,
-            loading: false,
-            failed: false,
-        };
-    }
-    let Some(position) = editor.selection.valid_position(media) else {
-        return FrameNavigationAvailability {
-            previous: false,
-            next: false,
-            loading: false,
-            failed: false,
-        };
-    };
-    let loading = editor.frame_index_due.is_some()
-        || matches!(
-            editor.frame_navigator.state(),
-            FrameIndexState::Loading { .. }
-        );
-    let failed = matches!(
-        editor.frame_navigator.state(),
-        FrameIndexState::Failed { .. }
-    );
-    let step = editor.selection.step();
-    let previous = !matches!(
-        editor
-            .frame_navigator
-            .navigate(position, FrameDirection::Previous, step),
-        FrameNavigation::Boundary
-    );
-    let next = !matches!(
-        editor
-            .frame_navigator
-            .navigate(position, FrameDirection::Next, step),
-        FrameNavigation::Boundary
-    );
-    FrameNavigationAvailability {
-        previous,
-        next,
-        loading,
-        failed,
-    }
-}
-
-pub(crate) struct FramePreviewDecode {
-    pub(crate) session_id: u64,
-    pub(crate) request: PreviewRequest,
-    pub(crate) receiver: Receiver<Result<PreviewImage, PreviewExtractionError>>,
-}
-
-impl FramePreviewDecode {
-    pub(crate) fn spawn(
-        session_id: u64,
-        request: PreviewRequest,
-        bytes: Vec<u8>,
-        wake: impl FnOnce() + Send + 'static,
-    ) -> io::Result<Self> {
-        Self::spawn_with(session_id, request, wake, move || {
-            decode_preview_png(&bytes)
-        })
-    }
-
-    pub(crate) fn spawn_with<F>(
-        session_id: u64,
-        request: PreviewRequest,
-        wake: impl FnOnce() + Send + 'static,
-        decode: F,
-    ) -> io::Result<Self>
-    where
-        F: FnOnce() -> Result<PreviewImage, PreviewExtractionError> + Send + 'static,
-    {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("apollo-frame-preview-decode".to_owned())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
-                    .unwrap_or_else(|_| {
-                        Err(PreviewExtractionError::Decode(
-                            "preview decode worker stopped unexpectedly".to_owned(),
-                        ))
-                    });
-                let _ = sender.send(result);
-                wake();
-            })?;
-        Ok(Self {
-            session_id,
-            request,
-            receiver,
-        })
-    }
-}
-
 #[cfg(any(windows, test))]
 enum PreviewStreamPurpose {
     Seek(PreviewRequest),
@@ -330,13 +217,10 @@ pub(crate) struct FrameCaptureWork {
     preview_stream: PlaybackOwner,
     #[cfg(any(windows, test))]
     preview_stream_state: Option<PreviewStream>,
-    pub(crate) frame_preview_extraction: PreviewExtractionOwner,
-    pub(crate) frame_preview_decode: Option<FramePreviewDecode>,
     pub(crate) frame_index_query: FrameIndexQueryOwner,
     pub(crate) copy_frame_extraction: CopyFrameExtractionOwner,
     pub(crate) copy_frame_worker: Option<CopyFrameWorker>,
     copy_frame_session_id: Option<u64>,
-    preview_session: Option<u64>,
     index_session: Option<u64>,
 }
 
@@ -398,11 +282,6 @@ impl FrameCaptureEditorState {
         self.queued_steps.clear();
     }
 
-    pub(crate) fn retire_support(&mut self) {
-        self.preview.invalidate();
-        self.retire_index();
-    }
-
     pub(crate) fn schedule_preview(
         &mut self,
         media: &MediaFile,
@@ -442,16 +321,11 @@ impl FrameCaptureEditorState {
         self.accepts_preview(session, &request) && self.preview.settle(request, result)
     }
 
-    pub(crate) fn take_due_index(&mut self, now: Instant) -> Option<FramePosition> {
-        self.frame_index_due
-            .filter(|(_, deadline)| now >= *deadline)?;
-        self.frame_index_due.take().map(|(position, _)| position)
-    }
-
     pub(crate) fn index_loading_at(&self, position: FramePosition) -> bool {
         matches!(self.frame_navigator.state(), FrameIndexState::Loading { request } if request.center == position && self.source_identity.as_ref() == Some(&request.source_identity))
     }
 
+    #[cfg(test)]
     pub(crate) fn schedule_index(
         &mut self,
         media: &MediaFile,
@@ -485,6 +359,7 @@ impl FrameCaptureEditorState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn request_step(
         &mut self,
         media: &MediaFile,
@@ -596,18 +471,14 @@ impl FrameCaptureWork {
             self.preview_stream.stop();
             self.preview_stream_state = None;
         }
-        self.frame_preview_extraction.request_cancel();
         self.frame_index_query.request_cancel();
         self.copy_frame_extraction.request_cancel();
         if let Some(worker) = &self.copy_frame_worker {
             worker.retire();
         }
-        // Decode is read-only and cannot publish after its receiver is retired.
-        self.frame_preview_decode = None;
     }
 
     pub(crate) fn poll_shutdown(&mut self) -> bool {
-        let preview_settled = self.frame_preview_extraction.poll_shutdown();
         let index_settled = self.frame_index_query.poll_shutdown();
         let copy_settled = self.copy_frame_extraction.poll_shutdown();
         // Discard extraction results rather than starting a new clipboard publication.
@@ -622,7 +493,7 @@ impl FrameCaptureWork {
         if !self.playback.settled() || !self.preview_stream.settled() {
             return false;
         }
-        preview_settled && index_settled && copy_settled && self.copy_frame_worker.is_none()
+        index_settled && copy_settled && self.copy_frame_worker.is_none()
     }
 
     pub(crate) fn copy_active(&self) -> bool {
@@ -715,32 +586,11 @@ impl FrameCaptureWork {
             self.preview_stream.stop();
             self.preview_stream_state = None;
         }
-        self.frame_preview_extraction.cancel();
-        self.preview_session = None;
-        self.frame_preview_decode = None;
     }
 
     pub(crate) fn cancel_index(&mut self) -> bool {
         self.index_session = None;
         self.frame_index_query.cancel()
-    }
-
-    pub(crate) fn start_preview(
-        &mut self,
-        session: u64,
-        tools: &MediaTools,
-        request: PreviewRequest,
-        wake: MediaProcessWake,
-    ) -> Result<(), MediaProcessStartError> {
-        self.cancel_preview();
-        self.frame_preview_extraction.start(tools, request, wake)?;
-        self.preview_session = Some(session);
-        Ok(())
-    }
-
-    pub(crate) fn poll_preview(&mut self) -> Option<(u64, PreviewCompletion)> {
-        let completion = self.frame_preview_extraction.poll()?;
-        Some((self.preview_session.take()?, completion))
     }
 
     pub(crate) fn index_owned_by(&self, session: u64) -> bool {
@@ -763,41 +613,6 @@ impl FrameCaptureWork {
     pub(crate) fn poll_index(&mut self) -> Option<(u64, FrameIndexCompletion)> {
         let completion = self.frame_index_query.poll()?;
         Some((self.index_session.take()?, completion))
-    }
-
-    pub(crate) fn start_decode(
-        &mut self,
-        session: u64,
-        request: PreviewRequest,
-        bytes: Vec<u8>,
-        wake: impl FnOnce() + Send + 'static,
-    ) -> Result<(), PreviewExtractionError> {
-        self.frame_preview_decode = Some(
-            FramePreviewDecode::spawn(session, request, bytes, wake).map_err(|error| {
-                PreviewExtractionError::Decode(format!(
-                    "preview decode worker could not start: {error}"
-                ))
-            })?,
-        );
-        Ok(())
-    }
-
-    pub(crate) fn poll_decode(
-        &mut self,
-    ) -> Option<(
-        u64,
-        PreviewRequest,
-        Result<PreviewImage, PreviewExtractionError>,
-    )> {
-        let result = match self.frame_preview_decode.as_ref()?.receiver.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(PreviewExtractionError::Decode(
-                "preview decode worker stopped before returning a result".to_owned(),
-            )),
-        };
-        let decode = self.frame_preview_decode.take()?;
-        Some((decode.session_id, decode.request, result))
     }
 }
 
@@ -893,30 +708,11 @@ impl FrameCaptureWork {
 #[cfg(any(windows, test))]
 impl super::Application {
     pub(crate) fn frame_context(&self) -> Option<(&MediaFile, &FrameCaptureEditorState)> {
-        match self.navigation() {
-            super::NavigationState::SourceWorkspace {
-                active_operation: super::Operation::FrameCapture,
-            } => {
-                if self.source_entry.is_some() {
-                    let editor = self.source_workspace_editor()?;
-                    Some((&editor.media, &editor.frame_capture))
-                } else {
-                    Some((self.source.current()?, self.source.frame_capture.as_ref()?))
-                }
-            }
-            super::NavigationState::QueueEdit { .. } => {
-                let edit = self.queue_edit()?;
-                (edit.active_operation == super::Operation::FrameCapture)
-                    .then_some((&edit.media, &edit.frame_capture))
-            }
-            super::NavigationState::BatchEdit => {
-                let edit = self.active_batch_editor()?;
-                (matches!(edit.target, super::batch::BatchEditTarget::Item(_))
-                    && edit.active_operation == super::Operation::FrameCapture)
-                    .then_some((&edit.media, &edit.frame_capture))
-            }
-            _ => None,
+        if self.active_operation() != Some(super::Operation::FrameCapture) {
+            return None;
         }
+        let editor = self.source_workspace_editor()?;
+        Some((&editor.media, &editor.frame_capture))
     }
 
     fn frame_parts_mut(
@@ -926,59 +722,21 @@ impl super::Application {
         &mut FrameCaptureEditorState,
         &mut FrameCaptureWork,
     )> {
-        match self.navigation() {
-            super::NavigationState::SourceWorkspace {
-                active_operation: super::Operation::FrameCapture,
-            } => {
-                if self.source_entry.is_some() {
-                    let id = self.source_entry?;
-                    let queue = &mut self.queue;
-                    let frame_work = &mut self.frame_work;
-                    let editor = queue.entry_editor_any_mut(id)?;
-                    Some((&editor.media, &mut editor.frame_capture, frame_work))
-                } else {
-                    let (media, editor) = self.source.frame_capture_mut()?;
-                    Some((media, editor, &mut self.frame_work))
-                }
-            }
-            super::NavigationState::QueueEdit { .. } => {
-                let edit = self.queue_edit.as_mut()?;
-                (edit.active_operation == super::Operation::FrameCapture).then_some((
-                    &edit.editor.media,
-                    &mut edit.editor.frame_capture,
-                    &mut self.frame_work,
-                ))
-            }
-            super::NavigationState::BatchEdit => {
-                let edit = self.batch_edit.as_mut()?;
-                (matches!(edit.target, super::batch::BatchEditTarget::Item(_))
-                    && edit.active_operation == super::Operation::FrameCapture)
-                    .then_some((
-                        &edit.editor.media,
-                        &mut edit.editor.frame_capture,
-                        &mut self.frame_work,
-                    ))
-            }
-            _ => None,
+        if self.active_operation() != Some(super::Operation::FrameCapture) {
+            return None;
         }
+        let id = self.source_entry?;
+        let editor = self.queue.entry_editor_any_mut(id)?;
+        Some((
+            &editor.media,
+            &mut editor.frame_capture,
+            &mut self.frame_work,
+        ))
     }
 
     fn clear_frame_action_feedback(&mut self) {
-        if matches!(self.navigation(), super::NavigationState::QueueEdit { .. }) {
-            if let Some(edit) = self.queue_edit_mut() {
-                edit.error = None;
-                edit.error_details_open = false;
-            }
-        } else if self.navigation() == super::NavigationState::BatchEdit {
-            if let Some(edit) = self.batch_edit.as_mut() {
-                edit.error = None;
-                edit.error_details_open = false;
-            }
-        } else {
-            self.queue_confirmation = None;
-            self.queue_action_error = None;
-            self.operation_action_error = None;
-        }
+        self.queue_action_error = None;
+        self.operation_action_error = None;
     }
 
     pub(crate) fn frame_draft_mut(&mut self, session: u64) -> Option<&mut FrameCaptureDraft> {
@@ -994,16 +752,7 @@ impl super::Application {
             return None;
         }
         self.clear_frame_action_feedback();
-        if matches!(
-            self.navigation(),
-            super::NavigationState::SourceWorkspace { .. }
-        ) && self.source_entry.is_some()
-        {
-            let editor = self.source_workspace_editor_mut()?;
-            return Some(&mut editor.frame_capture.selection);
-        }
-        let (_, editor, _) = self.frame_parts_mut()?;
-        Some(&mut editor.selection)
+        Some(&mut self.source_workspace_editor_mut()?.frame_capture.selection)
     }
 
     pub(crate) fn edit_frame_position(
@@ -1393,12 +1142,9 @@ impl super::Application {
             return false;
         };
         self.clear_frame_action_feedback();
-        let editor = if self.source_entry.is_some() {
-            self.source_workspace_editor_any_mut()
-                .map(|editor| &mut editor.frame_capture)
-        } else {
-            self.source.frame_capture.as_mut()
-        };
+        let editor = self
+            .source_workspace_editor_any_mut()
+            .map(|editor| &mut editor.frame_capture);
         if let Some(editor) = editor {
             editor.copy_status = FrameCopyStatus::Copying;
         }
@@ -1439,12 +1185,9 @@ impl super::Application {
         if !self.frame_copy_is_current(session, request) {
             return;
         }
-        let editor = if self.source_entry.is_some() {
-            self.source_workspace_editor_any_mut()
-                .map(|editor| &mut editor.frame_capture)
-        } else {
-            self.source.frame_capture.as_mut()
-        };
+        let editor = self
+            .source_workspace_editor_any_mut()
+            .map(|editor| &mut editor.frame_capture);
         if let Some(editor) = editor {
             self.operation_action_error = editor
                 .settle_copy(result)

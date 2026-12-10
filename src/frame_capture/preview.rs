@@ -85,13 +85,6 @@ impl PreviewImage {
     pub(crate) fn bgra(&self) -> &[u8] {
         &self.bgra
     }
-
-    // The retained egui adapter expects RGBA. Only that adapter needs this conversion.
-    pub fn rgba(&self) -> Vec<u8> {
-        let mut pixels = self.bgra.as_ref().clone();
-        swap_red_blue(&mut pixels);
-        pixels
-    }
 }
 
 fn swap_red_blue(pixels: &mut [u8]) {
@@ -183,18 +176,6 @@ impl PreviewExtractionOwner {
         let completion = self.active.as_mut()?.poll()?;
         self.active = None;
         Some(completion)
-    }
-
-    /// Request cancellation but retain the process until its terminal notification.
-    pub(crate) fn request_cancel(&self) {
-        if let Some(active) = &self.active {
-            active.cancel();
-        }
-    }
-
-    pub(crate) fn poll_shutdown(&mut self) -> bool {
-        self.poll();
-        self.active.is_none()
     }
 
     pub fn cancel(&mut self) -> bool {
@@ -1202,10 +1183,10 @@ mod tests {
     }
 
     #[test]
-    fn png_decode_returns_bounded_rgba_and_rejects_oversized_images() {
+    fn png_decode_returns_bounded_bgra_and_rejects_oversized_images() {
         let image = decode_preview_png(&png_bytes(720, 405)).unwrap();
         assert_eq!(image.size(), [720, 405]);
-        assert_eq!(image.rgba().len(), 720 * 405 * 4);
+        assert_eq!(image.bgra().len(), 720 * 405 * 4);
         assert!(matches!(
             decode_preview_png(&png_bytes(PREVIEW_MAXIMUM_EDGE + 1, 1)),
             Err(PreviewExtractionError::Decode(_))

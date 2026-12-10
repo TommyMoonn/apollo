@@ -195,6 +195,7 @@ impl UpscaleDraft {
         self.output_name.set_stem(stem);
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn seed_output_directory(&mut self, directory: &std::path::Path) {
         self.output_name.seed_directory(directory);
     }

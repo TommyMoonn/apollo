@@ -215,6 +215,7 @@ impl FrameStep {
     pub const MAX_CUSTOM: u16 = 100;
 
     /// Resolve a configured step count to its preset or a validated custom step.
+    #[cfg(any(windows, test))]
     pub(crate) fn from_count(count: u16) -> Option<Self> {
         match count {
             1 => Some(Self::One),
@@ -804,12 +805,14 @@ impl FrameIndexQueryOwner {
     }
 
     /// Request cancellation but retain the process until its terminal notification.
+    #[cfg(any(windows, test))]
     pub(crate) fn request_cancel(&self) {
         if let Some(active) = &self.active {
             active.cancel();
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn poll_shutdown(&mut self) -> bool {
         self.poll();
         self.active.is_none()

@@ -1,24 +1,19 @@
-use crate::audio_extract::draft::{AudioExtractDraft, AudioExtractReadyError};
-
-use std::{cell::Cell, ffi::OsString};
-
-use egui::Ui;
-
+#[cfg(test)]
+use crate::audio_extract::draft::AudioExtractDraft;
+use crate::audio_extract::draft::AudioExtractReadyError;
+#[cfg(windows)]
+use crate::audio_extract::model::AudioExtractFormat;
 use crate::{
-    audio_extract::{model::AudioExtractFormat, validation::AudioExtractValidationError},
+    audio_extract::validation::AudioExtractValidationError,
     media::{model::MediaFile, output::MediaOutputError},
 };
-
-use super::{OperationSurfaceMode, layout, media_error, theme, widgets};
-
-const AUDIO_TRACK_LABEL: &str = "Audio track";
-const OUTPUT_LABEL: &str = "Output";
-const BROWSE_LABEL: &str = "Browse";
+#[cfg(windows)]
 pub(super) const FORMATS: [AudioExtractFormat; 3] = [
     AudioExtractFormat::Original,
     AudioExtractFormat::Aac,
     AudioExtractFormat::Flac,
 ];
+#[cfg(windows)]
 pub(super) const FORMAT_OPTIONS: [&str; 3] = ["Original (copy)", "AAC", "FLAC"];
 pub(super) const NO_AUDIO_FEEDBACK: &str = "This source has no audio tracks to extract.";
 
@@ -55,113 +50,6 @@ pub(super) struct AudioTrackPresentation {
     pub(super) title: String,
     pub(super) metadata: String,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AudioExtractSelectionAction {
-    #[default]
-    None,
-    BrowseOutput,
-    QueueRequested,
-    ExtractRequested,
-    SaveQueueChanges,
-    CancelQueueEdit,
-}
-
-pub fn show<'a>(
-    ui: &mut Ui,
-    media: &MediaFile,
-    presentation: &AudioExtractPresentation,
-    state: &mut AudioExtractDraft,
-    mode: impl Into<OperationSurfaceMode<'a>>,
-) -> AudioExtractSelectionAction {
-    let mode = mode.into();
-    let action = Cell::new(AudioExtractSelectionAction::None);
-    let validation = state.validation(media);
-    let feedback = validation.as_ref().err().and_then(ready_feedback);
-
-    layout::operation_surface(
-        ui,
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-
-            let _ = widgets::section_label(ui, AUDIO_TRACK_LABEL);
-            ui.add_space(theme::SPACING.compact);
-            show_audio_tracks(ui, media, presentation, state);
-            ui.add_space(theme::SPACING.section);
-            let _ = widgets::section_label(ui, OUTPUT_LABEL);
-            ui.add_space(theme::SPACING.compact);
-            let mut output_stem = state.output_filename_stem().to_string_lossy().into_owned();
-            let selector_width = widgets::select_menu_intrinsic_width(ui, &FORMAT_OPTIONS);
-            let row = widgets::operation_output_row(
-                ui,
-                &mut output_stem,
-                state.format().extension(),
-                BROWSE_LABEL,
-                selector_width,
-                |ui| show_format_selector(ui, state),
-            );
-            if row.filename.changed() {
-                state.set_output_filename_stem(OsString::from(output_stem));
-            }
-            if row.browse.clicked() {
-                action.set(AudioExtractSelectionAction::BrowseOutput);
-            }
-            if let Some(feedback) = feedback {
-                ui.add_space(theme::SPACING.tight);
-                let _ = widgets::inline_status(ui, feedback, widgets::InlineStatusKind::Error);
-            }
-            if let Some(error) = mode.inline_action_error() {
-                ui.add_space(theme::SPACING.related);
-                media_error::show_operation_action(ui, error);
-            }
-        },
-        |ui| match mode {
-            OperationSurfaceMode::Normal { .. } => {}
-            edit_mode => {
-                let (save_label, cancel_label) = edit_mode
-                    .edit_labels()
-                    .expect("editor mode has edit labels");
-                let save_allowed = validation.is_ok();
-                if widgets::primary_button_enabled(ui, save_label, save_allowed).clicked() {
-                    action.set(AudioExtractSelectionAction::SaveQueueChanges);
-                }
-                if widgets::secondary_button(ui, cancel_label).clicked() {
-                    action.set(AudioExtractSelectionAction::CancelQueueEdit);
-                }
-            }
-        },
-    );
-
-    action.get()
-}
-
-fn show_audio_tracks(
-    ui: &mut Ui,
-    media: &MediaFile,
-    presentation: &AudioExtractPresentation,
-    state: &mut AudioExtractDraft,
-) {
-    widgets::separator(ui);
-    if presentation.tracks.is_empty() {
-        widgets::separator(ui);
-        return;
-    }
-
-    for track in &presentation.tracks {
-        let response = widgets::selectable_row(
-            ui,
-            &track.title,
-            Some(&track.metadata),
-            state.selected_stream_index() == Some(track.stream_index),
-            widgets::SelectionIndicator::Radio,
-            theme::SELECTABLE_ROW_MIN_HEIGHT,
-        );
-        if response.clicked() {
-            let _ = state.select_stream(media, track.stream_index);
-        }
-    }
-}
-
 fn track_metadata(stream: &crate::media::model::AudioStream) -> String {
     let mut parts = vec![format!("stream {}", stream.stream_index)];
     if let Some(channel) = stream
@@ -193,23 +81,6 @@ fn track_metadata(stream: &crate::media::model::AudioStream) -> String {
     parts.join(" · ")
 }
 
-fn show_format_selector(ui: &mut Ui, state: &mut AudioExtractDraft) {
-    let mut requested = None;
-    widgets::select_menu(ui, format_label(state.format()), &FORMAT_OPTIONS, |ui| {
-        for format in FORMATS {
-            if widgets::select_menu_option(ui, format_label(format), state.format() == format)
-                .clicked()
-            {
-                requested = Some(format);
-                ui.close();
-            }
-        }
-    });
-    if let Some(format) = requested {
-        state.set_format(format);
-    }
-}
-
 pub(super) fn ready_feedback(error: &AudioExtractReadyError) -> Option<&'static str> {
     match error {
         AudioExtractReadyError::NoAudioStreams => Some(NO_AUDIO_FEEDBACK),
@@ -232,6 +103,7 @@ pub(super) fn ready_feedback(error: &AudioExtractReadyError) -> Option<&'static 
     }
 }
 
+#[cfg(windows)]
 pub(super) fn format_label(format: AudioExtractFormat) -> &'static str {
     match format {
         AudioExtractFormat::Original => "Original (copy)",

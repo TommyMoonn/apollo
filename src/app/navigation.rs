@@ -54,10 +54,6 @@ pub enum NavigationState {
     Settings {
         origin: SettingsOrigin,
     },
-    QueueEdit {
-        origin: QueueEditOrigin,
-    },
-    BatchSetup,
     BatchEdit,
     SourceWorkspace {
         active_operation: Operation,
@@ -67,7 +63,6 @@ pub enum NavigationState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellOrigin {
     NoSource,
-    BatchSetup,
     SourceWorkspace { active_operation: Operation },
 }
 
@@ -77,39 +72,6 @@ pub enum ShellOrigin {
 pub enum SettingsOrigin {
     Shell(ShellOrigin),
     Queue(ShellOrigin),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueEditOrigin {
-    Queue(ShellOrigin),
-    SourceWorkspace,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BatchOrigin {
-    NoSource,
-    Queue { origin: ShellOrigin },
-    SourceWorkspace { active_operation: Operation },
-}
-
-impl NavigationState {
-    fn retains_batch(self) -> bool {
-        matches!(
-            self,
-            Self::BatchSetup
-                | Self::BatchEdit
-                | Self::Queue {
-                    origin: ShellOrigin::BatchSetup
-                }
-                | Self::Settings {
-                    origin: SettingsOrigin::Shell(ShellOrigin::BatchSetup)
-                        | SettingsOrigin::Queue(ShellOrigin::BatchSetup)
-                }
-                | Self::QueueEdit {
-                    origin: QueueEditOrigin::Queue(ShellOrigin::BatchSetup)
-                }
-        )
-    }
 }
 
 impl Application {
@@ -125,13 +87,9 @@ impl Application {
         if self.navigation != navigation {
             self.frame_work.cancel_playback();
             if self.active_operation() == Some(Operation::FrameCapture) {
-                let editor = if let Some(id) = self.source_entry {
-                    self.queue
-                        .entry_editor_any_mut(id)
-                        .map(|editor| &mut editor.frame_capture)
-                } else {
-                    self.source.frame_capture.as_mut()
-                };
+                let editor = self
+                    .source_workspace_editor_any_mut()
+                    .map(|editor| &mut editor.frame_capture);
                 if let Some(editor) = editor {
                     editor.suspend_support();
                     editor.copy_status = super::frame_capture::FrameCopyStatus::Idle;
@@ -140,9 +98,6 @@ impl Application {
                 self.operation_action_error = None;
                 self.frame_work.cancel_preview();
                 self.frame_work.cancel_index();
-            }
-            if self.navigation.retains_batch() && !navigation.retains_batch() {
-                self.retire_batch();
             }
             self.navigation_revision = self
                 .navigation_revision
@@ -159,9 +114,10 @@ impl Application {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn enter_workspace(&mut self, active_operation: Operation) {
         self.show_workspace(active_operation);
-        self.source.clear_error();
+        self.source_error = None;
     }
 
     pub(crate) fn show_workspace(&mut self, active_operation: Operation) {
@@ -180,10 +136,8 @@ impl Application {
             NavigationState::SourceWorkspace { active_operation } => {
                 Some(ShellOrigin::SourceWorkspace { active_operation })
             }
-            NavigationState::BatchSetup => Some(ShellOrigin::BatchSetup),
             NavigationState::NoSource => Some(ShellOrigin::NoSource),
             NavigationState::Queue { .. }
-            | NavigationState::QueueEdit { .. }
             | NavigationState::Settings { .. }
             | NavigationState::BatchEdit => None,
         }
@@ -195,7 +149,7 @@ impl Application {
         };
         self.show_queue(origin);
         self.queue_action_error = None;
-        self.queue_confirmation = None;
+
         self.operation_action_error = None;
         true
     }
@@ -227,7 +181,7 @@ impl Application {
         self.source_entry = Some(id);
         self.source_entry_return = Some(origin);
         self.pending_source_entry = None;
-        self.queue_confirmation = None;
+
         self.queue_action_error = None;
         self.operation_action_error = None;
         self.show_workspace(operation);
@@ -278,7 +232,6 @@ impl Application {
     fn restore_shell_origin(&mut self, origin: ShellOrigin) {
         match origin {
             ShellOrigin::NoSource => self.show_no_source(),
-            ShellOrigin::BatchSetup => self.show_batch_setup(),
             ShellOrigin::SourceWorkspace { active_operation } => {
                 if self
                     .source_entry
@@ -288,7 +241,7 @@ impl Application {
                     self.source_entry_return = None;
                     self.source_entry_stack.clear();
                     self.pending_source_entry = None;
-                    self.source.close();
+                    self.source_error = None;
                     self.show_no_source();
                 } else {
                     self.show_workspace(active_operation)
@@ -316,7 +269,7 @@ impl Application {
             };
             editor.active_operation = operation;
         }
-        self.queue_confirmation = None;
+
         self.queue_action_error = None;
         self.operation_action_error = None;
         self.show_workspace(operation);
@@ -324,116 +277,9 @@ impl Application {
         true
     }
 
-    /// An inspection can finish while Queue or Settings is visible. Update the
-    /// return origin instead of taking the user away from that route.
-    #[cfg(any(windows, test))]
-    pub(crate) fn source_published(&mut self) {
-        let initial = self.settings.initial_operation();
-        let mut published_operation = None;
-        let mut workspace = |origin| match origin {
-            ShellOrigin::NoSource => {
-                published_operation = Some(initial);
-                ShellOrigin::SourceWorkspace {
-                    active_operation: initial,
-                }
-            }
-            other => other,
-        };
-        match self.navigation {
-            NavigationState::Queue { origin } => self.show_queue(workspace(origin)),
-            NavigationState::Settings { origin } => {
-                self.set_navigation(NavigationState::Settings {
-                    origin: match origin {
-                        SettingsOrigin::Shell(origin) => SettingsOrigin::Shell(workspace(origin)),
-                        SettingsOrigin::Queue(origin) => SettingsOrigin::Queue(workspace(origin)),
-                    },
-                })
-            }
-            NavigationState::NoSource | NavigationState::SourceWorkspace { .. } => {
-                let operation = self.active_operation().unwrap_or_else(|| {
-                    published_operation = Some(initial);
-                    initial
-                });
-                self.enter_workspace(operation);
-            }
-            _ => {}
-        }
-        if let Some(operation) = published_operation {
-            self.settings.remember_operation(operation);
-        }
-    }
-
-    pub(crate) fn can_enter_queue_edit(&self, origin: QueueEditOrigin) -> bool {
-        match (self.navigation, origin) {
-            (NavigationState::Queue { origin: current }, QueueEditOrigin::Queue(requested)) => {
-                current == requested
-            }
-            (NavigationState::SourceWorkspace { .. }, QueueEditOrigin::SourceWorkspace) => true,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn enter_queue_edit(&mut self, origin: QueueEditOrigin) {
-        self.set_navigation(NavigationState::QueueEdit { origin });
-        self.queue_confirmation = None;
-        self.operation_action_error = None;
-    }
-
-    pub(crate) fn batch_origin(&self) -> Option<BatchOrigin> {
-        match self.navigation {
-            NavigationState::NoSource => Some(BatchOrigin::NoSource),
-            NavigationState::Queue {
-                origin: ShellOrigin::BatchSetup,
-            }
-            | NavigationState::QueueEdit {
-                origin: QueueEditOrigin::Queue(ShellOrigin::BatchSetup),
-            } => None,
-            NavigationState::Queue { origin }
-            | NavigationState::QueueEdit {
-                origin: QueueEditOrigin::Queue(origin),
-            } => Some(BatchOrigin::Queue { origin }),
-            NavigationState::SourceWorkspace { active_operation } => {
-                Some(BatchOrigin::SourceWorkspace { active_operation })
-            }
-            NavigationState::QueueEdit {
-                origin: QueueEditOrigin::SourceWorkspace,
-            }
-            | NavigationState::Settings { .. }
-            | NavigationState::BatchSetup
-            | NavigationState::BatchEdit => None,
-        }
-    }
-
-    pub(crate) fn show_batch_setup(&mut self) {
-        self.set_navigation(NavigationState::BatchSetup);
-        self.refresh_batch_admission();
-    }
-
     #[cfg(any(windows, test))]
     pub(crate) fn show_batch_edit(&mut self) {
         self.set_navigation(NavigationState::BatchEdit);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn return_from_batch(&mut self, origin: BatchOrigin) {
-        match origin {
-            BatchOrigin::NoSource => self.show_no_source(),
-            BatchOrigin::Queue { origin } => self.show_queue(origin),
-            BatchOrigin::SourceWorkspace { active_operation } => {
-                self.show_workspace(active_operation)
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn complete_batch(&mut self, origin: BatchOrigin) {
-        self.show_queue(match origin {
-            BatchOrigin::NoSource => ShellOrigin::NoSource,
-            BatchOrigin::Queue { origin } => origin,
-            BatchOrigin::SourceWorkspace { active_operation } => {
-                ShellOrigin::SourceWorkspace { active_operation }
-            }
-        });
     }
 
     pub(crate) fn close_source(&mut self) {
@@ -442,20 +288,20 @@ impl Application {
             let previous = self.source_entry_stack.pop();
             self.source_entry = previous.and_then(|selection| selection.entry);
             self.source_entry_return = previous.and_then(|selection| selection.return_to);
-            if self.source_entry.is_none() && self.source.current().is_none() {
-                self.source.close();
+            if self.source_entry.is_none() {
+                self.source_error = None;
             }
             self.show_queue(origin);
         } else {
             self.source_entry = None;
             self.source_entry_stack.clear();
-            self.source.close();
+            self.source_error = None;
             self.show_no_source();
         }
         self.frame_work.cancel_copy();
         self.frame_work.cancel_preview();
         self.frame_work.cancel_index();
-        self.queue_confirmation = None;
+
         self.queue_action_error = None;
         self.operation_action_error = None;
     }

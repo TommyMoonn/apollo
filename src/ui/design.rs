@@ -1,4 +1,4 @@
-//! Semantic roles for GPUI. The retained egui views still use `theme` and `fonts`.
+//! Semantic roles for GPUI.
 
 use crate::settings::ThemePolarity;
 
@@ -1097,6 +1097,9 @@ impl<K: PartialEq> SurfaceEntrance<K> {
         self.started = None;
     }
 }
+
+#[cfg(windows)]
+pub(super) const TRACK_GAIN_CONTROL_WIDTH: f32 = 86.0;
 
 #[cfg(test)]
 mod tests {

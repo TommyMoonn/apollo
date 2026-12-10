@@ -237,14 +237,13 @@ mod tests {
     #[test]
     fn frame_capture_preview_conversion_preserves_alpha_and_pixel_order() {
         let rgba = vec![255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255, 64, 1, 2, 3, 0];
-        let image = PreviewImage::from_rgba([2, 2], rgba.clone()).unwrap();
+        let image = PreviewImage::from_rgba([2, 2], rgba).unwrap();
         let converted = bgra_pixels(&image);
         assert_eq!(converted.dimensions(), (2, 2));
         assert_eq!(
             converted.as_raw(),
             &[0, 0, 255, 128, 0, 255, 0, 255, 255, 0, 0, 64, 3, 2, 1, 0]
         );
-        assert_eq!(image.rgba(), rgba);
     }
 
     #[test]

@@ -105,6 +105,7 @@ impl OperationEditorState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn validated_request(
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,

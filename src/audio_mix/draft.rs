@@ -293,6 +293,7 @@ impl AudioMixDraft {
         self.invalidate_ready_validation();
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn seed_output_directory(&mut self, directory: &std::path::Path) {
         self.output_name.seed_directory(directory);
         self.invalidate_ready_validation();
@@ -488,8 +489,12 @@ pub(crate) mod tests {
         let media = media();
         let mut state = AudioMixDraft::new(&media);
         assert!(state.can_mix(&media));
+        let initial = state.ready_validation_rebuild_count();
+        assert!(state.can_mix(&media));
+        assert_eq!(state.ready_validation_rebuild_count(), initial);
         state.clear();
         assert!(!state.can_mix(&media));
+        assert_eq!(state.ready_validation_rebuild_count(), initial + 1);
         state.select_all(&media);
         assert!(state.can_mix(&media));
         assert!(

@@ -56,6 +56,7 @@ impl OutputNameState {
     }
 
     /// Seed only the directory; generated names must remain responsive to draft edits.
+    #[cfg(any(windows, test))]
     pub(crate) fn seed_directory(&mut self, directory: &Path) {
         self.directory = directory.to_path_buf();
     }

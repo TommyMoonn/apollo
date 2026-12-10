@@ -1,5 +1,5 @@
 //! Foreground settlement of renderer-independent workers. Workers publish before waking.
-use super::{Application, source::SourceSettlement};
+use super::Application;
 use crate::media::process::MediaProcessWake;
 
 impl Application {
@@ -8,27 +8,10 @@ impl Application {
     pub(crate) fn poll_background(&mut self, wake: impl FnMut() -> MediaProcessWake) -> bool {
         debug_assert!(!self.is_closing());
         let discovery_finished = self.discovery.poll();
-        if discovery_finished {
-            self.refresh_batch_capabilities();
-        }
         let queue_changed = self.poll_media_queue(wake);
         let queue_inspection_changed = self.queue.poll_inspection();
         let pending_source_changed = self.settle_pending_source_entry();
-        let settlement = self.source.poll();
-        if settlement == SourceSettlement::Published {
-            self.frame_work.cancel_playback();
-            self.frame_work.cancel_copy();
-            self.frame_work.cancel_preview();
-            self.frame_work.cancel_index();
-            self.source_published();
-        }
-        let batch_changed = self.poll_batch_inspection();
-        discovery_finished
-            || queue_changed
-            || queue_inspection_changed
-            || pending_source_changed
-            || settlement != SourceSettlement::Unchanged
-            || batch_changed
+        discovery_finished || queue_changed || queue_inspection_changed || pending_source_changed
     }
 }
 

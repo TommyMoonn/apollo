@@ -71,7 +71,6 @@ enum BulkEditConfirmation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LandingContent {
     ToolsUnavailable,
-    Inspecting,
     Ready,
 }
 
@@ -99,7 +98,7 @@ impl SurfaceKey {
     fn current(core: &Application) -> Self {
         match core.navigation() {
             NavigationState::NoSource => {
-                Self::Landing(landing_content(core), core.source.error().is_some())
+                Self::Landing(landing_content(core), core.source_error.as_ref().is_some())
             }
             NavigationState::SourceWorkspace { active_operation } => {
                 let content = if core.source_workspace_is_inspecting() {
@@ -117,16 +116,12 @@ impl SurfaceKey {
             }
             NavigationState::Queue { .. } => Self::Queue,
             NavigationState::Settings { .. } => Self::Settings,
-            NavigationState::QueueEdit { .. } | NavigationState::BatchSetup => Self::Queue,
             NavigationState::BatchEdit => Self::BatchEdit,
         }
     }
 }
 
 fn landing_content(core: &Application) -> LandingContent {
-    if core.source.is_inspecting() {
-        return LandingContent::Inspecting;
-    }
     match core.discovery.state() {
         MediaToolsState::Unavailable(_) => LandingContent::ToolsUnavailable,
         MediaToolsState::Ready(_) => LandingContent::Ready,
@@ -1711,14 +1706,14 @@ impl ApolloRoot {
                 MixerAction::ResetGains,
                 !controls.tracks.is_empty(),
             ));
-        let gain_width = ui_px(super::theme::TRACK_GAIN_CONTROL_WIDTH).max(
+        let gain_width = ui_px(super::design::TRACK_GAIN_CONTROL_WIDTH).max(
             components::text_width(window.text_system(), TextRole::Control, "-60.0")
                 + components::text_width(window.text_system(), TextRole::Secondary, "dB")
                 + ui_px(2. * (M.compact + M.rule) + M.tight),
         );
         let narrow = shell::content_width(window)
             < (ui_px(480. - 2. * M.inset) + gain_width
-                - ui_px(super::theme::TRACK_GAIN_CONTROL_WIDTH));
+                - ui_px(super::design::TRACK_GAIN_CONTROL_WIDTH));
         let rows = controls
             .tracks
             .iter()
@@ -2905,8 +2900,8 @@ impl ApolloRoot {
             &editor.preview,
             editor.valid_position(media),
             [
-                preview_size.x.max(minimum_width).min(preview_width),
-                preview_size.y.max(minimum_height),
+                preview_size[0].max(minimum_width).min(preview_width),
+                preview_size[1].max(minimum_height),
             ],
             super::frame_preview::view::PreviewOverlay {
                 dimensions: video.width.zip(video.height),
@@ -3508,11 +3503,7 @@ impl ApolloRoot {
                 .child(components::section_header(label, []))
                 .child(format);
         }
-        let mut cancel = Button::new(
-            "cancel-batch-defaults",
-            super::CANCEL_BATCH_EDIT_LABEL,
-            Tone::Standard,
-        );
+        let mut cancel = Button::new("cancel-batch-defaults", "Cancel", Tone::Standard);
         let apply_label = bulk_summary.map_or_else(
             || super::APPLY_BATCH_DEFAULTS_LABEL.to_owned(),
             |summary| {
@@ -4996,16 +4987,13 @@ impl Render for ApolloRoot {
         let landing = route == NavigationState::NoSource;
         let landing_error = landing
             && landing_content(&self.core) == LandingContent::Ready
-            && self.core.source.error().is_some();
+            && self.core.source_error.as_ref().is_some();
         let (header, surface, footer) = match route {
             NavigationState::NoSource => (
                 div().flex().justify_center().child(file_intake::wordmark()),
                 match landing_content(&self.core) {
-                    LandingContent::Inspecting => {
-                        components::centered_spinner("source-inspection", "Checking file", palette)
-                    }
                     LandingContent::ToolsUnavailable => self.discovery_view(palette, window, cx),
-                    LandingContent::Ready => match self.core.source.error() {
+                    LandingContent::Ready => match self.core.source_error.as_ref() {
                         Some(error) => components::centered_state(
                             components::StateIcon::Error,
                             "Could not open files",
@@ -5488,10 +5476,6 @@ impl Render for ApolloRoot {
                 let (body, actions) = self.shared_defaults_form(palette, window, cx);
                 (header, body, actions)
             }
-            // These routes are retained only for the egui regression adapter.
-            NavigationState::BatchSetup | NavigationState::QueueEdit { .. } => {
-                unreachable!("legacy editor routes are not entered by GPUI")
-            }
         };
         let scheduler = self.core.queue.scheduler();
         let progress = queue_progress_state(
@@ -5533,7 +5517,7 @@ impl Render for ApolloRoot {
                     ((!landing_error && landing)
                         || has_source
                         || matches!(route, NavigationState::Queue { .. }))
-                    .then(|| self.core.source.error())
+                    .then_some(self.core.source_error.as_ref())
                     .flatten()
                     .map(|error| {
                         let message = format!(
@@ -5958,12 +5942,7 @@ pub fn run() -> ExitCode {
 mod tests {
     use super::*;
     use crate::{
-        app::discovery::MediaToolsDiscovery,
-        media::{
-            intake::MediaLoadStart,
-            probe::{MediaProbeError, parse_ffprobe_json},
-            tools::{MediaTools, MediaToolsError},
-        },
+        media::tools::{MediaTools, MediaToolsError},
         queue::QueueRunState,
     };
     use std::{sync::mpsc, time::Duration};
@@ -6000,67 +5979,6 @@ mod tests {
         assert!(core.poll_background(|| panic!("idle queue must not launch")));
         assert!(!core.discovery.is_pending());
         assert_eq!(landing_content(&core), LandingContent::Ready);
-    }
-
-    #[test]
-    fn initial_inspection_reveals_only_accepted_results_and_recovers_after_failure_or_cancel() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("source.mkv");
-        std::fs::write(&path, b"media fixture").unwrap();
-        let mut core = Application::default();
-        core.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
-            "ffmpeg", "ffprobe",
-        )));
-        for outcome in ["failure", "cancel", "success"] {
-            let Some(MediaLoadStart::Probe(request)) = core.source.begin_load(
-                &path,
-                core.settings.operations,
-                core.settings.output_seed(),
-            ) else {
-                panic!("expected a fresh probe")
-            };
-            let (sender, receiver) = mpsc::sync_channel(1);
-            core.source.attach_inspection(request, receiver);
-            assert_eq!(landing_content(&core), LandingContent::Inspecting);
-            assert!(core.source.current().is_none());
-            match outcome {
-                "failure" => {
-                    sender
-                        .send(Err(MediaProbeError::LaunchFailed(
-                            std::io::ErrorKind::NotFound,
-                        )))
-                        .unwrap();
-                    assert!(core.poll_background(|| panic!("idle queue must not launch")));
-                    assert!(core.source.error().is_some());
-                }
-                "cancel" => {
-                    core.close_source();
-                    let media = parse_ffprobe_json(
-                        &path,
-                        include_bytes!("../../tests/fixtures/ffprobe/complete_inventory.json"),
-                    )
-                    .unwrap();
-                    assert!(sender.send(Ok(media)).is_err());
-                    assert!(!core.poll_background(|| panic!("idle queue must not launch")));
-                    assert!(core.source.current().is_none());
-                }
-                _ => {
-                    let media = parse_ffprobe_json(
-                        &path,
-                        include_bytes!("../../tests/fixtures/ffprobe/complete_inventory.json"),
-                    )
-                    .unwrap();
-                    sender.send(Ok(media)).unwrap();
-                    assert!(core.poll_background(|| panic!("idle queue must not launch")));
-                    assert!(matches!(
-                        core.navigation(),
-                        NavigationState::SourceWorkspace { .. }
-                    ));
-                    assert_eq!(core.source.current().unwrap().path, path);
-                }
-            }
-            assert_eq!(landing_content(&core), LandingContent::Ready);
-        }
     }
 
     #[test]

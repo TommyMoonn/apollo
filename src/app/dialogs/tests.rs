@@ -150,10 +150,14 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
     };
     let mut retained = media();
     retained.path = source.clone();
-    app.source
-        .restore(SourceIdentity::read(&source).unwrap(), retained);
-    app.enter_workspace(Operation::Remux);
-    let session = app.source.session_id();
+    app.open_test_source(
+        SourceIdentity::read(&source).unwrap(),
+        retained,
+        Operation::Remux,
+    );
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id);
     let origin = InputDialogOrigin::capture(&app);
     let complete = |app: &mut Application, outcome| {
         app.settle_native_dialog(
@@ -166,21 +170,33 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
         )
     };
     complete(&mut app, DialogOutcome::Cancelled);
-    assert_eq!(app.source.session_id(), session);
+    assert_eq!(
+        app.source_workspace_editor()
+            .map(|editor| editor.session_id),
+        session
+    );
     assert!(app.settings.source_directory().is_none());
     complete(&mut app, DialogOutcome::Failed("picker error".into()));
     assert_eq!(
-        app.source.error().unwrap().kind(),
+        app.source_error.as_ref().unwrap().kind(),
         MediaErrorKind::FilePickerUnavailable
     );
-    assert_eq!(app.source.session_id(), session);
+    assert_eq!(
+        app.source_workspace_editor()
+            .map(|editor| editor.session_id),
+        session
+    );
     assert!(app.settings.source_directory().is_none());
     // Re-selecting the unchanged source must reuse its inspection, rather than launching another probe.
     complete(&mut app, DialogOutcome::SelectedMany(vec![source.clone()]));
-    assert_eq!(app.source.session_id(), session);
-    assert_eq!(app.source.current().unwrap().path, source);
-    assert!(!app.source.is_inspecting());
-    assert!(app.source.error().is_none());
+    assert_eq!(
+        app.source_workspace_editor()
+            .map(|editor| editor.session_id),
+        session
+    );
+    assert_eq!(app.source_workspace_media().unwrap().path, source);
+    assert!(!app.source_workspace_is_inspecting());
+    assert!(app.source_error.as_ref().is_none());
     assert_eq!(
         app.settings.source_directory().as_deref(),
         Some(root.path())
@@ -193,30 +209,33 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
     std::fs::create_dir(&replacement).unwrap();
     let replacement = replacement.join("stale.mkv");
     complete(&mut app, DialogOutcome::SelectedMany(vec![replacement]));
-    assert_eq!(app.source.session_id(), session);
+    assert_eq!(
+        app.source_workspace_editor()
+            .map(|editor| editor.session_id),
+        session
+    );
     assert_eq!(
         app.settings.source_directory().as_deref(),
         Some(root.path())
     );
-    assert!(app.source.error().is_none());
+    assert!(app.source_error.as_ref().is_none());
 }
 
 #[test]
-fn queue_workspace_picker_origin_tracks_the_selected_entry_not_legacy_source_state() {
+fn queue_workspace_picker_origin_tracks_the_selected_entry() {
     use crate::app::{ShellOrigin, queue::entries::EntrySeed};
     use crate::media::{batch::BatchInspectedMedia, intake::SourceIdentity};
 
     let root = tempfile::tempdir().unwrap();
     let first_path = root.path().join("first.mkv");
     let second_path = root.path().join("second.mkv");
-    let legacy_path = root.path().join("legacy.mkv");
-    for path in [&first_path, &second_path, &legacy_path] {
+    for path in [&first_path, &second_path] {
         std::fs::write(path, b"fixture").unwrap();
     }
     let mut app = Application::default();
     assert!(app.enter_queue());
 
-    let first_session = app.source.allocate_session_id();
+    let first_session = app.session_ids.allocate();
     let first = app
         .queue
         .entries
@@ -242,13 +261,9 @@ fn queue_workspace_picker_origin_tracks_the_selected_entry_not_legacy_source_sta
     assert!(app.open_queue_entry(first));
 
     let origin = InputDialogOrigin::capture(&app);
-    let mut legacy_media = media();
-    legacy_media.path = legacy_path.clone();
-    app.source
-        .restore(SourceIdentity::read(&legacy_path).unwrap(), legacy_media);
     assert!(origin.is_current(&app));
 
-    let second_session = app.source.allocate_session_id();
+    let second_session = app.session_ids.allocate();
     let second = app
         .queue
         .entries
@@ -409,7 +424,7 @@ fn native_multi_selection_routes_to_queue_and_preserves_order() {
             .collect::<Vec<_>>(),
         vec!["nguồn một.mkv", "source two.mp4"]
     );
-    assert!(app.source.current().is_none());
+    assert!(app.source_workspace_media().is_none());
     assert_eq!(
         app.settings.source_directory().as_deref(),
         Some(root.path())
@@ -418,20 +433,19 @@ fn native_multi_selection_routes_to_queue_and_preserves_order() {
 
 #[test]
 fn native_output_completion_targets_the_original_editor_and_clears_picker_failure_on_success() {
-    use crate::app::{
-        batch::{BatchEditState, BatchEditTarget, BatchItemId},
-        editor::OperationEditorState,
-    };
+    use crate::media::intake::SourceIdentity;
     let root = tempfile::tempdir().unwrap();
     let mut app = Application::default();
-    let editor = OperationEditorState::new(1, None, media(), Operation::Remux);
-    let before = editor.remux.output_path();
-    app.batch_edit = Some(BatchEditState {
-        target: BatchEditTarget::Item(BatchItemId(0)),
-        editor,
-        queue_bulk: None,
-    });
-    app.show_batch_edit();
+    let path = root.path().join("source.mkv");
+    std::fs::write(&path, b"fixture").unwrap();
+    let mut source = media();
+    source.path = path.clone();
+    app.open_test_source(
+        SourceIdentity::read(&path).unwrap(),
+        source,
+        Operation::Remux,
+    );
+    let before = app.remux_context().unwrap().2.output_path();
     let origin = InputDialogOrigin::capture(&app);
     let complete = |app: &mut Application, session_id, outcome| {
         app.settle_native_dialog(
@@ -444,14 +458,14 @@ fn native_output_completion_targets_the_original_editor_and_clears_picker_failur
         )
     };
     complete(&mut app, 1, DialogOutcome::Cancelled);
-    assert_eq!(app.batch_edit.as_ref().unwrap().remux.output_path(), before);
+    assert_eq!(app.remux_context().unwrap().2.output_path(), before);
     complete(
         &mut app,
         1,
         DialogOutcome::Failed("save picker unavailable".into()),
     );
-    assert!(app.batch_edit.as_ref().unwrap().error.is_some());
-    assert_eq!(app.batch_edit.as_ref().unwrap().remux.output_path(), before);
+    assert!(app.operation_action_error.is_some());
+    assert_eq!(app.remux_context().unwrap().2.output_path(), before);
     assert!(
         app.settings
             .output_directory(Path::new("missing"))
@@ -459,18 +473,15 @@ fn native_output_completion_targets_the_original_editor_and_clears_picker_failur
     );
     let selected = root.path().join("sortie vidéo.mkv");
     complete(&mut app, 99, DialogOutcome::Selected(selected.clone()));
-    assert_eq!(app.batch_edit.as_ref().unwrap().remux.output_path(), before);
+    assert_eq!(app.remux_context().unwrap().2.output_path(), before);
     assert!(
         app.settings
             .output_directory(Path::new("missing"))
             .is_none()
     );
     complete(&mut app, 1, DialogOutcome::Selected(selected.clone()));
-    assert_eq!(
-        app.batch_edit.as_ref().unwrap().remux.output_path(),
-        selected
-    );
-    assert!(app.batch_edit.as_ref().unwrap().error.is_none());
+    assert_eq!(app.remux_context().unwrap().2.output_path(), selected);
+    assert!(app.operation_action_error.is_none());
     assert_eq!(
         app.settings
             .output_directory(Path::new("missing"))
@@ -507,7 +518,7 @@ fn theme_dialogs_do_not_use_media_directory_preferences() {
         || {},
     );
     assert_eq!(app.settings, before);
-    assert!(app.source.current().is_none());
+    assert!(app.source_workspace_media().is_none());
 }
 
 #[test]
@@ -544,5 +555,5 @@ fn output_folder_picker_and_save_dialog_keep_their_own_destinations() {
         || {},
     );
     assert_eq!(app.settings, before);
-    assert!(app.source.current().is_none());
+    assert!(app.source_workspace_media().is_none());
 }

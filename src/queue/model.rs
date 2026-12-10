@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use crate::media::error::MediaError;
 use std::{fmt, path::Path};
 
 use crate::{
@@ -17,7 +19,6 @@ use crate::{
         validation::validate_frame_capture_request,
     },
     media::{
-        error::MediaError,
         execution::MediaExecutionFailure,
         intake::{MediaIntake, MediaIntakeError, SourceIdentity},
         model::MediaFile,
@@ -188,6 +189,7 @@ pub enum QueuePreparationError {
 }
 
 impl QueuePreparationError {
+    #[cfg(any(windows, test))]
     pub(crate) fn user_error(&self) -> MediaError {
         match self {
             Self::AudioMix(error) => error.user_error(),

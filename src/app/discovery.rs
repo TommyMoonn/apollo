@@ -8,7 +8,6 @@ use std::{
 
 use crate::media::tools::{
     MediaTools, MediaToolsError, VideoEncoderCapabilities, VideoEncoderCapability,
-    cached_video_encoder_capabilities, discover_base_media_tools,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,11 +73,12 @@ impl MediaToolsDiscovery {
         self.pending.is_some()
     }
 
+    #[cfg(windows)]
     pub(crate) fn start(&mut self, wake: impl Fn() + Send + 'static) -> bool {
         self.start_with(
             wake,
-            discover_base_media_tools,
-            cached_video_encoder_capabilities,
+            crate::media::tools::discover_base_media_tools,
+            crate::media::tools::cached_video_encoder_capabilities,
         )
     }
 

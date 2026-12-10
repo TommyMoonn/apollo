@@ -18,7 +18,6 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DialogTarget {
     SourceInput,
-    BatchAppend,
     #[cfg(any(windows, test))]
     ThemeImport,
     #[cfg(any(windows, test))]
@@ -113,7 +112,6 @@ pub(crate) struct FileDialogCompletion {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InputDialogOrigin {
     navigation_revision: u64,
-    source_session: Option<u64>,
     source_entry: Option<super::queue::entries::QueueEntryId>,
 }
 
@@ -121,21 +119,13 @@ impl InputDialogOrigin {
     pub(crate) fn capture(app: &Application) -> Self {
         Self {
             navigation_revision: app.navigation_revision(),
-            source_session: app.source.session_id(),
             source_entry: app.source_entry,
         }
     }
 
     pub(crate) fn is_current(self, app: &Application) -> bool {
         self.navigation_revision == app.navigation_revision()
-            // Queue intake is independent of the selected source. In a queue-backed workspace,
-            // the entry ID is authoritative and unrelated legacy source settlement is ignored.
-            && (app.queue_origin().is_some()
-                || match (self.source_entry, app.source_entry) {
-                    (Some(expected), Some(current)) => expected == current,
-                    (None, None) => self.source_session == app.source.session_id(),
-                    _ => false,
-                })
+            && (app.queue_origin().is_some() || self.source_entry == app.source_entry)
     }
 }
 
@@ -193,7 +183,7 @@ impl DialogTarget {
             Self::RemuxOutput { session_id } => (Operation::Remux, session_id),
             Self::AudioExtractOutput { session_id } => (Operation::AudioExtract, session_id),
             Self::FrameCaptureOutput { session_id } => (Operation::FrameCapture, session_id),
-            Self::SourceInput | Self::BatchAppend => return None,
+            Self::SourceInput => return None,
             #[cfg(any(windows, test))]
             Self::ThemeImport | Self::ThemeExport | Self::OutputFolder => return None,
         })
@@ -239,8 +229,7 @@ impl Application {
             .source_directory()
             .or_else(|| initial_directory.take().filter(|path| path.is_dir()))
             .or_else(|| {
-                self.source
-                    .current()
+                self.source_workspace_media()
                     .and_then(|media| media.path.parent())
                     .filter(|path| path.is_dir())
                     .map(Path::to_path_buf)
@@ -441,7 +430,7 @@ impl Application {
                     _ => false,
                 }
             } else {
-                self.settle_independent_output(operation, session_id, &outcome)
+                false
             }) && let DialogOutcome::Selected(path) = outcome
             {
                 self.settings.remember_output(&path);
@@ -460,71 +449,10 @@ impl Application {
             DialogOutcome::Cancelled => return,
             DialogOutcome::Failed(diagnostic) => {
                 let error = MediaError::file_picker_unavailable(diagnostic);
-                self.source.set_error(error);
+                self.source_error = Some(error);
                 return;
             }
         };
         self.accept_source_paths(origin, paths, wake);
-    }
-
-    /// Shared output settlement for fixed-source queue and batch editors.
-    pub(crate) fn settle_independent_output(
-        &mut self,
-        operation: Operation,
-        session_id: u64,
-        outcome: &DialogOutcome,
-    ) -> bool {
-        use super::NavigationState;
-        let editor = match self.navigation() {
-            NavigationState::QueueEdit { .. } => self.queue_edit_mut().map(|edit| &mut edit.editor),
-            NavigationState::BatchEdit => self
-                .batch_edit
-                .as_mut()
-                .filter(|edit| {
-                    matches!(edit.target, super::batch::BatchEditTarget::Item(_))
-                        && edit.active_operation == operation
-                })
-                .map(|edit| &mut edit.editor),
-            _ => None,
-        };
-        let Some(editor) = editor.filter(|edit| edit.session_id == session_id) else {
-            return false;
-        };
-        settle_editor_output(editor, operation, outcome)
-    }
-}
-
-fn settle_editor_output(
-    edit: &mut super::editor::OperationEditorState,
-    operation: Operation,
-    outcome: &DialogOutcome,
-) -> bool {
-    match outcome {
-        DialogOutcome::Selected(path) => {
-            match operation {
-                Operation::AudioMix => edit.audio_mix.set_custom_output_path(path.clone()),
-                Operation::VideoUpscale => edit.upscale.set_custom_output_path(path.clone()),
-                Operation::Remux => edit.remux.set_custom_output_path(path.clone()),
-                Operation::AudioExtract => edit.audio_extract.set_custom_output_path(path.clone()),
-                Operation::FrameCapture => edit.frame_capture.set_custom_output_path(path.clone()),
-            }
-            if edit.active_operation == operation
-                && edit.error.as_ref().is_some_and(|error| {
-                    error.kind() == crate::media::error::MediaErrorKind::OutputPickerUnavailable
-                })
-            {
-                edit.error = None;
-                edit.error_details_open = false;
-            }
-            true
-        }
-        DialogOutcome::Failed(diagnostic) if edit.active_operation == operation => {
-            edit.error = Some(crate::media::error::MediaError::output_picker_unavailable(
-                diagnostic.clone(),
-            ));
-            edit.error_details_open = false;
-            false
-        }
-        _ => false,
     }
 }

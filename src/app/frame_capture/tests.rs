@@ -1,6 +1,7 @@
 use super::*;
 use crate::frame_capture::preview::PreviewState;
 use crate::media::probe::parse_ffprobe_json;
+use std::sync::mpsc;
 
 #[test]
 fn identical_requests_from_distinct_editors_cannot_cross_settle() {
@@ -65,18 +66,19 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
     .unwrap();
     media.duration = Some(std::time::Duration::from_millis(1000));
     let mut app = Application::default();
-    app.source.restore(source.clone(), media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(source.clone(), media.clone(), Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let now = Instant::now();
     assert_eq!(app.resume_frame_position(now), Some(now));
     let exact = ResolvedFramePosition::new(1001, FrameTimeBase::new(1, 30_000).unwrap())
         .unwrap()
         .into();
-    app.source
-        .frame_capture
-        .as_mut()
+    app.source_workspace_editor_any_mut()
         .unwrap()
+        .frame_capture
         .set_position(&media, exact);
     let unchanged = exact.to_string();
     assert_eq!(
@@ -97,7 +99,7 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         app.edit_frame_position(session, None, None, PositionSettle::Immediate, now),
         Some(now)
     );
-    let editor = app.source.frame_capture.as_mut().unwrap();
+    let editor = &mut app.source_workspace_editor_any_mut().unwrap().frame_capture;
     let request = editor.preview.take_due_request(now).unwrap();
     assert_eq!(request.position, exact);
     let pixels = PreviewImage::from_rgba([1, 1], vec![255; 4]).unwrap();
@@ -170,9 +172,12 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         );
     }
     app.close_source();
-    app.source.restore(source, media);
-    app.enter_workspace(Operation::FrameCapture);
-    assert_ne!(app.source.session_id(), Some(session));
+    app.open_test_source(source, media, Operation::FrameCapture);
+    assert_ne!(
+        app.source_workspace_editor()
+            .map(|editor| editor.session_id),
+        Some(session)
+    );
     assert_eq!(
         app.edit_frame_position(session, None, Some(900), PositionSettle::Immediate, now),
         None
@@ -209,9 +214,11 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         ))),
         ..Application::default()
     };
-    app.source.restore(identity, media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(identity, media.clone(), Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let now = Instant::now();
     let time_base = FrameTimeBase::new(1, 30_000).unwrap();
     let exact = |ticks| FramePosition::from(ResolvedFramePosition::new(ticks, time_base).unwrap());
@@ -227,7 +234,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         &serde_json::json!({"frames": frames, "streams": [{"time_base": "1/30000"}]}),
     )
     .unwrap();
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     let index = editor.schedule_index(&media, exact(0)).unwrap().unwrap();
     assert!(editor.settle_index(session, index, Ok(bytes)));
     assert!(app.select_frame_step(session, FrameStep::Two));
@@ -279,7 +286,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
 
     // Seed pending work at another position using controlled completion, not a real process.
     app.edit_frame_position(session, None, Some(5000), PositionSettle::Debounced, now);
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     editor.selection.set_step(FrameStep::One);
     assert!(matches!(
         editor.request_step(&media, FrameDirection::Next),
@@ -320,7 +327,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
     assert!(app.frame_context().unwrap().1.queued_steps.is_empty());
 
     // A current completion resolves exactly and a query failure leaves the timestamp intact.
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     editor.selection.set_step(FrameStep::One);
     assert!(matches!(
         editor.request_step(&media, FrameDirection::Next),
@@ -339,7 +346,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         Some(FrameTimestamp::from_milliseconds(6000).into())
     );
 
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     assert!(matches!(
         editor.request_step(&media, FrameDirection::Next),
         Some(FrameNavigation::NeedsNeighborhood(_))
@@ -357,7 +364,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         matches!(editor.preview.state(), PreviewState::Debouncing { request, ready_at } if request.position == exact(180001) && *ready_at == now)
     );
     app.edit_frame_position(session, None, Some(9000), PositionSettle::Debounced, now);
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     editor.request_step(&media, FrameDirection::Next);
     let index = editor
         .schedule_index(&media, FrameTimestamp::from_milliseconds(9000).into())
@@ -383,16 +390,15 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
 }
 
 #[test]
-fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
+fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview() {
     use crate::{
         app::{
-            Application, NavigationState, Operation, QueueEditOrigin,
+            Application, Operation,
             dialogs::{
                 DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest,
                 InputDialogOrigin, OutputDraft,
             },
             discovery::{MediaToolsDiscovery, MediaToolsState},
-            queue::QueueSubmission,
         },
         frame_capture::model::{FrameCaptureFormat, FrameTimeBase, ResolvedFramePosition},
         queue::QueuedOperation,
@@ -412,16 +418,21 @@ fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
         ))),
         ..Application::default()
     };
-    app.source
-        .restore(SourceIdentity::read(&path).unwrap(), media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(
+        SourceIdentity::read(&path).unwrap(),
+        media.clone(),
+        Operation::FrameCapture,
+    );
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let now = Instant::now();
     let exact = FramePosition::from(
         ResolvedFramePosition::new(1001, FrameTimeBase::new(1, 30_000).unwrap()).unwrap(),
     );
     app.resume_frame_position(now);
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     let old = editor.preview.take_due_request(now).unwrap();
     assert!(editor.settle_preview(
         session,
@@ -430,7 +441,7 @@ fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
     ));
     editor.set_position(&media, exact);
     app.edit_frame_position(session, None, None, PositionSettle::Immediate, now);
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     let current = editor.preview.take_due_request(now).unwrap();
     assert_eq!(current.position, exact);
     assert!(editor.settle_preview(
@@ -453,13 +464,8 @@ fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
         panic!("save output")
     };
     assert_eq!(options.initial_directory, Some(root.path().to_owned()));
-    let never_launch = || panic!("deferred capture must not launch");
-    assert!(!app.submit_operation(
-        Operation::FrameCapture,
-        session,
-        QueueSubmission::AddToQueue,
-        never_launch
-    ));
+    assert!(app.start_blocker().is_some());
+    assert!(app.queue.scheduler().jobs().is_empty());
     let origin = InputDialogOrigin::capture(&app);
     let settle = |app: &mut Application, id, outcome| {
         app.settle_native_dialog(
@@ -493,12 +499,9 @@ fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
             .is_empty()
     );
     settle(&mut app, session, DialogOutcome::Selected(output.clone()));
-    assert!(app.submit_operation(
-        Operation::FrameCapture,
-        session,
-        QueueSubmission::AddToQueue,
-        never_launch
-    ));
+    app.queue
+        .admit_pending(app.discovery.upscale_capabilities())
+        .unwrap();
     let first = app.queue.scheduler().jobs()[0].operation().clone();
     let id = app.queue.scheduler().jobs()[0].id();
     let QueuedOperation::FrameCapture(request) = &first else {
@@ -507,80 +510,16 @@ fn file_capture_and_queue_edit_use_exact_position_not_retained_preview() {
     assert_eq!(request.position, exact);
     assert_eq!(request.output, output);
     assert_eq!(request.format, FrameCaptureFormat::Jpeg);
-    assert!(!app.submit_operation(
-        Operation::FrameCapture,
-        session,
-        QueueSubmission::ProcessNow,
-        never_launch
-    ));
-    let reserved = root.path().join("reserved.png");
-    let draft = app.frame_draft_mut(session).unwrap();
-    draft.set_format(FrameCaptureFormat::Png);
-    draft.set_custom_output_path(reserved.clone());
-    assert!(app.submit_operation(
-        Operation::FrameCapture,
-        session,
-        QueueSubmission::AddToQueue,
-        never_launch
-    ));
-    let second_id = app.queue.scheduler().jobs()[1].id();
+    assert!(
+        app.frame_draft_mut(session).is_none(),
+        "admitted output remains immutable"
+    );
     assert!(app.enter_queue());
-    let edit_origin = QueueEditOrigin::Queue(app.queue_origin().unwrap());
-    let edit = app.prepare_queue_edit(id, edit_origin).unwrap();
-    app.activate_queue_edit(edit, edit_origin);
-    let edit_session = app.frame_context().unwrap().1.session_id;
-    assert_ne!(session, edit_session);
-    assert_eq!(
-        app.frame_context().unwrap().1.valid_position(&media),
-        Some(exact)
-    );
-    assert_eq!(app.resume_frame_position(now), Some(now));
-    assert!(app.frame_draft_mut(session).is_none());
-    settle(
-        &mut app,
-        edit_session,
-        DialogOutcome::Selected(root.path().join("late.jpg")),
-    );
-    assert_eq!(app.frame_context().unwrap().1.output_path(), output);
-    let draft = app.frame_draft_mut(edit_session).unwrap();
-    draft.set_format(FrameCaptureFormat::Png);
-    draft.set_custom_output_path(reserved);
-    assert!(!app.save_queue_edit());
-    assert_eq!(app.queue.scheduler().jobs()[0].operation(), &first);
-    let edited_output = root.path().join("edited.png");
-    let draft = app.frame_draft_mut(edit_session).unwrap();
-    draft.set_custom_output_path(edited_output.clone());
-    assert!(app.save_queue_edit());
-    let edited = app.queue.scheduler().jobs()[0].operation().clone();
-    let QueuedOperation::FrameCapture(request) = &edited else {
-        panic!("frame request")
-    };
-    assert_eq!(request.position, exact);
-    assert_eq!(request.output, edited_output);
-    assert_eq!(app.queue.scheduler().jobs()[0].id(), id);
-    assert_eq!(app.queue.scheduler().jobs()[1].id(), second_id);
-    assert!(app.finish_queue_edit().is_some());
-    assert!(app.frame_draft_mut(edit_session).is_none());
-    let edit = app.prepare_queue_edit(id, edit_origin).unwrap();
-    app.activate_queue_edit(edit, edit_origin);
-    let next_session = app.frame_context().unwrap().1.session_id;
-    app.edit_frame_position(
-        next_session,
-        None,
-        Some(500),
-        PositionSettle::Debounced,
-        now,
-    );
-    assert!(app.finish_queue_edit().is_some());
-    assert_eq!(app.queue.scheduler().jobs()[0].operation(), &edited);
-    assert!(matches!(app.navigation(), NavigationState::Queue { .. }));
-    app.return_from_queue();
-    assert_eq!(
-        app.frame_context().unwrap().1.valid_position(&media),
-        Some(exact)
-    );
-    assert!(!edited_output.exists());
-    assert!(!output.exists());
+    assert!(app.open_waiting_job(id));
+    let (_, editor) = app.frame_context().unwrap();
+    assert_eq!(editor.valid_position(&media), Some(exact));
+    assert_eq!(editor.output_path(), output);
+    assert!(app.queue.scheduler().jobs().is_empty());
 }
 
 #[test]
@@ -589,7 +528,6 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
         app::{
             Application, Operation,
             discovery::{MediaToolsDiscovery, MediaToolsState},
-            queue::QueueSubmission,
         },
         frame_capture::model::{FrameTimeBase, ResolvedFramePosition},
     };
@@ -609,22 +547,18 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
         ))),
         ..Application::default()
     };
-    app.source.restore(identity, media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(identity, media.clone(), Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let exact = FramePosition::from(
         ResolvedFramePosition::new(1001, FrameTimeBase::new(1, 30_000).unwrap()).unwrap(),
     );
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     editor.set_position(&media, exact);
-    // Waiting jobs alone do not own the execution slot.
-    assert!(app.submit_operation(
-        Operation::FrameCapture,
-        session,
-        QueueSubmission::AddToQueue,
-        || panic!("deferred admission must not launch")
-    ));
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    // Pending invalid output does not prevent copying the selected frame.
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     editor.set_output_filename_stem(OsString::new());
     assert!(!editor.can_capture(&media));
     let request = editor.copy_request(&media).unwrap().unwrap();
@@ -632,7 +566,10 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
     assert!(app.frame_copy_allowed(session));
     assert!(!app.frame_copy_allowed(session + 1));
     let (tx, rx) = mpsc::channel();
-    app.source.frame_capture.as_mut().unwrap().copy_status = FrameCopyStatus::Copying;
+    app.source_workspace_editor_any_mut()
+        .unwrap()
+        .frame_capture
+        .copy_status = FrameCopyStatus::Copying;
     app.frame_work
         .start_copy_publication(session, request.clone(), vec![], None, move || {
             tx.send(()).unwrap();
@@ -652,16 +589,25 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
     assert!(app.queue_start_allowed());
     assert!(!app.frame_work.copy_active());
     assert_eq!(
-        app.source.frame_capture.as_ref().unwrap().copy_status,
+        app.source_workspace_editor()
+            .unwrap()
+            .frame_capture
+            .copy_status,
         FrameCopyStatus::Idle
     );
     assert!(app.operation_action_error.is_none());
-    assert_eq!(app.queue.scheduler().jobs().len(), 1);
+    assert!(app.queue.scheduler().jobs().is_empty());
     app.show_workspace(Operation::FrameCapture);
-    app.source.frame_capture.as_mut().unwrap().copy_status = FrameCopyStatus::Copying;
+    app.source_workspace_editor_any_mut()
+        .unwrap()
+        .frame_capture
+        .copy_status = FrameCopyStatus::Copying;
     app.settle_frame_copy(session, Some(&request), Ok(()));
     assert_eq!(
-        app.source.frame_capture.as_ref().unwrap().copy_status,
+        app.source_workspace_editor()
+            .unwrap()
+            .frame_capture
+            .copy_status,
         FrameCopyStatus::Copied
     );
     app.edit_frame_position(
@@ -672,7 +618,10 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
         Instant::now(),
     );
     assert_eq!(
-        app.source.frame_capture.as_ref().unwrap().copy_status,
+        app.source_workspace_editor()
+            .unwrap()
+            .frame_capture
+            .copy_status,
         FrameCopyStatus::Idle
     );
     app.settle_frame_copy(
@@ -682,10 +631,9 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
     );
     assert!(app.operation_action_error.is_none());
     assert!(
-        app.source
-            .frame_capture
-            .as_ref()
+        app.source_workspace_editor()
             .unwrap()
+            .frame_capture
             .output_filename_stem()
             .is_empty()
     );
@@ -713,16 +661,21 @@ fn clipboard_preflight_reports_missing_dimensions_without_launch() {
         ))),
         ..Application::default()
     };
-    app.source.restore(identity, media);
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(identity, media, Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     assert!(app.start_frame_copy(
         session,
         MediaProcessWake::new(|_| panic!("invalid request must not launch"))
     ));
     assert!(!app.frame_work.copy_active());
     assert_eq!(
-        app.source.frame_capture.as_ref().unwrap().copy_status,
+        app.source_workspace_editor()
+            .unwrap()
+            .frame_capture
+            .copy_status,
         FrameCopyStatus::Idle
     );
     assert!(app.operation_action_error.is_some());
@@ -821,11 +774,13 @@ fn playback_start_failure_retains_selection_and_preview() {
         ))),
         ..Application::default()
     };
-    app.source.restore(source, media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(source, media.clone(), Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let now = Instant::now();
-    let (_, editor) = app.source.frame_capture_mut().unwrap();
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
     let position = editor.valid_position(&media).unwrap();
     editor.schedule_preview(&media, Some(position), PositionSettle::Immediate, now);
     let request = editor.preview.take_due_request(now).unwrap();
@@ -873,9 +828,11 @@ fn paused_playback_reuses_decoded_frames_for_stepping_and_scrubbing() {
         ))),
         ..Application::default()
     };
-    app.source.restore(source, media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(source, media.clone(), Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let now = Instant::now();
     let position =
         |ticks| ResolvedFramePosition::new(ticks, FrameTimeBase::new(1, 1000).unwrap()).unwrap();
@@ -883,7 +840,7 @@ fn paused_playback_reuses_decoded_frames_for_stepping_and_scrubbing() {
     let previous = pixels(10);
     let selected = pixels(20);
     let upcoming = pixels(30);
-    let editor = app.source.frame_capture.as_mut().unwrap();
+    let editor = &mut app.source_workspace_editor_any_mut().unwrap().frame_capture;
     editor.selection.set_position(&media, position(120).into());
     editor.schedule_preview(
         &media,
@@ -986,9 +943,11 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         ))),
         ..Application::default()
     };
-    app.source.restore(source, media.clone());
-    app.enter_workspace(Operation::FrameCapture);
-    let session = app.source.session_id().unwrap();
+    app.open_test_source(source, media.clone(), Operation::FrameCapture);
+    let session = app
+        .source_workspace_editor()
+        .map(|editor| editor.session_id)
+        .unwrap();
     let (sender, receiver) = mpsc::channel();
     let wake = move || {
         let _ = sender.send(());
@@ -1213,7 +1172,7 @@ fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edit
         ),
         ..Application::default()
     };
-    let session_id = app.source.allocate_session_id();
+    let session_id = app.session_ids.allocate();
     let entry = app
         .queue
         .entries

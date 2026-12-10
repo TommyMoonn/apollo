@@ -861,12 +861,12 @@ mod tests {
         bytes.extend([40, 50, 60, 255]);
         let mut input = Cursor::new(bytes);
         assert_eq!(
-            read_pam(&mut input).unwrap().unwrap().rgba(),
-            &[10, 20, 30, 255]
+            read_pam(&mut input).unwrap().unwrap().bgra(),
+            &[30, 20, 10, 255]
         );
         assert_eq!(
-            read_pam(&mut input).unwrap().unwrap().rgba(),
-            &[40, 50, 60, 255]
+            read_pam(&mut input).unwrap().unwrap().bgra(),
+            &[60, 50, 40, 255]
         );
         assert!(read_pam(&mut input).unwrap().is_none());
         assert!(read_pam(&mut Cursor::new(header)).is_err());

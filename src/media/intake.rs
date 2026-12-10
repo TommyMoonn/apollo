@@ -61,11 +61,6 @@ pub struct SourceIdentity {
 }
 
 impl SourceIdentity {
-    #[cfg(test)]
-    pub(crate) fn canonical_path(&self) -> &Path {
-        &self.canonical_path
-    }
-
     pub(crate) fn read(path: &Path) -> Result<Self, MediaIntakeError> {
         let metadata = fs::metadata(path).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => MediaIntakeError::Missing,
@@ -196,12 +191,6 @@ impl MediaIntake {
         self.pending_probe
             .as_ref()
             .is_some_and(|pending| pending.id == request.id)
-    }
-
-    /// Restore a retained job snapshot without resetting the intake request sequence.
-    pub(crate) fn restore_retained(&mut self, identity: SourceIdentity, media: MediaFile) {
-        self.pending_probe = None;
-        self.current = Some(CachedMedia { identity, media });
     }
 
     pub fn retire_probe(&mut self, request: &MediaIntakeRequest) -> bool {

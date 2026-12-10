@@ -8,24 +8,8 @@ impl Application {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::AudioExtract,
             } => {
-                if self.source_entry.is_some() {
-                    let editor = self.source_workspace_editor()?;
-                    Some((editor.session_id, &editor.media, &editor.audio_extract))
-                } else {
-                    Some((
-                        self.source.session_id()?,
-                        self.source.current()?,
-                        self.source.audio_extract.as_ref()?,
-                    ))
-                }
-            }
-            NavigationState::QueueEdit { .. } => {
-                let edit = self.queue_edit()?;
-                (edit.active_operation == Operation::AudioExtract).then_some((
-                    edit.session_id,
-                    &edit.media,
-                    &edit.audio_extract,
-                ))
+                let editor = self.source_workspace_editor()?;
+                Some((editor.session_id, &editor.media, &editor.audio_extract))
             }
             NavigationState::BatchEdit => {
                 let edit = &self.active_batch_editor()?.editor;
@@ -53,22 +37,11 @@ impl Application {
             let edit = self.batch_editor_mut(session)?;
             return Some((&edit.media, &mut edit.audio_extract));
         }
-        if matches!(self.navigation(), NavigationState::QueueEdit { .. }) {
-            let edit = self.queue_edit_mut()?;
-            edit.editor.error = None;
-            edit.editor.error_details_open = false;
-            return Some((&edit.editor.media, &mut edit.editor.audio_extract));
-        }
-        self.queue_confirmation = None;
         self.operation_action_error = None;
-        if self.source_entry.is_some() {
-            let editor = self.source_workspace_editor_mut()?;
-            editor.error = None;
-            editor.error_details_open = false;
-            Some((&editor.media, &mut editor.audio_extract))
-        } else {
-            self.source.audio_extract_mut()
-        }
+        let editor = self.source_workspace_editor_mut()?;
+        editor.error = None;
+        editor.error_details_open = false;
+        Some((&editor.media, &mut editor.audio_extract))
     }
 }
 
@@ -76,11 +49,7 @@ impl Application {
 mod tests {
     use super::*;
     use crate::{
-        app::queue::QueueSubmission, media::process::MediaProcessWake, queue::QueuedOperation,
-    };
-    use crate::{
         app::{
-            QueueEditOrigin,
             dialogs::{
                 DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest,
                 InputDialogOrigin, OutputDraft,
@@ -90,7 +59,6 @@ mod tests {
         audio_extract::draft::tests::media,
         audio_extract::model::AudioExtractFormat,
         media::{intake::SourceIdentity, tools::MediaTools},
-        queue::{QueueJobState, QueueRunState},
     };
     use std::path::Path;
 
@@ -106,10 +74,15 @@ mod tests {
             ))),
             ..Application::default()
         };
-        app.source
-            .restore(SourceIdentity::read(&media.path).unwrap(), media);
-        app.enter_workspace(Operation::AudioExtract);
-        let session = app.source.session_id().unwrap();
+        app.open_test_source(
+            SourceIdentity::read(&media.path).unwrap(),
+            media,
+            Operation::AudioExtract,
+        );
+        let session = app
+            .source_workspace_editor()
+            .map(|editor| editor.session_id)
+            .unwrap();
         (root, app, session)
     }
 
@@ -175,180 +148,29 @@ mod tests {
         );
         app.close_source();
         assert!(app.audio_extract_draft_mut(session).is_none());
-        assert!(app.source.audio_extract.is_none());
-    }
-
-    #[test]
-    fn normal_and_queue_editor_share_admission_without_overwriting_the_original_draft() {
-        let (root, mut app, session) = ready_source();
-        let output = root.path().join("delivery copy.mka");
-        app.audio_extract_draft_mut(session)
-            .unwrap()
-            .1
-            .set_custom_output_path(output.clone());
-        let never_launch = || panic!("stopped queue must not launch");
-        assert!(app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::AddToQueue,
-            never_launch
-        ));
-        assert_eq!(app.queue.scheduler().run_state(), QueueRunState::Stopped);
-        let job = &app.queue.scheduler().jobs()[0];
-        let id = job.id();
-        let request = job.operation().clone();
-        assert!(matches!(job.state(), QueueJobState::Waiting));
-        assert!(!app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::ProcessNow,
-            never_launch
-        ));
-        // Numbered normal submissions deliberately permit the same requested destination.
-        assert!(app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::AddToQueue,
-            never_launch
-        ));
-        assert_eq!(app.queue.scheduler().jobs().len(), 2);
-        app.audio_extract_draft_mut(session)
-            .unwrap()
-            .1
-            .set_output_filename_stem("CON".into());
-        assert!(!app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::AddToQueue,
-            never_launch
-        ));
-        assert!(app.operation_action_error.is_some());
-        app.audio_extract_draft_mut(session)
-            .unwrap()
-            .1
-            .set_custom_output_path(output.clone());
-        assert_eq!(app.audio_extract_context().unwrap().2.output_path(), output);
-        assert!(app.enter_queue());
-        let origin = QueueEditOrigin::Queue(app.queue_origin().unwrap());
-        let edit = app.prepare_queue_edit(id, origin).unwrap();
-        app.activate_queue_edit(edit, origin);
-        let (edit_session, media, draft) = app.audio_extract_context().unwrap();
-        assert_eq!(draft.selected_stream_index(), Some(3));
-        assert_ne!(session, edit_session);
-        assert_eq!(
-            QueuedOperation::AudioExtract(draft.request(media).unwrap()),
-            request
-        );
-        assert!(app.audio_extract_draft_mut(session).is_none());
-        app.audio_extract_draft_mut(edit_session)
-            .unwrap()
-            .1
-            .set_output_filename_stem("CON".into());
-        assert!(!app.save_queue_edit());
-        assert_eq!(app.queue.scheduler().jobs()[0].operation(), &request);
-        assert_eq!(
-            app.audio_extract_context()
-                .unwrap()
-                .2
-                .output_filename_stem(),
-            "CON"
-        );
-        // A second waiting job owns this destination; an edit must not claim it.
-        app.audio_extract_draft_mut(edit_session)
-            .unwrap()
-            .1
-            .set_output_filename_stem("delivery copy".into());
-        assert!(!app.save_queue_edit());
-        assert_eq!(app.queue.scheduler().jobs()[0].operation(), &request);
-        assert_eq!(app.queue.scheduler().jobs()[0].id(), id);
-        app.audio_extract_draft_mut(edit_session)
-            .unwrap()
-            .1
-            .set_output_filename_stem("revised".into());
-        app.audio_extract_draft_mut(edit_session)
-            .unwrap()
-            .1
-            .set_format(AudioExtractFormat::Flac);
-        {
-            let (media, draft) = app.audio_extract_draft_mut(edit_session).unwrap();
-            assert!(draft.select_stream(media, 7));
-        }
-        assert!(app.save_queue_edit());
-        assert!(
-            matches!(app.queue.scheduler().jobs()[0].operation(), QueuedOperation::AudioExtract(request) if request.audio_stream_index == 7)
-        );
-        assert_eq!(app.queue.scheduler().jobs()[0].id(), id);
-        assert_eq!(
-            app.queue.scheduler().jobs()[0].operation().output(),
-            root.path().join("revised.flac")
-        );
-        assert!(app.finish_queue_edit().is_some());
-        assert!(app.audio_extract_draft_mut(edit_session).is_none());
-        let edit = app.prepare_queue_edit(id, origin).unwrap();
-        app.activate_queue_edit(edit, origin);
-        let cancel_session = app.audio_extract_context().unwrap().0;
-        app.audio_extract_draft_mut(cancel_session)
-            .unwrap()
-            .1
-            .set_output_filename_stem("discard".into());
-        assert!(app.finish_queue_edit().is_some());
-        assert_eq!(
-            app.queue.scheduler().jobs()[0].operation().output(),
-            root.path().join("revised.flac")
-        );
-        assert!(app.audio_extract_draft_mut(cancel_session).is_none());
-        app.return_from_queue();
-        assert_eq!(app.audio_extract_context().unwrap().2.output_path(), output);
-    }
-
-    #[test]
-    fn immediate_submission_enters_queue_even_with_finished_history() {
-        let (_root, mut app, session) = ready_source();
-        assert!(app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::ProcessNow,
-            MediaProcessWake::default
-        ));
-        assert!(matches!(app.navigation(), NavigationState::Queue { .. }));
-        // The deliberately absent executable makes launch fail synchronously. It must
-        // leave a terminal job and allow another immediate submission, not lose the request.
-        assert!(matches!(
-            app.queue.scheduler().jobs()[0].state(),
-            QueueJobState::Failed(_)
-        ));
-        app.return_from_queue();
-        assert!(app.process_now_allowed());
-        assert!(app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::ProcessNow,
-            MediaProcessWake::default
-        ));
-        assert_eq!(app.queue.scheduler().jobs().len(), 2);
-        assert!(matches!(app.navigation(), NavigationState::Queue { .. }));
     }
 
     #[test]
     fn no_audio_source_cannot_submit_or_select_video_stream() {
         let (_root, mut app, _) = ready_source();
-        let mut media = app.source.current().unwrap().clone();
+        let mut media = app.source_workspace_media().unwrap().clone();
         media.audio_streams.clear();
         media
             .streams
             .retain(|stream| stream.kind != crate::media::model::StreamKind::Audio);
-        app.source
-            .restore(SourceIdentity::read(&media.path).unwrap(), media);
-        let session = app.source.session_id().unwrap();
+        app.open_test_source(
+            SourceIdentity::read(&media.path).unwrap(),
+            media,
+            Operation::AudioExtract,
+        );
+        let session = app
+            .source_workspace_editor()
+            .map(|editor| editor.session_id)
+            .unwrap();
         let (media, draft) = app.audio_extract_draft_mut(session).unwrap();
         assert!(!draft.select_stream(media, 0));
         assert!(!draft.can_extract(media));
-        assert!(!app.submit_operation(
-            Operation::AudioExtract,
-            session,
-            QueueSubmission::AddToQueue,
-            || panic!("no audio job may launch")
-        ));
+        assert!(app.start_blocker().is_some());
         assert!(app.queue.scheduler().jobs().is_empty());
     }
 
