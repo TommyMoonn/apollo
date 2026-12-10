@@ -1,4 +1,5 @@
 //! Shared preview geometry for the native surface.
+#[cfg(windows)]
 pub const DIAGNOSTIC_MAX_HEIGHT: f32 = 80.0;
 
 /// Live Frame Capture previews stay subordinate to the operation form at every window size.
@@ -6,11 +7,15 @@ pub const LIVE_PREVIEW_MAX_WIDTH: f32 = 720.0;
 pub const LIVE_PREVIEW_MAX_HEIGHT: f32 = 360.0;
 
 /// Stable width for the editable current position beside right-aligned source duration.
+#[cfg(windows)]
 pub const FRAME_POSITION_EDITOR_WIDTH: f32 = 150.0;
 
 /// Preview metadata and transport groups remain legible for small or portrait sources.
+#[cfg(windows)]
 pub const FRAME_PREVIEW_MIN_STAGE_SIZE: [f32; 2] = [280., 120.];
+#[cfg(windows)]
 pub const FRAME_TRANSPORT_MAX_WIDTH: f32 = 960.;
+#[cfg(windows)]
 pub const FRAME_TRANSPORT_INLINE_MIN_WIDTH: f32 = 760.;
 /// Fit a preview inside the operation column while preserving its source aspect ratio.
 ///

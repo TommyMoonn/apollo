@@ -4,7 +4,7 @@ use std::{
 };
 
 #[cfg(windows)]
-use crate::native::WindowOwner;
+use crate::platform::native::WindowOwner;
 #[cfg(any(target_os = "windows", test))]
 use app_core::app::dialogs::OutputFormat;
 use app_core::app::dialogs::{

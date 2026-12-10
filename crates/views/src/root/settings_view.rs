@@ -4,7 +4,7 @@ use gpui::{
     relative, rgba, svg,
 };
 
-use crate::ui::{
+use crate::{
     field_specs::{
         CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_HEIGHT_SPEC,
         WINDOW_OPACITY_SPEC, WINDOW_WIDTH_SPEC,

@@ -14,11 +14,13 @@ const UNTITLED_AUDIO: &str = "Untitled audio";
 const MAXIMUM_TRUE_PEAK_LABEL: &str = "Maximum true peak";
 const LOUDNESS_RANGE_LABEL: &str = "Loudness range";
 const INTEGRATED_LOUDNESS_LABEL: &str = "Integrated loudness";
+#[cfg(windows)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioMixPresentation {
     pub(super) tracks: Vec<TrackPresentation>,
 }
 
+#[cfg(windows)]
 impl AudioMixPresentation {
     pub fn new(media: &MediaFile) -> Self {
         Self {

@@ -1,7 +1,7 @@
 //! Source-independent operation preference controls.
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*};
 
-use crate::ui::{
+use crate::{
     audio_mix::{GAIN_SPEC, TARGET_FIELDS},
     upscale::{codec_label, encoder_option_label, step_even_dimension, target_label},
 };
@@ -821,7 +821,7 @@ impl ApolloRoot {
         let container = self.operation_default_choices(
             "default-remux-container",
             [MediaContainer::Mp4, MediaContainer::Matroska]
-                .map(|container| (container, crate::ui::remux::container_label(container))),
+                .map(|container| (container, crate::remux::container_label(container))),
             prefs.container,
             |root, container, cx| {
                 root.change_operation_defaults(|prefs| prefs.remux.container = container, cx)
@@ -853,7 +853,7 @@ impl ApolloRoot {
                 AudioExtractFormat::Aac,
                 AudioExtractFormat::Flac,
             ]
-            .map(|format| (format, crate::ui::audio_extract::format_label(format))),
+            .map(|format| (format, crate::audio_extract::format_label(format))),
             prefs.format,
             |root, format, cx| {
                 root.change_operation_defaults(|prefs| prefs.audio_extract.format = format, cx)
@@ -905,7 +905,7 @@ impl ApolloRoot {
         let formats = self.operation_default_choices(
             "default-frame-format",
             [FrameCaptureFormat::Png, FrameCaptureFormat::Jpeg]
-                .map(|format| (format, crate::ui::frame_capture::format_label(format))),
+                .map(|format| (format, crate::frame_capture::format_label(format))),
             prefs.format,
             |root, format, cx| {
                 root.change_operation_defaults(|prefs| prefs.frame_capture.format = format, cx)

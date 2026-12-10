@@ -4,7 +4,7 @@
 
 Apollo is a compact, source-first media utility. Preserve the existing v0.7.0 workflow, operation order, defaults and technical options. The historical `.project/retired/design/` records and `assets/docs/apollo-preview.png` are reference material, not pixel-exact targets. [Sonora at c1611b05](https://github.com/sonorahq/sonora/tree/c1611b05f79f6367903bd9d6a419190c9912b477) is a visual-quality reference for typography, geometry, control consistency and light-theme surface hierarchy; Apollo retains its own semantic roles and layout. The queue uses a dedicated GPUI workspace; scheduler controls and job actions land in successive U02 phases. [Official GPUI at Zed v1.29.3 (d01b134)](https://github.com/zed-industries/zed/tree/d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7/crates/gpui) is the API reference.
 
-`crates/ui/src/design.rs` owns semantic colors, typography, spacing and geometry; `crates/ui/src/components.rs` owns reusable GPUI elements; `crates/apollo/src/ui/shell.rs` owns the shared header, body and footer layout; `crates/apollo/src/ui/root.rs` owns the window and the single application entity. Feature views compose controls from supplied state and callbacks. They never start media work on render or duplicate domain state.
+`crates/ui/src/design.rs` owns semantic colors, typography, spacing and geometry; `crates/ui/src/components.rs` owns reusable GPUI elements; `crates/views/src/shell.rs` owns the shared header, body and footer layout; `crates/views/src/root.rs` owns the window and the single application entity. Feature views compose controls from supplied state and callbacks. They never start media work on render or duplicate domain state.
 
 ## Color and typography
 

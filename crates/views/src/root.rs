@@ -12,18 +12,17 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::PathBuf,
-    process::ExitCode,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FocusHandle, Subscription, Task, TextRenderingMode,
-    TitlebarOptions, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgba, size,
+    App, Bounds, Context, ExternalPaths, FocusHandle, Subscription, Task, TitlebarOptions, Window,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px,
+    rgba, size,
 };
 
-use crate::{
+use crate::platform::{
     file_dialog::{FileDialogOwner, FileDialogStartError},
     native::{self, WindowOwner},
 };
@@ -5814,7 +5813,7 @@ fn native_window_appearance(theme: ThemePreference) -> Option<WindowAppearance> 
     }
 }
 
-async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
+pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
     let (opening, display_id, work, placement) = cx.update(|cx| {
         ::ui::icons::register_fonts(cx.text_system())?;
         let (settings_path, preferences, settings_error) = match settings::settings_path() {
@@ -5915,38 +5914,6 @@ async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
     }
     cx.update(|cx| cx.activate(true));
     Ok(())
-}
-
-pub fn run() -> ExitCode {
-    let failed = Rc::new(Cell::new(false));
-    let startup_failed = Rc::clone(&failed);
-    gpui_platform::application()
-        .with_assets(::ui::icons::Assets)
-        .run(move |cx: &mut App| {
-            // Respect the OS text-smoothing preference instead of forcing ClearType.
-            cx.set_text_rendering_mode(TextRenderingMode::PlatformDefault);
-            cx.set_reduce_motion(native::reduce_motion());
-            cx.on_window_closed(|cx, _window_id| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-
-            cx.spawn(async move |cx| {
-                if let Err(error) = open_root(cx).await {
-                    startup_failed.set(true);
-                    native::report_startup_error(&error);
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
-        });
-    if failed.get() {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
 }
 
 #[cfg(test)]

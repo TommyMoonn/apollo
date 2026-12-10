@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/apollo", "crates/core", "crates/media", "crates/ui"]
+members = ["crates/apollo", "crates/core", "crates/media", "crates/ui", "crates/views"]
 default-members = ["crates/apollo"]
 
 [workspace.package]
@@ -13,6 +13,7 @@ license = "GPL-3.0-only"
 app_core = { package = "core", path = "crates/core" }
 media = { path = "crates/media" }
 ui = { path = "crates/ui" }
+views = { path = "crates/views" }
 gpui = { version = "=0.3.0", git = "https://github.com/zed-industries/gpui", rev = "4ad1a2253d014703d73980e5852e36d3a167e356", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 serde = { version = "1.0.229", features = ["derive"] }

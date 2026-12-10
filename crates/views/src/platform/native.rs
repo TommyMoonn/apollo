@@ -160,7 +160,7 @@ pub(crate) fn set_application_icon(window: &impl HasWindowHandle) -> Result<(), 
 
 /// Read the Windows client-area animation preference. The UI refreshes it on native window activation.
 #[cfg(windows)]
-pub(crate) fn reduce_motion() -> bool {
+pub fn reduce_motion() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
     };
@@ -415,7 +415,7 @@ pub(crate) fn set_system_backdrop(
 
 /// Release builds have no console, so also show recoverable startup errors natively.
 #[cfg(windows)]
-pub(crate) fn report_startup_error(message: &str) {
+pub fn report_startup_error(message: &str) {
     use std::ptr;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 

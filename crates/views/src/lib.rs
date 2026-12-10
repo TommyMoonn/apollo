@@ -1,30 +1,44 @@
 #[cfg(any(windows, test))]
-pub mod audio_extract;
+mod platform;
+#[cfg(test)]
+#[path = "../../../tests/fixtures/media_models.rs"]
+mod test_fixtures;
+#[cfg(test)]
+use ::media::media as media_engine;
+
+#[cfg(windows)]
+pub use platform::native::{reduce_motion, report_startup_error};
+#[cfg(windows)]
+pub use root::open_root;
+
 #[cfg(any(windows, test))]
-pub mod audio_mix;
+mod audio_extract;
+#[cfg(any(windows, test))]
+mod audio_mix;
 #[cfg(any(windows, test))]
 mod field_specs;
 #[cfg(windows)]
-pub mod file_intake;
+mod file_intake;
 #[cfg(any(windows, test))]
-pub mod frame_capture;
+mod frame_capture;
 #[cfg(windows)]
 mod frame_position;
 #[cfg(any(windows, test))]
 mod frame_preview;
 #[cfg(any(windows, test))]
-pub mod layout;
+mod layout;
 #[cfg(any(windows, test))]
 mod media_lifecycle;
 #[cfg(windows)]
 mod operation_icons;
 #[cfg(windows)]
 mod output;
-pub mod queue;
 #[cfg(any(windows, test))]
-pub mod remux;
+mod queue;
+#[cfg(any(windows, test))]
+mod remux;
 #[cfg(windows)]
-pub mod root;
+mod root;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
@@ -32,13 +46,15 @@ mod shortcuts;
 #[cfg(windows)]
 mod title_bar;
 #[cfg(any(windows, test))]
-pub mod upscale;
+mod upscale;
 #[cfg(any(windows, test))]
-pub mod workspace;
+mod workspace;
 
-pub const APPLY_BATCH_DEFAULTS_LABEL: &str = "Apply settings";
+#[cfg(windows)]
+const APPLY_BATCH_DEFAULTS_LABEL: &str = "Apply settings";
 
-pub fn queue_count_label(count: usize) -> String {
+#[cfg(any(windows, test))]
+fn queue_count_label(count: usize) -> String {
     if count == 0 {
         "Queue".to_owned()
     } else {

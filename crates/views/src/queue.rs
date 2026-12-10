@@ -498,7 +498,7 @@ fn error_details(error: &MediaError) -> String {
 #[cfg(windows)]
 mod view {
     use super::*;
-    use crate::ui::shell;
+    use crate::shell;
     use ::ui::{
         components::{self, ActionState, Button, IconRole, StatusIcon, Tone},
         design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
@@ -1213,7 +1213,7 @@ mod view {
                     .id(("queue-diagnostic", job.id().get()))
                     .w_full()
                     .min_w_0()
-                    .max_h(ui_px(crate::ui::layout::DIAGNOSTIC_MAX_HEIGHT))
+                    .max_h(ui_px(crate::layout::DIAGNOSTIC_MAX_HEIGHT))
                     .overflow_scroll()
                     .border(ui_px(M.rule))
                     .border_color(rgba(palette.border()))

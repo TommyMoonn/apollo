@@ -269,7 +269,7 @@ impl ApolloRoot {
             && let Some(ShortcutEdit::Capture { command, .. }) = self.shortcut_edit.as_ref()
         {
             let command = *command;
-            let chord = crate::ui::shortcuts::stroke(event);
+            let chord = crate::shortcuts::stroke(event);
             let (feedback, system) = match chord.as_deref() {
                 Some(chord) => match binding_error(chord) {
                     None => {
@@ -292,7 +292,7 @@ impl ApolloRoot {
                 // Do not swallow system keys such as Alt+F4 while recording.
                 return;
             }
-        } else if crate::ui::shortcuts::stroke(event)
+        } else if crate::shortcuts::stroke(event)
             .as_deref()
             .is_some_and(|value| binding_error(value) == Some(BindingError::System))
         {
