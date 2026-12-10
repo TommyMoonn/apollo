@@ -5802,67 +5802,65 @@ fn native_window_appearance(theme: ThemePreference) -> Option<WindowAppearance> 
     }
 }
 
-fn open_root(cx: &mut App) -> Result<(), String> {
-    let fonts = cx.text_system();
-    fonts
-        .add_fonts(vec![
-            Cow::Borrowed(include_bytes!("../../assets/fonts/Geist-Variable.ttf").as_slice()),
-            Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf").as_slice()),
-        ])
-        .map_err(|error| format!("Could not register Apollo's fonts: {error:#}"))?;
-    for (family, weight) in [
-        (FONT_FAMILY, 400),
-        (FONT_FAMILY, 500),
-        (FONT_FAMILY, 600),
-        (WORDMARK_FAMILY, 400),
-    ] {
-        if !super::design::gpui_resolves_face(fonts, family, weight) {
-            return Err(format!(
-                "The bundled {family} font weight {weight} could not be resolved."
-            ));
+async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    let (opening, display_id, work, placement) = cx.update(|cx| {
+        let fonts = cx.text_system();
+        fonts
+            .add_fonts(vec![
+                Cow::Borrowed(include_bytes!("../../assets/fonts/Geist-Variable.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf").as_slice()),
+            ])
+            .map_err(|error| format!("Could not register Apollo's fonts: {error:#}"))?;
+        for (family, weight) in [
+            (FONT_FAMILY, 400),
+            (FONT_FAMILY, 500),
+            (FONT_FAMILY, 600),
+            (WORDMARK_FAMILY, 400),
+        ] {
+            if !super::design::gpui_resolves_face(fonts, family, weight) {
+                return Err(format!(
+                    "The bundled {family} font weight {weight} could not be resolved."
+                ));
+            }
         }
-    }
-    let (settings_path, preferences, settings_error) = match settings::settings_path() {
-        Ok(path) => {
-            let (preferences, error) = AppSettings::load(&path);
-            (Some(path), preferences, error)
-        }
-        Err(error) => (None, AppSettings::default(), Some(error)),
-    };
-    let window_preferences = preferences.interface.window;
-    let remembered = preferences.remembered_window();
-    let display = remembered
-        .and_then(|saved| {
-            cx.displays().into_iter().find(|display| {
-                display
-                    .uuid()
-                    .is_ok_and(|id| id.to_string() == saved.display)
+        let (settings_path, preferences, settings_error) = match settings::settings_path() {
+            Ok(path) => {
+                let (preferences, error) = AppSettings::load(&path);
+                (Some(path), preferences, error)
+            }
+            Err(error) => (None, AppSettings::default(), Some(error)),
+        };
+        let window_preferences = preferences.interface.window;
+        let remembered = preferences.remembered_window();
+        let display = remembered
+            .and_then(|saved| {
+                cx.displays().into_iter().find(|display| {
+                    display
+                        .uuid()
+                        .is_ok_and(|id| id.to_string() == saved.display)
+                })
             })
-        })
-        .or_else(|| cx.primary_display())
-        .ok_or_else(|| "Could not locate a display for Apollo.".to_owned())?;
-    let work = display.visible_bounds();
-    let display_id = display.id();
-    let placement = settings::window::placement(
-        window_preferences,
-        remembered,
-        &display.uuid().map(|id| id.to_string()).unwrap_or_default(),
-        work.size.width.as_f32(),
-        work.size.height.as_f32(),
-        title_bar::HEIGHT,
-    );
-    let bounds = Bounds {
-        origin: gpui::point(
-            work.origin.x + px(placement.x),
-            work.origin.y + px(placement.y),
-        ),
-        size: size(px(placement.width), px(placement.height)),
-    };
-    let (min_width, min_height) = MINIMUM_CONTENT_DIMENSIONS;
-    let mut icon_result = Ok(());
-    let mut owner = None;
-    let handle = cx
-        .open_window(
+            .or_else(|| cx.primary_display())
+            .ok_or_else(|| "Could not locate a display for Apollo.".to_owned())?;
+        let work = display.visible_bounds();
+        let display_id = display.id();
+        let placement = settings::window::placement(
+            window_preferences,
+            remembered,
+            &display.uuid().map(|id| id.to_string()).unwrap_or_default(),
+            work.size.width.as_f32(),
+            work.size.height.as_f32(),
+            title_bar::HEIGHT,
+        );
+        let bounds = Bounds {
+            origin: gpui::point(
+                work.origin.x + px(placement.x),
+                work.origin.y + px(placement.y),
+            ),
+            size: size(px(placement.width), px(placement.height)),
+        };
+        let (min_width, min_height) = MINIMUM_CONTENT_DIMENSIONS;
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id: Some(display_id),
@@ -5878,47 +5876,49 @@ fn open_root(cx: &mut App) -> Result<(), String> {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
-                icon_result = native::set_application_icon(window);
-                owner = WindowOwner::from_window(window).ok();
+            move |window, cx| {
                 cx.new(|cx| ApolloRoot::new(window, cx, settings_path, preferences, settings_error))
             },
-        )
+        );
+        Ok::<_, String>((opening, display_id, work, placement))
+    })?;
+    let handle = opening
+        .await
         .map_err(|error| format!("Could not open Apollo's window: {error:#}"))?;
-    icon_result?;
+    let (owner, always_on_top) = handle
+        .update(cx, |root, window, _| {
+            native::set_application_icon(window)?;
+            Ok::<_, String>((
+                WindowOwner::from_window(window).ok(),
+                root.core.settings.interface.window.always_on_top,
+            ))
+        })
+        .map_err(|error| format!("Could not initialize Apollo's window: {error:#}"))??;
     // Native positioning sends synchronous WM_MOVE/WM_SIZE messages. Run outside
     // the current App borrow so GPUI can settle its viewport and bounds observers.
     if let Some(owner) = owner {
-        cx.spawn(async move |cx| {
-            let Ok(always_on_top) = handle.update(cx, |root, _, _| {
-                root.core.settings.interface.window.always_on_top
-            }) else {
-                return;
-            };
-            let placement_error = native::fit_startup_window(
-                owner,
-                u64::from(display_id),
-                work.size.width.as_f32(),
-                placement,
-            )
-            .err();
-            let topmost_error = if always_on_top {
-                native::set_always_on_top(owner, true).err()
-            } else {
-                None
-            };
-            let _ = handle.update(cx, |root, window, cx| {
-                if topmost_error.is_some() {
-                    root.core.settings.interface.window.always_on_top = false;
-                }
-                root.window_preference_error = topmost_error.or(placement_error);
-                root.schedule_window_geometry_save(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        let placement_error = native::fit_startup_window(
+            owner,
+            u64::from(display_id),
+            work.size.width.as_f32(),
+            placement,
+        )
+        .err();
+        let topmost_error = if always_on_top {
+            native::set_always_on_top(owner, true).err()
+        } else {
+            None
+        };
+        let _ = handle.update(cx, |root, window, cx| {
+            if topmost_error.is_some() {
+                root.core.settings.interface.window.always_on_top = false;
+            }
+            root.window_preference_error = topmost_error.or(placement_error);
+            root.schedule_window_geometry_save(window, cx);
+            cx.notify();
+        });
     }
-    cx.activate(true);
+    cx.update(|cx| cx.activate(true));
     Ok(())
 }
 
@@ -5938,11 +5938,14 @@ pub fn run() -> ExitCode {
             })
             .detach();
 
-            if let Err(error) = open_root(cx) {
-                startup_failed.set(true);
-                native::report_startup_error(&error);
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(error) = open_root(cx).await {
+                    startup_failed.set(true);
+                    native::report_startup_error(&error);
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     if failed.get() {
         ExitCode::FAILURE

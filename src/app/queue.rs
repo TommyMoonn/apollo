@@ -741,14 +741,6 @@ impl QueueWorkflow {
     }
 
     #[cfg(any(windows, test))]
-    #[allow(
-        dead_code,
-        reason = "Used by the Windows-only native intake and queue UI."
-    )]
-    #[allow(
-        dead_code,
-        reason = "Polled by the Windows application background loop."
-    )]
     pub(crate) fn poll_inspection(&mut self) -> bool {
         let Some(session) = self.inspection.as_mut() else {
             return false;
