@@ -168,7 +168,7 @@ impl ApolloRoot {
         if enabled {
             bind.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                 if root.can_navigate() {
-                    root.shortcut_edit = Some(ShortcutEdit::Capture {
+                    root.settings_ui.shortcut_edit = Some(ShortcutEdit::Capture {
                         command,
                         feedback: None,
                     });
@@ -190,7 +190,7 @@ impl ApolloRoot {
                     .max_w_full()
                     .aria_label(format!("{}: {label}", command_label(command)))
                     .when(enabled, |button| {
-                        button.track_focus(&self.shortcut_focus[&command])
+                        button.track_focus(&self.settings_ui.shortcut_focus[&command])
                     }),
             );
         preference_row(command_label(command), None, controls, palette)
@@ -213,12 +213,12 @@ impl ApolloRoot {
         {
             Ok(()) => {
                 self.persist_changed_settings(&before);
-                self.shortcut_edit = None;
-                window.focus(&self.shortcut_focus[&command], cx);
+                self.settings_ui.shortcut_edit = None;
+                window.focus(&self.settings_ui.shortcut_focus[&command], cx);
             }
             Err(AssignmentError::Conflict(conflicts)) => {
                 if let Some(binding) = binding {
-                    self.shortcut_edit = Some(ShortcutEdit::Conflict {
+                    self.settings_ui.shortcut_edit = Some(ShortcutEdit::Conflict {
                         command,
                         binding,
                         conflicts,
@@ -227,7 +227,7 @@ impl ApolloRoot {
                 }
             }
             Err(AssignmentError::Invalid) => {
-                self.shortcut_edit = Some(ShortcutEdit::Capture {
+                self.settings_ui.shortcut_edit = Some(ShortcutEdit::Capture {
                     command,
                     feedback: Some("This shortcut cannot be assigned."),
                 });
@@ -237,8 +237,8 @@ impl ApolloRoot {
     }
 
     pub(super) fn dismiss_shortcut_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = self.shortcut_edit.take() {
-            window.focus(&self.shortcut_focus[&edit.command()], cx);
+        if let Some(edit) = self.settings_ui.shortcut_edit.take() {
+            window.focus(&self.settings_ui.shortcut_focus[&edit.command()], cx);
             cx.notify();
         }
     }
@@ -266,7 +266,8 @@ impl ApolloRoot {
             // GPUI activates the focused modal action on key-up.
             return;
         } else if !event.is_held
-            && let Some(ShortcutEdit::Capture { command, .. }) = self.shortcut_edit.as_ref()
+            && let Some(ShortcutEdit::Capture { command, .. }) =
+                self.settings_ui.shortcut_edit.as_ref()
         {
             let command = *command;
             let chord = crate::shortcuts::stroke(event);
@@ -283,7 +284,7 @@ impl ApolloRoot {
                 },
                 None => ("Used for character input.", false),
             };
-            self.shortcut_edit = Some(ShortcutEdit::Capture {
+            self.settings_ui.shortcut_edit = Some(ShortcutEdit::Capture {
                 command,
                 feedback: Some(feedback),
             });
@@ -308,7 +309,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<gpui::Deferred> {
-        let edit = self.shortcut_edit.as_ref()?;
+        let edit = self.settings_ui.shortcut_edit.as_ref()?;
         let command = edit.command();
         let mut cancel = Button::new("shortcut-cancel", "Cancel", Tone::Standard);
         cancel.state = ActionState::Enabled(Box::new(
@@ -319,7 +320,7 @@ impl ApolloRoot {
             ShortcutEdit::Capture { feedback, .. } => {
                 let mut clear = Button::new("shortcut-clear", "Clear", Tone::Standard);
                 clear.state = ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                    if matches!(root.shortcut_edit, Some(ShortcutEdit::Capture { command: active, .. }) if active == command) {
+                    if matches!(root.settings_ui.shortcut_edit, Some(ShortcutEdit::Capture { command: active, .. }) if active == command) {
                         root.apply_shortcut_edit(command, None, &[], window, cx);
                     }
                 })));
@@ -352,7 +353,7 @@ impl ApolloRoot {
                             command,
                             binding,
                             conflicts,
-                        }) = &root.shortcut_edit
+                        }) = &root.settings_ui.shortcut_edit
                         {
                             let (command, binding, conflicts) =
                                 (*command, binding.clone(), conflicts.clone());

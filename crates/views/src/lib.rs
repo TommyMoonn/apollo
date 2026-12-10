@@ -39,6 +39,8 @@ mod queue;
 mod remux;
 #[cfg(windows)]
 mod root;
+#[cfg(any(windows, test))]
+mod settings_file;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]

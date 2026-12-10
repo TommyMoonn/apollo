@@ -121,7 +121,7 @@ impl ApolloRoot {
     ) {
         if !self.can_navigate()
             || !matches!(self.core.navigation(), NavigationState::Settings { .. })
-            || self.settings_page != SettingsPage::Operations
+            || self.settings_ui.settings_page != SettingsPage::Operations
         {
             return;
         }
@@ -148,7 +148,7 @@ impl ApolloRoot {
     }
 
     fn ensure_operation_defaults_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.operation_defaults_controls.is_some() {
+        if self.settings_ui.operation_defaults_controls.is_some() {
             return;
         }
         let fields = number_fields(self.core.settings().operations.audio_mix);
@@ -249,7 +249,7 @@ impl ApolloRoot {
                 if let Some(target) = valid {
                     root.change_upscale_defaults(|prefs| prefs.target = target, cx);
                 }
-                if let Some(controls) = root.operation_defaults_controls.as_mut() {
+                if let Some(controls) = root.settings_ui.operation_defaults_controls.as_mut() {
                     controls.dimension_error = valid.is_none().then_some(index);
                 }
                 let (width, height) = root.core.settings().operations.upscale.target.boundary();
@@ -280,7 +280,7 @@ impl ApolloRoot {
             };
             root.change_operation_defaults(|prefs| prefs.frame_capture.step = step, cx);
         });
-        self.operation_defaults_controls = Some(OperationDefaultsControls {
+        self.settings_ui.operation_defaults_controls = Some(OperationDefaultsControls {
             numbers,
             upscale_quality,
             upscale_dimensions,
@@ -369,6 +369,7 @@ impl ApolloRoot {
         );
         let enabled = self.can_navigate();
         let controls = self
+            .settings_ui
             .operation_defaults_controls
             .as_ref()
             .expect("operation defaults controls initialized");
@@ -467,21 +468,21 @@ impl ApolloRoot {
             |root, destination, cx| {
                 if !root.can_navigate()
                     || !matches!(root.core.navigation(), NavigationState::Settings { .. })
-                    || root.settings_page != SettingsPage::Operations
+                    || root.settings_ui.settings_page != SettingsPage::Operations
                 {
                     return;
                 }
                 let before = root.core.settings().clone();
                 root.core.settings_mut().output_defaults.destination = destination;
-                root.output_folder_error = None;
-                root.resolved_output_folder = root.core.settings().output_seed();
+                root.settings_ui.output_folder_error = None;
+                root.settings_ui.resolved_output_folder = root.core.settings().output_seed();
                 root.persist_changed_settings(&before);
                 cx.notify();
             },
             (palette, window),
             cx,
         );
-        let effective = self.resolved_output_folder.as_ref();
+        let effective = self.settings_ui.resolved_output_folder.as_ref();
         let hint = if prefs.destination != OutputDestination::Source && effective.is_none() {
             "Folder unavailable. New files use their source folder."
         } else {
@@ -504,7 +505,7 @@ impl ApolloRoot {
                     ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                         if !root.can_navigate()
                             || !matches!(root.core.navigation(), NavigationState::Settings { .. })
-                            || root.settings_page != SettingsPage::Operations
+                            || root.settings_ui.settings_page != SettingsPage::Operations
                             || root.core.settings().output_defaults.destination
                                 != OutputDestination::Custom
                         {
@@ -539,7 +540,7 @@ impl ApolloRoot {
                 palette,
             ));
         }
-        if let Some(error) = &self.output_folder_error {
+        if let Some(error) = &self.settings_ui.output_folder_error {
             body = body.child(preference_row(
                 "Folder selection failed",
                 Some(error),
@@ -553,7 +554,7 @@ impl ApolloRoot {
     pub(super) fn settle_output_folder(&mut self, outcome: DialogOutcome) {
         if self.core.is_closing()
             || !matches!(self.core.navigation(), NavigationState::Settings { .. })
-            || self.settings_page != SettingsPage::Operations
+            || self.settings_ui.settings_page != SettingsPage::Operations
         {
             return;
         }
@@ -561,14 +562,15 @@ impl ApolloRoot {
             DialogOutcome::Selected(path) => {
                 let before = self.core.settings().clone();
                 if self.core.settings_mut().choose_output_directory(path) {
-                    self.output_folder_error = None;
-                    self.resolved_output_folder = self.core.settings().output_seed();
+                    self.settings_ui.output_folder_error = None;
+                    self.settings_ui.resolved_output_folder = self.core.settings().output_seed();
                     self.persist_changed_settings(&before);
                 } else {
-                    self.output_folder_error = Some("Choose an existing absolute folder.".into());
+                    self.settings_ui.output_folder_error =
+                        Some("Choose an existing absolute folder.".into());
                 }
             }
-            DialogOutcome::Failed(error) => self.output_folder_error = Some(error),
+            DialogOutcome::Failed(error) => self.settings_ui.output_folder_error = Some(error),
             _ => {}
         }
     }
@@ -592,7 +594,7 @@ impl ApolloRoot {
             return;
         }
         self.change_upscale_defaults(|prefs| prefs.target = target, cx);
-        if let Some(controls) = self.operation_defaults_controls.as_mut() {
+        if let Some(controls) = self.settings_ui.operation_defaults_controls.as_mut() {
             controls.dimension_error = None;
             controls.upscale_dimensions[index]
                 .0
@@ -640,7 +642,7 @@ impl ApolloRoot {
                     },
                     cx,
                 );
-                if let Some(controls) = root.operation_defaults_controls.as_mut() {
+                if let Some(controls) = root.settings_ui.operation_defaults_controls.as_mut() {
                     controls.dimension_error = None;
                 }
             },
@@ -689,6 +691,7 @@ impl ApolloRoot {
             _ => None,
         };
         let controls = self
+            .settings_ui
             .operation_defaults_controls
             .as_ref()
             .expect("operation defaults controls initialized");
@@ -914,6 +917,7 @@ impl ApolloRoot {
             cx,
         );
         let input = self
+            .settings_ui
             .operation_defaults_controls
             .as_ref()
             .expect("operation defaults controls initialized")

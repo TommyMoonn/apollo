@@ -1,9 +1,7 @@
 //! Shell route transitions, visible-surface coordination and shortcut dispatch.
-use super::{
-    ApolloRoot, lifecycle::ExitState, settings_view::SettingsPage, shortcut_editor::ShortcutEdit,
-};
+use super::{ApolloRoot, lifecycle::ExitState, shortcut_editor::ShortcutEdit};
 use crate::surface::SurfaceKey;
-use ::ui::{components, design::SurfaceEntrance, motion::SmoothScroll};
+use ::ui::{components, design::SurfaceEntrance};
 use app_core::{
     app::{Application, NavigationState, Operation},
     settings::shortcuts::Command,
@@ -94,8 +92,8 @@ impl ApolloRoot {
     pub(super) fn can_navigate(&self) -> bool {
         self.lifecycle.exit == ExitState::Open
             && self.bulk_edit_confirmation.is_none()
-            && self.theme_remove_id.is_none()
-            && self.shortcut_edit.is_none()
+            && self.settings_ui.theme_remove_id.is_none()
+            && self.settings_ui.shortcut_edit.is_none()
             && self.queue_confirmation.is_none()
             && self.queue_removal.is_none()
             && !self.intake.is_pending()
@@ -121,13 +119,7 @@ impl ApolloRoot {
         }
         if enter(&mut self.core) {
             if matches!(self.core.navigation(), NavigationState::Settings { .. }) {
-                self.reload_themes();
-                self.settings_page = SettingsPage::Appearance;
-                self.theme_message = None;
-                self.settings_scroll = SmoothScroll::vertical(cx.entity_id());
-                self.theme_scroll =
-                    std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id()));
-                self.settings_whole_page_scroll.set(false);
+                self.enter_settings_presentation(cx);
             }
             self.invalidate_drag();
             self.resume_frame_position(cx);
@@ -186,8 +178,11 @@ impl ApolloRoot {
                 && self.bulk_edit_confirmation.is_none()
                 && self.queue_confirmation.is_none()
                 && self.queue_removal.is_none()
-                && self.theme_remove_id.is_none()
-                && matches!(self.shortcut_edit, Some(ShortcutEdit::Capture { .. }))
+                && self.settings_ui.theme_remove_id.is_none()
+                && matches!(
+                    self.settings_ui.shortcut_edit,
+                    Some(ShortcutEdit::Capture { .. })
+                )
             {
                 self.shell_state.shortcut_space_down = true;
                 self.handle_shortcut_edit_key(event, window, cx);
@@ -217,7 +212,7 @@ impl ApolloRoot {
             || self.bulk_edit_confirmation.is_some()
             || self.queue_confirmation.is_some()
             || self.queue_removal.is_some()
-            || self.theme_remove_id.is_some()
+            || self.settings_ui.theme_remove_id.is_some()
         {
             if event.keystroke.key == "escape" {
                 if self.bulk_edit_confirmation.is_some() {
@@ -226,7 +221,7 @@ impl ApolloRoot {
                     self.dismiss_close(window, cx);
                 } else if self.queue_removal.is_some() {
                     self.resolve_queue_removal(false, window, cx);
-                } else if self.theme_remove_id.is_some() {
+                } else if self.settings_ui.theme_remove_id.is_some() {
                     self.resolve_theme_removal(false, window, cx);
                 } else {
                     self.resolve_queue_confirmation(false, window, cx);
@@ -240,7 +235,7 @@ impl ApolloRoot {
                 self.confirmation_modal.cycle_focus(window, cx);
                 cx.stop_propagation();
             }
-        } else if self.shortcut_edit.is_some() {
+        } else if self.settings_ui.shortcut_edit.is_some() {
             self.handle_shortcut_edit_key(event, window, cx);
         } else if event.keystroke.key == "tab"
             && !event.keystroke.modifiers.control
@@ -263,10 +258,7 @@ impl ApolloRoot {
         let scroll_surface = SurfaceKey::current(&self.core);
         if self.shell_state.scroll_surface != Some(scroll_surface) || !self.can_navigate() {
             self.page_scroll.stop();
-            self.settings_scroll.stop();
-            for scroll in &self.theme_scroll {
-                scroll.stop();
-            }
+            self.settings_ui.stop_scroll();
             self.shell_state.scroll_surface = Some(scroll_surface);
         }
     }

@@ -1,5 +1,6 @@
 //! GPUI application root, feature composition and native window startup.
 
+mod appearance;
 mod intake;
 mod lifecycle;
 mod navigation;
@@ -8,25 +9,24 @@ mod settings_view;
 mod shortcut_editor;
 mod theme_gallery;
 
+use crate::settings_file::SettingsFile;
 use crate::surface::{LandingContent, SurfaceKey, landing_content};
+use appearance::AppearanceState;
 use intake::IntakeState;
 use lifecycle::{ExitState, ForegroundLifecycle};
 use navigation::ShellState;
-use settings_view::SettingsPage;
-use shortcut_editor::ShortcutEdit;
+use settings_view::SettingsPresentation;
 
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FocusHandle, Subscription, Task, TitlebarOptions, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px,
-    rgba, size,
+    App, Bounds, Context, ExternalPaths, FocusHandle, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, rgba, size,
 };
 
 use crate::platform::native::{self, WindowOwner};
@@ -37,9 +37,7 @@ use app_core::app::{
 };
 use app_core::queue::JobId;
 use app_core::settings::shortcuts::Command;
-use app_core::settings::{
-    self, AppSettings, ReduceMotion, ThemePreference, window::RememberedWindow,
-};
+use app_core::settings::{self, AppSettings};
 
 use super::{
     file_intake,
@@ -50,7 +48,6 @@ use ::ui::{
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     motion::SmoothScroll,
-    typeface_picker::{FamilySelected, TypefacePicker},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,9 +159,10 @@ struct FramePositionControls {
 }
 struct ApolloRoot {
     core: Application,
+    settings_ui: SettingsPresentation,
+    appearance: AppearanceState,
+    settings_file: SettingsFile,
     shell_state: ShellState,
-    shortcut_edit: Option<ShortcutEdit>,
-    shortcut_focus: HashMap<Command, FocusHandle>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
     dialog_focus: FocusHandle,
@@ -189,12 +187,7 @@ struct ApolloRoot {
     confirmation_modal: ConfirmationModal,
     queue_bulk_focus: [FocusHandle; Operation::ALL.len()],
     page_scroll: SmoothScroll,
-    settings_scroll: SmoothScroll,
-    settings_page: SettingsPage,
-    theme_scroll: [SmoothScroll; 2],
-    settings_whole_page_scroll: Rc<Cell<bool>>,
     mixer_controls: Option<MixerControls>,
-    operation_defaults_controls: Option<operation_defaults::OperationDefaultsControls>,
     upscale_controls: Option<UpscaleControls>,
     upscale_encoding_controls: Option<UpscaleEncodingControls>,
     upscale_quality: Option<UpscaleQualityControl>,
@@ -203,263 +196,32 @@ struct ApolloRoot {
     frame_deadline: Option<(Instant, Task<()>)>,
     browse_focus: FocusHandle,
     intake: IntakeState,
-    settings_path: Option<PathBuf>,
-    themes: ::ui::design::themes::ResolvedThemes,
-    theme_message: Option<String>,
-    theme_export_id: Option<String>,
-    theme_remove_id: Option<String>,
-    output_folder_error: Option<String>,
-    resolved_output_folder: Option<PathBuf>,
-    settings_error: Option<String>,
-    settings_dirty: bool,
-    typeface_picker: gpui::Entity<TypefacePicker>,
-    _typeface_subscription: Subscription,
-    default_operation_dropdown: gpui::Entity<::ui::dropdown::Dropdown>,
-    _default_operation_subscription: Subscription,
-    window_size_dropdown: gpui::Entity<::ui::dropdown::Dropdown>,
-    window_width_input: gpui::Entity<::ui::text_input::TextInput>,
-    window_height_input: gpui::Entity<::ui::text_input::TextInput>,
-    _window_preference_subscriptions: [Subscription; 3],
-    _window_bounds_subscription: Option<Subscription>,
-    window_geometry_save: Option<Task<()>>,
-    window_preference_error: Option<String>,
-    font_size_input: gpui::Entity<::ui::text_input::TextInput>,
-    _font_size_subscription: Subscription,
-    ui_zoom_input: gpui::Entity<::ui::text_input::TextInput>,
-    _ui_zoom_subscription: Subscription,
-    corner_radius_slider: gpui::Entity<::ui::slider::Slider>,
-    _corner_radius_subscription: Subscription,
-    window_opacity_slider: gpui::Entity<::ui::slider::Slider>,
-    _window_opacity_subscription: Subscription,
-    contrast_slider: gpui::Entity<::ui::slider::Slider>,
-    _contrast_subscription: Subscription,
-    translucency_focus: FocusHandle,
-    translucency_dependents_focus: FocusHandle,
-    // The native renderer does not acknowledge transparency requests.
-    window_capabilities: settings::WindowCapabilities,
-    backdrop_lifecycle: native::BackdropLifecycle,
     lifecycle: ForegroundLifecycle,
-    _appearance_subscription: Option<Subscription>,
-    _motion_subscription: Option<Subscription>,
 }
 
 impl ApolloRoot {
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        settings_path: Option<PathBuf>,
+        settings_file: SettingsFile,
         preferences: AppSettings,
-        settings_error: Option<String>,
     ) -> Self {
         let lifecycle = ForegroundLifecycle::new(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let themes =
-            ::ui::design::themes::ResolvedThemes::load(&preferences, settings_path.as_deref());
-        ::ui::design::apply_typeface(preferences.typeface(), cx.text_system());
-        ::ui::design::apply_font_size(preferences.font_size());
-        ::ui::design::apply_ui_zoom(preferences.ui_zoom());
-        ::ui::design::apply_content_width_constraint(preferences.constrain_content_width());
-        ::ui::design::apply_corner_radius(preferences.corner_radius());
-        ::ui::design::apply_density(preferences.interface_density());
-        ::ui::icons::apply_pack(preferences.icon_pack());
-        components::apply_help_tooltips(preferences.interface.help_tooltips);
-        let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
-        cx.set_reduce_motion(reduced);
-        ::ui::design::apply_motion(preferences.animation_speed(), reduced);
-        let font_size_input = cx.new(|cx| {
-            ::ui::text_input::TextInput::new_stepper(
-                i16::from(preferences.font_size()),
-                "Font size".into(),
-                super::field_specs::FONT_SIZE_SPEC,
-                window,
-                cx,
-            )
-        });
-        let font_size_subscription = cx.subscribe_in(
-            &font_size_input,
-            window,
-            |root, _, changed: &::ui::text_input::Changed, window, cx| {
-                if let Ok(value) = changed.0.parse::<u8>() {
-                    root.set_font_size_preference(value, window, cx);
-                }
-            },
-        );
-        let ui_zoom_input = cx.new(|cx| {
-            ::ui::text_input::TextInput::new_stepper(
-                i16::from(preferences.ui_zoom()),
-                "UI zoom".into(),
-                super::field_specs::UI_ZOOM_SPEC,
-                window,
-                cx,
-            )
-        });
-        let ui_zoom_subscription = cx.subscribe_in(
-            &ui_zoom_input,
-            window,
-            |root, _, changed: &::ui::text_input::Changed, window, cx| {
-                if let Ok(value) = changed.0.parse::<u8>() {
-                    root.set_ui_zoom_preference(value, window, cx);
-                }
-            },
-        );
-        let corner_radius_slider = cx.new(|cx| {
-            ::ui::slider::Slider::new(
-                "corner-radius-slider",
-                "Corner radius",
-                super::field_specs::CORNER_RADIUS_SPEC,
-                preferences.corner_radius(),
-                window,
-                cx,
-            )
-        });
-        let corner_radius_subscription = cx.subscribe_in(
-            &corner_radius_slider,
-            window,
-            |root, _, changed: &::ui::slider::SliderChanged, window, cx| {
-                root.change_corner_radius(
-                    |settings| settings.set_corner_radius(changed.value),
-                    changed.settled,
-                    window,
-                    cx,
-                );
-            },
-        );
-        let window_opacity_slider = cx.new(|cx| {
-            ::ui::slider::Slider::new(
-                "window-opacity-slider",
-                "Opacity",
-                super::field_specs::WINDOW_OPACITY_SPEC,
-                preferences.window_opacity(),
-                window,
-                cx,
-            )
-        });
-        let window_opacity_subscription = cx.subscribe_in(
-            &window_opacity_slider,
-            window,
-            |root, _, changed: &::ui::slider::SliderChanged, window, cx| {
-                root.set_window_opacity_preference(changed.value, changed.settled, window, cx);
-            },
-        );
-        let window_capabilities = settings::WindowCapabilities {
-            composition: !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
-                .is_ok_and(|value| value == "true" || value == "1"),
-            mica: native::mica_available(),
-            high_contrast: native::high_contrast_enabled(),
-        };
-        let contrast_slider = cx.new(|cx| {
-            ::ui::slider::Slider::new(
-                "contrast-slider",
-                "Increase contrast",
-                super::field_specs::CONTRAST_SPEC,
-                preferences.effective_contrast(window_capabilities).value(),
-                window,
-                cx,
-            )
-        });
-        let contrast_subscription = cx.subscribe_in(
-            &contrast_slider,
-            window,
-            |root, _, changed: &::ui::slider::SliderChanged, window, cx| {
-                root.set_contrast_preference(changed.value, changed.settled, window, cx);
-            },
-        );
-        let typeface_picker = cx.new(TypefacePicker::new);
-        let typeface_subscription = cx.subscribe_in(
-            &typeface_picker,
-            window,
-            |root, _, selected: &FamilySelected, window, cx| {
-                root.set_typeface_preference(&selected.0, window, cx);
-            },
-        );
-        let default_operation_dropdown = cx.new(|cx| {
-            ::ui::dropdown::Dropdown::new(
-                "Default operation",
-                &settings_view::DEFAULT_OPERATION_LABELS,
-                settings_view::default_operation_index(preferences.interface.default_operation),
-                cx,
-            )
-        });
-        let default_operation_subscription = cx.subscribe_in(
-            &default_operation_dropdown,
-            window,
-            |root, _, selected: &::ui::dropdown::Selected, window, cx| {
-                if let Some(&value) = settings_view::DEFAULT_OPERATIONS.get(selected.0) {
-                    root.change_interface(
-                        |preferences| preferences.default_operation = value,
-                        window,
-                        cx,
-                    );
-                }
-            },
-        );
-        let window_preferences = preferences.interface.window;
-        let window_size_dropdown = cx.new(|cx| {
-            ::ui::dropdown::Dropdown::new(
-                "Default window size",
-                &settings_view::WINDOW_SIZE_LABELS,
-                settings_view::window_size_index(window_preferences.size),
-                cx,
-            )
-        });
-        let window_size_subscription = cx.subscribe_in(
-            &window_size_dropdown,
-            window,
-            |root, _, selected: &::ui::dropdown::Selected, window, cx| {
-                if let Some(&value) = settings_view::WINDOW_SIZES.get(selected.0) {
-                    root.change_interface(|p| p.window.size = value, window, cx);
-                }
-            },
-        );
-        let window_width_input = cx.new(|cx| {
-            ::ui::text_input::TextInput::new_stepper(
-                window_preferences.custom_width as i16,
-                "Window width".into(),
-                super::field_specs::WINDOW_WIDTH_SPEC,
-                window,
-                cx,
-            )
-        });
-        let window_height_input = cx.new(|cx| {
-            ::ui::text_input::TextInput::new_stepper(
-                window_preferences.custom_height as i16,
-                "Window height".into(),
-                super::field_specs::WINDOW_HEIGHT_SPEC,
-                window,
-                cx,
-            )
-        });
-        let width_subscription = cx.subscribe_in(
-            &window_width_input,
-            window,
-            |root, _, changed: &::ui::text_input::Changed, window, cx| {
-                if let Ok(value) = changed.0.parse::<u16>() {
-                    root.change_interface(|p| p.window.custom_width = value, window, cx);
-                }
-            },
-        );
-        let height_subscription = cx.subscribe_in(
-            &window_height_input,
-            window,
-            |root, _, changed: &::ui::text_input::Changed, window, cx| {
-                if let Ok(value) = changed.0.parse::<u16>() {
-                    root.change_interface(|p| p.window.custom_height = value, window, cx);
-                }
-            },
-        );
+        let appearance = AppearanceState::new(&preferences, settings_file.path(), cx);
+        let settings_ui =
+            SettingsPresentation::new(&preferences, appearance.capabilities(), window, cx);
         let core = Application::with_settings(preferences);
         let intake = IntakeState::new(&lifecycle.wake, window, cx);
         let mut root = Self {
             core,
+            settings_ui,
+            appearance,
+            settings_file,
             lifecycle,
             intake,
             shell_state: ShellState::default(),
-            shortcut_edit: None,
-            shortcut_focus: Command::ALL
-                .into_iter()
-                .map(|command| (command, cx.focus_handle().tab_stop(true).tab_index(0)))
-                .collect(),
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             output_controls: None,
             format_control: None,
@@ -469,12 +231,7 @@ impl ApolloRoot {
                 cx.focus_handle().tab_stop(true).tab_index(0)
             }),
             page_scroll: SmoothScroll::vertical(cx.entity_id()),
-            settings_scroll: SmoothScroll::vertical(cx.entity_id()),
-            settings_page: SettingsPage::Appearance,
-            theme_scroll: std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id())),
-            settings_whole_page_scroll: Rc::new(Cell::new(false)),
             mixer_controls: None,
-            operation_defaults_controls: None,
             upscale_controls: None,
             upscale_encoding_controls: None,
             upscale_quality: None,
@@ -482,44 +239,6 @@ impl ApolloRoot {
             frame_controls: None,
             frame_deadline: None,
             browse_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            settings_path,
-            themes,
-            theme_message: None,
-            theme_export_id: None,
-            theme_remove_id: None,
-            output_folder_error: None,
-            resolved_output_folder: None,
-            settings_error,
-            settings_dirty: false,
-            typeface_picker,
-            _typeface_subscription: typeface_subscription,
-            default_operation_dropdown,
-            _default_operation_subscription: default_operation_subscription,
-            window_size_dropdown,
-            window_width_input,
-            window_height_input,
-            _window_preference_subscriptions: [
-                window_size_subscription,
-                width_subscription,
-                height_subscription,
-            ],
-            _window_bounds_subscription: None,
-            window_geometry_save: None,
-            window_preference_error: None,
-            font_size_input,
-            _font_size_subscription: font_size_subscription,
-            ui_zoom_input,
-            _ui_zoom_subscription: ui_zoom_subscription,
-            corner_radius_slider,
-            _corner_radius_subscription: corner_radius_subscription,
-            window_opacity_slider,
-            _window_opacity_subscription: window_opacity_subscription,
-            contrast_slider,
-            _contrast_subscription: contrast_subscription,
-            translucency_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            translucency_dependents_focus: cx.focus_handle().tab_stop(false),
-            window_capabilities,
-            backdrop_lifecycle: native::BackdropLifecycle::default(),
             focus,
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -537,36 +256,9 @@ impl ApolloRoot {
             pending_entry_focus: HashMap::new(),
             expanded_failure: None,
             finished_error: None,
-            _appearance_subscription: None,
-            _motion_subscription: None,
         };
-        cx.set_window_appearance(native_window_appearance(root.core.settings().theme()));
-        if !root.apply_window_background(window) {
-            // Keep the saved preference, but render an opaque fallback if
-            // the native material cannot be established at startup.
-            root.window_capabilities.composition = false;
-        }
-        root._appearance_subscription =
-            Some(cx.observe_window_appearance(window, |root, window, cx| {
-                root.refresh_os_motion(window, cx);
-                root.refresh_high_contrast(window, cx);
-                if root.core.settings().theme() == ThemePreference::System {
-                    cx.notify();
-                }
-            }));
-        // Pinned GPUI does not expose SPI_SETCLIENTAREAANIMATION notifications.
-        // Recheck on activation instead of polling or subclassing the native window.
-        root._motion_subscription =
-            Some(cx.observe_window_activation(window, |root, window, cx| {
-                if window.is_window_active() {
-                    root.refresh_os_motion(window, cx);
-                    root.refresh_high_contrast(window, cx);
-                }
-            }));
-        root._window_bounds_subscription =
-            Some(cx.observe_window_bounds(window, |root, window, cx| {
-                root.schedule_window_geometry_save(window, cx);
-            }));
+        root.install_appearance_observers(window, cx);
+        root.install_window_geometry_observer(window, cx);
         root.retry_discovery();
         Self::install_close_handler(window, cx);
         root
@@ -3675,459 +3367,6 @@ impl ApolloRoot {
         cx.notify();
     }
 
-    fn set_theme_preference(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
-        if self.core.settings().theme() == theme {
-            return;
-        }
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_theme(theme);
-        cx.set_window_appearance(native_window_appearance(theme));
-        self.persist_changed_settings(&before);
-        cx.notify();
-    }
-
-    fn set_typeface_preference(
-        &mut self,
-        family: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_typeface(family);
-        ::ui::design::apply_typeface(self.core.settings().typeface(), cx.text_system());
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_font_size_preference(&mut self, size: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_font_size(size);
-        if self.core.settings() == &before {
-            return;
-        }
-        ::ui::design::apply_font_size(self.core.settings().font_size());
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_ui_zoom_preference(&mut self, zoom: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_ui_zoom(zoom);
-        if self.core.settings() == &before {
-            return;
-        }
-        ::ui::design::apply_ui_zoom(self.core.settings().ui_zoom());
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_content_width_preference(
-        &mut self,
-        enabled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.settings().constrain_content_width() == enabled {
-            return;
-        }
-        let before = self.core.settings().clone();
-        self.core
-            .settings_mut()
-            .set_constrain_content_width(enabled);
-        ::ui::design::apply_content_width_constraint(enabled);
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn change_corner_radius(
-        &mut self,
-        change: impl FnOnce(&mut AppSettings),
-        settled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() {
-            return;
-        }
-        let before = (
-            self.core.settings().corner_radius(),
-            self.core.settings().corner_radius_choice(),
-        );
-        change(self.core.settings_mut());
-        let radius = self.core.settings().corner_radius();
-        let changed = before != (radius, self.core.settings().corner_radius_choice());
-        self.settings_dirty |= changed;
-        if settled {
-            self.persist_settings();
-        }
-        if changed {
-            ::ui::design::apply_corner_radius(radius);
-            window.refresh();
-            cx.notify();
-        }
-    }
-
-    fn set_density_preference(
-        &mut self,
-        density: settings::InterfaceDensity,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_interface_density(density);
-        if self.core.settings() == &before {
-            return;
-        }
-        ::ui::design::apply_density(self.core.settings().interface_density());
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_icon_pack_preference(
-        &mut self,
-        preference: settings::IconPackPreference,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_icon_pack(preference);
-        if self.core.settings() == &before {
-            return;
-        }
-        ::ui::icons::apply_pack(preference);
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn cancel_appearance_drags(&self, cx: &mut Context<Self>) {
-        for slider in [
-            &self.corner_radius_slider,
-            &self.window_opacity_slider,
-            &self.contrast_slider,
-        ] {
-            slider.update(cx, |slider, _| slider.cancel_drag());
-        }
-    }
-
-    fn window_background(&self) -> settings::WindowBackground {
-        self.core
-            .settings()
-            .window_background(self.window_capabilities)
-    }
-
-    fn effective_contrast(&self) -> settings::ContrastLevel {
-        self.core
-            .settings()
-            .effective_contrast(self.window_capabilities)
-    }
-
-    fn apply_window_background(&mut self, window: &Window) -> bool {
-        let mode = self.window_background().mode;
-        let system_backdrops = self.window_capabilities.mica;
-        if let Err(error) = self.backdrop_lifecycle.reconcile(mode, |previous, next| {
-            native::apply_window_background(window, previous, next, system_backdrops)
-        }) {
-            eprintln!("Could not change window backdrop: {error}");
-            return false;
-        }
-        true
-    }
-
-    fn release_window_backdrop_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_background().mode != settings::BackgroundMode::Opaque
-            || !self
-                .backdrop_lifecycle
-                .schedule_release_after_opaque_frame()
-        {
-            return;
-        }
-        // Schedule from render, after selecting an opaque workspace backing,
-        // not from the switch event. Pinned GPUI presents that frame before
-        // invoking the next-frame callback. The native adapter synchronizes
-        // its submission before retiring the old material.
-        cx.on_next_frame(window, |root, window, _| {
-            let desired = root.window_background().mode;
-            let system_backdrops = root.window_capabilities.mica;
-            if let Err(error) =
-                root.backdrop_lifecycle
-                    .release_after_frame(desired, |previous, next| {
-                        native::apply_window_background(window, previous, next, system_backdrops)
-                    })
-            {
-                eprintln!("Could not release window backdrop: {error}");
-            }
-        });
-    }
-
-    fn restore_translucency_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .translucency_dependents_focus
-            .contains_focused(window, cx)
-        {
-            self.translucency_focus.focus(window, cx);
-        }
-    }
-
-    fn set_window_translucent_preference(
-        &mut self,
-        enabled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate()
-            || !self.window_capabilities.composition
-            || self.window_capabilities.high_contrast
-        {
-            return;
-        }
-        let before = self.core.settings().clone();
-        if !enabled {
-            self.window_opacity_slider
-                .update(cx, |slider, _| slider.cancel_drag());
-            self.restore_translucency_focus(window, cx);
-        }
-        self.core.settings_mut().set_window_translucent(enabled);
-        if !self.apply_window_background(window) {
-            *self.core.settings_mut() = before;
-            cx.notify();
-            return;
-        }
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_window_backdrop_preference(
-        &mut self,
-        backdrop: settings::WindowBackdrop,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate()
-            || self.window_background().mode == settings::BackgroundMode::Opaque
-            || (backdrop == settings::WindowBackdrop::Mica && !self.window_capabilities.mica)
-        {
-            return;
-        }
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_window_backdrop(backdrop);
-        if !self.apply_window_background(window) {
-            *self.core.settings_mut() = before;
-            cx.notify();
-            return;
-        }
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_window_opacity_preference(
-        &mut self,
-        opacity: u8,
-        settled: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.window_background().mode == settings::BackgroundMode::Opaque
-            || self.lifecycle.exit != ExitState::Open
-        {
-            return;
-        }
-        let before = self.core.settings().window_opacity();
-        self.core.settings_mut().set_window_opacity(opacity);
-        let changed = before != self.core.settings().window_opacity();
-        self.settings_dirty |= changed;
-        if settled {
-            self.persist_settings();
-        }
-        if changed || settled {
-            cx.notify();
-        }
-    }
-
-    fn set_contrast_preference(
-        &mut self,
-        value: u8,
-        settled: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.window_capabilities.high_contrast || self.lifecycle.exit != ExitState::Open {
-            return;
-        }
-        let before = self.effective_contrast();
-        self.core.settings_mut().set_contrast(value);
-        let changed = before != self.effective_contrast();
-        self.settings_dirty |= changed;
-        if settled {
-            self.persist_settings();
-        }
-        if changed || settled {
-            cx.notify();
-        }
-    }
-
-    fn refresh_high_contrast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let high_contrast = native::high_contrast_enabled();
-        if self.window_capabilities.high_contrast == high_contrast {
-            return;
-        }
-        self.window_capabilities.high_contrast = high_contrast;
-        if high_contrast {
-            self.cancel_appearance_drags(cx);
-            self.restore_translucency_focus(window, cx);
-            self.persist_settings();
-        }
-        if !self.apply_window_background(window) {
-            // A failed native activation must not expose an unfiltered desktop.
-            self.window_capabilities.composition = false;
-            self.apply_window_background(window);
-        }
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_animation_speed_preference(
-        &mut self,
-        speed: u8,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_animation_speed(speed);
-        if self.core.settings() == &before {
-            return;
-        }
-        self.refresh_os_motion(window, cx);
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn set_reduce_motion_preference(
-        &mut self,
-        preference: ReduceMotion,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.core.settings().clone();
-        self.core.settings_mut().set_reduce_motion(preference);
-        if self.core.settings() == &before {
-            return;
-        }
-        self.refresh_os_motion(window, cx);
-        self.persist_changed_settings(&before);
-        window.refresh();
-        cx.notify();
-    }
-
-    fn refresh_os_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let reduced = self
-            .core
-            .settings()
-            .reduce_motion()
-            .resolve(native::reduce_motion());
-        let old = ::ui::design::effective_motion();
-        cx.set_reduce_motion(reduced);
-        ::ui::design::apply_motion(self.core.settings().animation_speed(), reduced);
-        if old != ::ui::design::effective_motion() {
-            window.refresh();
-            cx.notify();
-        }
-    }
-
-    fn change_interface(
-        &mut self,
-        change: impl FnOnce(&mut settings::InterfaceSettings),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate()
-            || !matches!(self.core.navigation(), NavigationState::Settings { .. })
-            || self.settings_page != SettingsPage::Interface
-        {
-            return;
-        }
-        let before = self.core.settings().clone();
-        self.core.settings_mut().update_interface(change);
-        let old = before.interface.window;
-        let new = self.core.settings().interface.window;
-        if old.always_on_top != new.always_on_top {
-            match WindowOwner::from_window(window)
-                .and_then(|owner| native::set_always_on_top(owner, new.always_on_top))
-            {
-                Ok(()) => self.window_preference_error = None,
-                Err(error) => {
-                    self.core.settings_mut().interface.window.always_on_top = old.always_on_top;
-                    self.window_preference_error = Some(error);
-                }
-            }
-        }
-        if old.remember_geometry != new.remember_geometry {
-            self.window_geometry_save = None;
-            if new.remember_geometry {
-                self.capture_window_geometry(window, cx);
-            }
-        }
-        if self.core.settings() != &before {
-            components::apply_help_tooltips(self.core.settings().interface.help_tooltips);
-            self.persist_changed_settings(&before);
-        }
-        cx.notify();
-    }
-
-    fn capture_window_geometry(&mut self, window: &Window, cx: &App) {
-        if !self.core.settings().interface.window.remember_geometry || window.is_fullscreen() {
-            return;
-        }
-        let Some((monitor, x, y, width, height)) = native::normal_window_bounds(window) else {
-            return;
-        };
-        let Some(display) = cx.find_display(gpui::DisplayId::new(monitor)) else {
-            return;
-        };
-        let Ok(id) = display.uuid() else {
-            return;
-        };
-        let scale = window.scale_factor();
-        let work = display.visible_bounds();
-        self.core.settings_mut().remember_window(RememberedWindow {
-            display: id.to_string(),
-            x: (x as f32 / scale - work.origin.x.as_f32()).round() as i32,
-            y: (y as f32 / scale - work.origin.y.as_f32()).round() as i32,
-            width: (width as f32 / scale).round() as u16,
-            height: (height as f32 / scale - title_bar::HEIGHT).round() as u16,
-        });
-    }
-
-    fn schedule_window_geometry_save(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.core.settings().interface.window.remember_geometry
-            || self.lifecycle.exit != ExitState::Open
-        {
-            return;
-        }
-        // Replace the pending task on each bounds event; no polling or writes during a drag.
-        let timer = cx.background_executor().timer(Duration::from_millis(350));
-        self.window_geometry_save = Some(cx.spawn_in(window, async move |root, cx| {
-            timer.await;
-            let _ = root.update_in(cx, |root, window, cx| {
-                let before = root.core.settings().clone();
-                root.capture_window_geometry(window, cx);
-                let had_error = root.settings_error.is_some();
-                root.persist_changed_settings(&before);
-                if had_error || root.settings_error.is_some() {
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
     fn render_operation_button(
         &self,
         button: Button<'_>,
@@ -4145,54 +3384,13 @@ impl ApolloRoot {
             button.render(palette, window)
         }
     }
-
-    fn persist_changed_settings(&mut self, before: &AppSettings) {
-        if self.core.settings() != before {
-            self.settings_dirty = true;
-            self.persist_settings();
-        }
-    }
-
-    fn persist_settings(&mut self) {
-        if !self.settings_dirty {
-            return;
-        }
-        if self.settings_path.is_none() {
-            match settings::settings_path() {
-                Ok(path) => self.settings_path = Some(path),
-                Err(error) => {
-                    self.settings_error = Some(error);
-                    return;
-                }
-            }
-        }
-        match self.core.settings().save(
-            self.settings_path
-                .as_deref()
-                .expect("settings path resolved"),
-        ) {
-            Ok(()) => {
-                self.settings_dirty = false;
-                self.settings_error = None;
-            }
-            Err(error) => self.settings_error = Some(error),
-        }
-    }
 }
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_shell();
         self.release_window_backdrop_after_frame(window, cx);
-        let opacity = self.window_background().opacity;
-        let palette = self
-            .themes
-            .effective(
-                self.core.settings().theme(),
-                window.appearance() == WindowAppearance::Light,
-            )
-            .palette
-            .for_window(self.window_background(), self.effective_contrast());
+        let (palette, opacity) = self.resolved_appearance(window);
         let accepted = if self.core.is_closing() || self.core.discovery().ready().is_none() {
             None
         } else {
@@ -4276,16 +3474,7 @@ impl Render for ApolloRoot {
             ));
         }
         let route = self.core.navigation();
-        if !matches!(route, NavigationState::Settings { .. })
-            || self.lifecycle.exit != ExitState::Open
-        {
-            self.typeface_picker
-                .update(cx, |picker, cx| picker.close(cx));
-            self.default_operation_dropdown
-                .update(cx, |dropdown, cx| dropdown.close(cx));
-            self.window_size_dropdown
-                .update(cx, |dropdown, cx| dropdown.close(cx));
-        }
+        self.close_inactive_settings_controls(route, cx);
         let landing = route == NavigationState::NoSource;
         let landing_error = landing
             && landing_content(self.core.discovery().state()) == LandingContent::Ready
@@ -4743,14 +3932,7 @@ impl Render for ApolloRoot {
                     back.render_icon(components::IconRole::Back, palette, window),
                     palette,
                 ),
-                match self.settings_page {
-                    SettingsPage::Appearance => self.settings_surface(palette, window, cx),
-                    SettingsPage::Interface => self.interface_surface(palette, window, cx),
-                    SettingsPage::Shortcuts => self.shortcuts_surface(palette, window, cx),
-                    SettingsPage::Operations => {
-                        self.operation_defaults_surface(palette, window, cx)
-                    }
-                },
+                self.render_settings_page(palette, window, cx),
                 div(),
             ),
             NavigationState::BatchEdit => {
@@ -4830,27 +4012,7 @@ impl Render for ApolloRoot {
                         components::inline_message(message, palette)
                     }),
                 )
-                .children(self.settings_error.as_ref().map(|error| {
-                    let mut feedback = div()
-                        .flex()
-                        .flex_col()
-                        .gap(ui_px(M.related))
-                        .child(components::inline_message(error.clone(), palette));
-                    if self.settings_dirty && !self.intake.is_pending() {
-                        let mut retry = Button::new(
-                            "retry-settings",
-                            "Retry saving preferences",
-                            Tone::Standard,
-                        );
-                        retry.state =
-                            ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
-                                root.persist_settings();
-                                cx.notify();
-                            })));
-                        feedback = feedback.child(retry.render(palette, window));
-                    }
-                    feedback
-                }));
+                .children(self.settings_feedback(palette, window, cx));
             let entrance = self.shell_state.entrance.sample(
                 SurfaceKey::current(&self.core),
                 Instant::now(),
@@ -4866,11 +4028,13 @@ impl Render for ApolloRoot {
                 surface,
                 footer,
                 match route {
-                    NavigationState::Settings { .. } => self.settings_whole_page_scroll.clone(),
+                    NavigationState::Settings { .. } => {
+                        self.settings_ui.settings_whole_page_scroll.clone()
+                    }
                     _ => self.whole_page_scroll.clone(),
                 },
                 match route {
-                    NavigationState::Settings { .. } => &self.settings_scroll,
+                    NavigationState::Settings { .. } => &self.settings_ui.settings_scroll,
                     _ => &self.page_scroll,
                 },
                 entrance,
@@ -4974,9 +4138,9 @@ impl Render for ApolloRoot {
                         Some(self.queue_removal_view(palette, window, cx))
                     } else if self.queue_confirmation.is_some() {
                         Some(self.queue_confirmation_view(palette, window, cx))
-                    } else if let Some(id) = &self.theme_remove_id {
+                    } else if let Some(id) = &self.settings_ui.theme_remove_id {
                         Some(self.theme_removal_view(id, palette, window, cx))
-                    } else if self.shortcut_edit.is_some() {
+                    } else if self.settings_ui.shortcut_edit.is_some() {
                         self.shortcut_edit_view(palette, window, cx)
                     } else {
                         None
@@ -5009,24 +4173,10 @@ impl Render for ApolloRoot {
     }
 }
 
-fn native_window_appearance(theme: ThemePreference) -> Option<WindowAppearance> {
-    match theme {
-        ThemePreference::Dark => Some(WindowAppearance::Dark),
-        ThemePreference::Light => Some(WindowAppearance::Light),
-        ThemePreference::System => None,
-    }
-}
-
 pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
     let (opening, display_id, work, placement) = cx.update(|cx| {
         ::ui::icons::register_fonts(cx.text_system())?;
-        let (settings_path, preferences, settings_error) = match settings::settings_path() {
-            Ok(path) => {
-                let (preferences, error) = AppSettings::load(&path);
-                (Some(path), preferences, error)
-            }
-            Err(error) => (None, AppSettings::default(), Some(error)),
-        };
+        let (settings_file, preferences) = SettingsFile::load(settings::settings_path());
         let window_preferences = preferences.interface.window;
         let remembered = preferences.remembered_window();
         let display = remembered
@@ -5074,9 +4224,7 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
                 }),
                 ..Default::default()
             },
-            move |window, cx| {
-                cx.new(|cx| ApolloRoot::new(window, cx, settings_path, preferences, settings_error))
-            },
+            move |window, cx| cx.new(|cx| ApolloRoot::new(window, cx, settings_file, preferences)),
         );
         Ok::<_, String>((opening, display_id, work, placement))
     })?;
@@ -5108,12 +4256,7 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
             None
         };
         let _ = handle.update(cx, |root, window, cx| {
-            if topmost_error.is_some() {
-                root.core.settings_mut().interface.window.always_on_top = false;
-            }
-            root.window_preference_error = topmost_error.or(placement_error);
-            root.schedule_window_geometry_save(window, cx);
-            cx.notify();
+            root.settle_startup_window_preferences(placement_error, topmost_error, window, cx);
         });
     }
     cx.update(|cx| cx.activate(true));

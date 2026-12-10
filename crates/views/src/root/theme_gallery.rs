@@ -20,7 +20,7 @@ use app_core::{
     settings::{self, ThemePolarity, ThemePreference},
 };
 
-use super::{ApolloRoot, native_window_appearance};
+use super::ApolloRoot;
 
 fn edges(handle: &ScrollHandle) -> (bool, bool) {
     let offset = handle.offset().x;
@@ -223,16 +223,15 @@ impl ApolloRoot {
         if !self.can_manage_themes() {
             return;
         }
-        let carousel = &self.theme_scroll[index];
+        let carousel = &self.settings_ui.theme_scroll[index];
         let step = carousel.handle().bounds().size.width * 0.75;
         carousel.slide(-step * direction, window, cx);
     }
 
     pub(super) fn reload_themes(&mut self) {
-        if self.settings_path.is_none() {
-            self.settings_path = settings::settings_path().ok();
-        }
-        self.themes = ResolvedThemes::load(self.core.settings(), self.settings_path.as_deref());
+        let _ = self.settings_file.ensure_path(settings::settings_path);
+        self.appearance.themes =
+            ResolvedThemes::load(self.core.settings(), self.settings_file.path());
     }
 
     fn can_manage_themes(&self) -> bool {
@@ -244,12 +243,16 @@ impl ApolloRoot {
             return;
         }
         let before = self.core.settings().clone();
-        if !self.themes.select(self.core.settings_mut(), id, polarity) {
+        if !self
+            .appearance
+            .themes
+            .select(self.core.settings_mut(), id, polarity)
+        {
             return;
         }
-        cx.set_window_appearance(native_window_appearance(self.core.settings().theme()));
+        self.sync_window_appearance(cx);
         self.persist_changed_settings(&before);
-        self.theme_message = None;
+        self.settings_ui.theme_message = None;
         cx.notify();
     }
 
@@ -265,7 +268,7 @@ impl ApolloRoot {
             return;
         }
         let file_name = format!("{id}.json").into();
-        self.theme_export_id = Some(id);
+        self.settings_ui.theme_export_id = Some(id);
         self.start_file_dialog(
             FileDialogRequest::SaveOutput {
                 target: DialogTarget::ThemeExport,
@@ -281,7 +284,7 @@ impl ApolloRoot {
     }
 
     pub(super) fn settle_theme_dialog(&mut self, completion: FileDialogCompletion) {
-        let export = self.theme_export_id.take();
+        let export = self.settings_ui.theme_export_id.take();
         // The shared dialog owner blocks navigation until settlement. Source
         // inspection may still update Settings' retained return origin; that
         // must not invalidate an unrelated theme selection.
@@ -292,7 +295,7 @@ impl ApolloRoot {
             (_, DialogOutcome::Cancelled) => return,
             (_, DialogOutcome::Failed(error)) => Err(error),
             (DialogTarget::ThemeImport, DialogOutcome::Selected(path)) => {
-                self.themes.import(&path).map(|id| {
+                self.appearance.themes.import(&path).map(|id| {
                     self.reload_themes();
                     format!("Imported '{id}'. Choose its variant below.")
                 })
@@ -300,13 +303,14 @@ impl ApolloRoot {
             (DialogTarget::ThemeExport, DialogOutcome::Selected(path)) => export
                 .ok_or_else(|| "No theme was selected for export.".to_owned())
                 .and_then(|id| {
-                    self.themes
+                    self.appearance
+                        .themes
                         .export(&id, &path)
                         .map(|()| format!("Exported '{id}'."))
                 }),
             _ => Err("Unexpected theme file selection.".into()),
         };
-        self.theme_message =
+        self.settings_ui.theme_message =
             Some(result.unwrap_or_else(|error| format!("Theme action failed: {error}")));
     }
 
@@ -315,10 +319,11 @@ impl ApolloRoot {
             return;
         }
         let result = self
+            .appearance
             .themes
             .ensure_directory()
             .and_then(|path| native::open_directory(path).map_err(|e| e.to_string()));
-        self.theme_message = result
+        self.settings_ui.theme_message = result
             .err()
             .map(|error| format!("Could not open themes folder: {error}"));
         cx.notify();
@@ -327,6 +332,7 @@ impl ApolloRoot {
     fn confirm_theme_removal(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_manage_themes()
             || !self
+                .appearance
                 .themes
                 .entries()
                 .iter()
@@ -335,7 +341,7 @@ impl ApolloRoot {
             return;
         }
         self.previous_focus = window.focused(cx);
-        self.theme_remove_id = Some(id);
+        self.settings_ui.theme_remove_id = Some(id);
         self.confirmation_modal.focus_cancel(window, cx);
         cx.notify();
     }
@@ -346,13 +352,13 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.theme_remove_id.take() else {
+        let Some(id) = self.settings_ui.theme_remove_id.take() else {
             return;
         };
         if confirmed {
-            let result = self.themes.remove(&id);
+            let result = self.appearance.themes.remove(&id);
             self.reload_themes();
-            self.theme_message = Some(match result {
+            self.settings_ui.theme_message = Some(match result {
                 Ok(()) => format!(
                     "Removed '{id}'. Any assigned slot uses its built-in fallback until reassigned."
                 ),
@@ -416,7 +422,7 @@ impl ApolloRoot {
             ));
             reload.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
                 root.reload_themes();
-                root.theme_message = None;
+                root.settings_ui.theme_message = None;
                 cx.notify();
             })));
         }
@@ -430,12 +436,14 @@ impl ApolloRoot {
                 ],
             ))
             .children(
-                self.theme_message
+                self.settings_ui
+                    .theme_message
                     .as_ref()
                     .map(|message| components::inline_message(message.clone(), palette)),
             )
             .children(
-                self.themes
+                self.appearance
+                    .themes
                     .warnings
                     .iter()
                     .map(|warning| components::inline_message(warning.clone(), palette)),
@@ -496,8 +504,9 @@ impl ApolloRoot {
                 ThemePolarity::Dark => ThemePreference::Dark,
                 ThemePolarity::Light => ThemePreference::Light,
             };
-            let resolved = self.themes.effective(mode, false);
+            let resolved = self.appearance.themes.effective(mode, false);
             let cards: Vec<_> = self
+                .appearance
                 .themes
                 .entries()
                 .iter()
@@ -526,7 +535,7 @@ impl ApolloRoot {
                     ))
                 })
                 .collect();
-            let carousel = &self.theme_scroll[index];
+            let carousel = &self.settings_ui.theme_scroll[index];
             let handle = carousel.handle();
             let (can_previous, can_next) = edges(handle);
             let overflow = handle.max_offset().x > px(0.5);
@@ -642,6 +651,7 @@ impl ApolloRoot {
         }
         gallery = gallery.child(choices);
         let custom = self
+            .appearance
             .themes
             .entries()
             .iter()

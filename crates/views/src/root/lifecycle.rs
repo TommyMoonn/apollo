@@ -101,7 +101,7 @@ impl ApolloRoot {
             let last_operation = self.core.settings().last_operation();
             let changed = self.core.poll_background(|| progress.begin());
             if self.core.settings().last_operation() != last_operation {
-                self.settings_dirty = true;
+                self.settings_file.mark_dirty();
                 self.persist_settings();
             }
             self.resume_frame_position(cx);
@@ -143,10 +143,10 @@ impl ApolloRoot {
         if self.lifecycle.exit != ExitState::Open {
             return;
         }
-        if self.shortcut_edit.is_some() {
+        if self.settings_ui.shortcut_edit.is_some() {
             self.dismiss_shortcut_edit(window, cx);
         }
-        if self.theme_remove_id.is_some() {
+        if self.settings_ui.theme_remove_id.is_some() {
             self.resolve_theme_removal(false, window, cx);
         }
         if self.queue_confirmation.is_some() {
@@ -195,11 +195,7 @@ impl ApolloRoot {
 
     fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.begin_shutdown() {
-            self.window_geometry_save = None;
-            let before = self.core.settings().clone();
-            self.capture_window_geometry(window, cx);
-            self.persist_changed_settings(&before);
-            self.persist_settings();
+            self.flush_settings_on_close(window, cx);
             self.frame_preview.clear(window);
             self.lifecycle.exit = ExitState::Settling;
             self.previous_focus = None;

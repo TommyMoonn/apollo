@@ -36,6 +36,7 @@ The virtual root Cargo workspace owns release metadata, profiles, the lockfile a
 
 - `crates/apollo/src/main.rs` composes GPUI, embedded assets and startup/exit handling; `crates/views/src/root.rs` constructs the native window and root entity. `crates/core/src/app/` owns renderer-independent application state and route transitions.
 - `crates/views/src/root/lifecycle.rs` owns the foreground wake task and graceful close, `root/intake.rs` owns native dialog coordination and drop context, and `root/navigation.rs` owns shell routing and shortcut dispatch. `surface.rs` identifies visible pages independently of return origins. The root retains one `Application` and composes the views.
+- `crates/views/src/root/settings_view.rs` owns Settings page composition, window-lifetime controls and subscriptions, and geometry save coordination. `root/appearance.rs` owns effective appearance and native material/OS observation; `settings_file.rs` retains only path, save status and retry bookkeeping. Core remains the sole typed preference owner.
 - `crates/views/src/` contains operation screens, queue and batch views, shell layout, operation-specific numeric specifications and icon mapping. `crates/ui/src/` owns shared controls, design tokens, themes, typography, motion and embedded assets.
 - `crates/media/src/media/` handles media intake, probing, tool discovery, stream models, child processes, output publication and progress parsing.
 - `crates/core/src/queue/` handles queued requests, execution order and job state.
