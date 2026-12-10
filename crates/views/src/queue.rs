@@ -317,6 +317,15 @@ impl WaitingControls {
     }
 }
 
+/// The next row takes the removed row's position; at the end, use the previous row.
+#[cfg(any(windows, test))]
+pub(crate) fn focus_after_removal<T>(
+    rows: impl Iterator<Item = T>,
+    previous_index: usize,
+) -> Option<T> {
+    rows.take(previous_index.saturating_add(1)).last()
+}
+
 /// Keep focus on the moved job, or the nearest surviving waiting row after removal.
 #[cfg(any(windows, test))]
 pub(crate) fn waiting_focus_after(
@@ -326,11 +335,8 @@ pub(crate) fn waiting_focus_after(
     action: WaitingAction,
 ) -> Option<(JobId, WaitingAction)> {
     if action == WaitingAction::Remove {
-        let job = queue
-            .waiting_jobs()
-            .nth(previous_index)
-            .or_else(|| queue.waiting_jobs().last())?;
-        return Some((job.id(), WaitingAction::Remove));
+        let id = focus_after_removal(queue.waiting_jobs().map(|job| job.id()), previous_index)?;
+        return Some((id, WaitingAction::Remove));
     }
     let controls = WaitingControls::for_job(queue, id)?;
     let action = if controls.allows(action) {
@@ -1466,6 +1472,24 @@ mod tests {
         assert_eq!(
             Action::ALL.map(|a| WaitingControls::for_job(&queue, second).unwrap().allows(a)),
             [false, false, true, true, true]
+        );
+    }
+
+    #[test]
+    fn removing_last_waiting_row_restores_previous_row_or_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut queue = MediaQueue::new();
+        let first = enqueue(&mut queue, directory.path(), "first.mkv");
+        let last = enqueue(&mut queue, directory.path(), "last.mkv");
+        assert!(queue.remove_waiting(last));
+        assert_eq!(
+            waiting_focus_after(&queue, last, 1, WaitingAction::Remove),
+            Some((first, WaitingAction::Remove))
+        );
+        assert!(queue.remove_waiting(first));
+        assert_eq!(
+            waiting_focus_after(&queue, first, 0, WaitingAction::Remove),
+            None
         );
     }
 

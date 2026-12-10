@@ -2,7 +2,7 @@
 use std::time::Instant;
 
 use super::ApolloRoot;
-use crate::{platform::native::WindowOwner, queue::WaitingControls};
+use crate::platform::native::WindowOwner;
 use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::Palette,
@@ -119,22 +119,7 @@ impl ApolloRoot {
             if !changed && !frame_changed && !copy_changed {
                 return;
             }
-            if self.can_navigate()
-                && self.core.queue_origin().is_some()
-                && let Some(focused) = window.focused(cx)
-                && let Some((&(id, action), _)) = self
-                    .waiting_focus
-                    .iter()
-                    .find(|(_, handle)| **handle == focused)
-            {
-                match WaitingControls::for_job(self.core.queue().scheduler(), id) {
-                    Some(controls) if !controls.allows(action) => {
-                        self.focus_waiting_after(id, controls.index, action, window, cx)
-                    }
-                    None => window.focus(&self.queue_back_focus, cx),
-                    _ => {}
-                }
-            }
+            self.reconcile_queue_focus(window, cx);
             cx.notify();
         }
     }
@@ -149,10 +134,10 @@ impl ApolloRoot {
         if self.settings_ui.theme_remove_id.is_some() {
             self.resolve_theme_removal(false, window, cx);
         }
-        if self.queue_confirmation.is_some() {
+        if self.queue_ui.has_confirmation() {
             self.resolve_queue_confirmation(false, window, cx);
         }
-        if self.queue_removal.is_some() {
+        if self.queue_ui.has_removal() {
             self.resolve_queue_removal(false, window, cx);
         }
         if self.bulk_edit_confirmation.is_some() {

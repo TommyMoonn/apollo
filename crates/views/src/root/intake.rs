@@ -1,11 +1,8 @@
 //! Native file-dialog routing, initiating focus and source intake/drop coordination.
 use super::{ApolloRoot, lifecycle::ExitState};
-use crate::{
-    platform::{
-        file_dialog::{FileDialogOwner, FileDialogStartError},
-        native::WindowOwner,
-    },
-    queue::WaitingAction,
+use crate::platform::{
+    file_dialog::{FileDialogOwner, FileDialogStartError},
+    native::WindowOwner,
 };
 use ::ui::{
     components::{self, ActionState, Button, Tone},
@@ -281,8 +278,7 @@ impl ApolloRoot {
         self.resume_frame_position(cx);
         self.invalidate_drag();
         if returns_to_queue
-            && let Some(focus) =
-                entry_id.and_then(|id| self.pending_entry_focus.get(&(id, WaitingAction::Edit)))
+            && let Some(focus) = entry_id.and_then(|id| self.queue_ui.pending_edit_focus(id))
         {
             window.focus(focus, cx);
         } else {

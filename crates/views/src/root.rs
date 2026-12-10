@@ -5,6 +5,7 @@ mod intake;
 mod lifecycle;
 mod navigation;
 mod operation_defaults;
+mod queue_view;
 mod settings_view;
 mod shortcut_editor;
 mod theme_gallery;
@@ -15,14 +16,10 @@ use appearance::AppearanceState;
 use intake::IntakeState;
 use lifecycle::{ExitState, ForegroundLifecycle};
 use navigation::ShellState;
+use queue_view::{QueuePresentation, queue_progress_state};
 use settings_view::SettingsPresentation;
 
-use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    time::Instant,
-};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
     App, Bounds, Context, ExternalPaths, FocusHandle, Task, TitlebarOptions, Window,
@@ -32,18 +29,12 @@ use gpui::{
 use crate::platform::native::{self, WindowOwner};
 use ::media::media::container::MediaContainer;
 use app_core::app::{
-    Application, NavigationState, Operation, QueueAction, background,
-    queue::{QueueConfirmation, QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
+    Application, NavigationState, Operation, QueueAction, background, queue::QueueEffect,
 };
-use app_core::queue::JobId;
 use app_core::settings::shortcuts::Command;
 use app_core::settings::{self, AppSettings};
 
-use super::{
-    file_intake,
-    queue::{self, FinishedAction, WaitingAction, WaitingControls},
-    shell, title_bar,
-};
+use super::{file_intake, shell, title_bar};
 use ::ui::{
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
@@ -54,31 +45,6 @@ use ::ui::{
 enum BulkEditConfirmation {
     Discard,
     ReplaceOverrides,
-}
-
-/// The active job owns progress through cancellation settlement, even after the queue is stopped.
-fn queue_progress_state(
-    run_state: app_core::queue::QueueRunState,
-    active: bool,
-    cancelling: bool,
-    fraction: Option<f32>,
-) -> ProgressState<'static> {
-    if active || cancelling {
-        ProgressState::Active {
-            label: if cancelling {
-                "Cancelling queue job"
-            } else if fraction.is_some_and(|value| value.is_finite() && value >= 1.) {
-                "Finalizing queue job"
-            } else {
-                "Processing queue"
-            },
-            fraction: queue::unsettled_fraction(fraction),
-        }
-    } else if run_state != app_core::queue::QueueRunState::Stopped {
-        ProgressState::Waiting("Waiting to process queue")
-    } else {
-        ProgressState::Idle
-    }
 }
 
 const FRAME_FORMATS: [::media::frame_capture::model::FrameCaptureFormat; 2] = [
@@ -168,24 +134,13 @@ struct ApolloRoot {
     dialog_focus: FocusHandle,
     retry_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
-    queue_confirmation: Option<(QueueConfirmation, String)>,
-    active_cancel_focus: FocusHandle,
-    clear_finished_focus: FocusHandle,
-    queue_removal: Option<(QueueRemoval, String, Option<usize>)>,
+    queue_ui: QueuePresentation,
     bulk_edit_confirmation: Option<BulkEditConfirmation>,
-    queue_cancel_focus: FocusHandle,
-    queue_back_focus: FocusHandle,
-    waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
-    finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
-    pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
-    expanded_failure: Option<JobId>,
-    finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
     output_controls: Option<OutputControls>,
     format_control: Option<FormatControl>,
     shared_timestamp: Option<SharedTimestampControl>,
     confirmation_modal: ConfirmationModal,
-    queue_bulk_focus: [FocusHandle; Operation::ALL.len()],
     page_scroll: SmoothScroll,
     mixer_controls: Option<MixerControls>,
     upscale_controls: Option<UpscaleControls>,
@@ -227,9 +182,6 @@ impl ApolloRoot {
             format_control: None,
             shared_timestamp: None,
             confirmation_modal: ConfirmationModal::new(cx),
-            queue_bulk_focus: std::array::from_fn(|_| {
-                cx.focus_handle().tab_stop(true).tab_index(0)
-            }),
             page_scroll: SmoothScroll::vertical(cx.entity_id()),
             mixer_controls: None,
             upscale_controls: None,
@@ -244,564 +196,14 @@ impl ApolloRoot {
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             retry_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             previous_focus: None,
-            queue_confirmation: None,
-            active_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            clear_finished_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            queue_removal: None,
+            queue_ui: QueuePresentation::new(cx),
             bulk_edit_confirmation: None,
-            queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            queue_back_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            waiting_focus: HashMap::new(),
-            finished_focus: HashMap::new(),
-            pending_entry_focus: HashMap::new(),
-            expanded_failure: None,
-            finished_error: None,
         };
         root.install_appearance_observers(window, cx);
         root.install_window_geometry_observer(window, cx);
         root.retry_discovery();
         Self::install_close_handler(window, cx);
         root
-    }
-
-    fn queue_controls(&self) -> queue::Controls {
-        queue::Controls::for_app(&self.core)
-    }
-
-    fn dispatch_queue_action(
-        &mut self,
-        action: QueueAction,
-        expected_job: Option<JobId>,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        if !self.queue_controls().allows(action, expected_job) {
-            *self.core.queue_action_error_mut() =
-                Some("The queue has changed. Check its current state before trying again.".into());
-            cx.notify();
-            return;
-        }
-        let progress = &mut self.lifecycle.progress_wake;
-        if matches!(
-            self.core.queue_action(action, || progress.begin()),
-            app_core::app::queue::QueueEffect::Handled(false)
-        ) {
-            self.core.queue_action_error_mut().get_or_insert_with(|| "The action could not be completed. Check the current queue state and try again if available.".into());
-        }
-        cx.notify();
-    }
-
-    fn dispatch_waiting_action(
-        &mut self,
-        id: JobId,
-        action: WaitingAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        let Some(controls) = WaitingControls::for_job(self.core.queue().scheduler(), id) else {
-            *self.core.queue_action_error_mut() = Some("This job is no longer waiting.".into());
-            window.focus(&self.queue_back_focus, cx);
-            cx.notify();
-            return;
-        };
-        if !controls.allows(action) {
-            *self.core.queue_action_error_mut() =
-                Some("The waiting order has changed. Choose an available move.".into());
-            self.focus_waiting_after(id, controls.index, action, window, cx);
-            cx.notify();
-            return;
-        }
-        let target = WaitingTarget::Admitted(id);
-        if action == WaitingAction::Remove {
-            if let Some(focus) = self.waiting_focus.get(&(id, action)) {
-                window.focus(focus, cx);
-            }
-            self.request_queue_removal(Some(target), window, cx);
-            return;
-        }
-        if action == WaitingAction::Duplicate {
-            self.core.duplicate_waiting(target);
-            cx.notify();
-            return;
-        }
-        if action == WaitingAction::Edit {
-            if self.core.open_waiting_job(id) {
-                if let Some(entry) = self.core.source_workspace_entry_id() {
-                    self.pending_entry_focus
-                        .entry((entry, WaitingAction::Edit))
-                        .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
-                }
-                self.invalidate_drag();
-                self.resume_frame_position(cx);
-                window.focus(&self.focus, cx);
-            }
-            cx.notify();
-            return;
-        }
-        let Some(command) = action.command(id) else {
-            return;
-        };
-        let progress = &mut self.lifecycle.progress_wake;
-        match self.core.queue_action(command, || progress.begin()) {
-            QueueEffect::Handled(true) => {
-                self.focus_waiting_after(id, controls.index, action, window, cx)
-            }
-            _ => {
-                self.core.queue_action_error_mut().get_or_insert_with(|| {
-                    "The waiting job could not be changed. Check the queue and try again.".into()
-                });
-            }
-        }
-        cx.notify();
-    }
-
-    fn dispatch_pending_action(
-        &mut self,
-        id: QueueEntryId,
-        action: WaitingAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        let target = WaitingTarget::Pending(id);
-        if !self.core.queue().can_remove(target) {
-            return;
-        }
-        match action {
-            WaitingAction::Remove => {
-                if let Some(focus) = self.pending_entry_focus.get(&(id, action)) {
-                    window.focus(focus, cx);
-                }
-                self.request_queue_removal(Some(target), window, cx);
-            }
-            WaitingAction::Duplicate => {
-                self.core.duplicate_waiting(target);
-            }
-            WaitingAction::Earlier | WaitingAction::Later => {
-                if self
-                    .core
-                    .move_pending_entry(id, action == WaitingAction::Earlier)
-                {
-                    *self.core.queue_action_error_mut() = None;
-                    let ids: Vec<_> = self.core.queue().pending_entry_ids().collect();
-                    let Some(index) = ids.iter().position(|entry| *entry == id) else {
-                        return;
-                    };
-                    let focus_action = match action {
-                        WaitingAction::Earlier if index == 0 => WaitingAction::Later,
-                        WaitingAction::Later if index + 1 == ids.len() => WaitingAction::Earlier,
-                        _ => action,
-                    };
-                    if let Some(focus) = self.pending_entry_focus.get(&(id, focus_action)) {
-                        window.focus(focus, cx);
-                    }
-                }
-            }
-            WaitingAction::Edit => {
-                if self.core.open_queue_entry(id) {
-                    self.invalidate_drag();
-                    self.resume_frame_position(cx);
-                    window.focus(&self.focus, cx);
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn request_queue_removal(
-        &mut self,
-        target: Option<WaitingTarget>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        let (removal, message, index) = if let Some(target) = target {
-            if !self.core.queue().can_remove(target) {
-                return;
-            }
-            let Some(name) = self.core.queue().waiting_name(target) else {
-                return;
-            };
-            let index = match target {
-                WaitingTarget::Pending(id) => self
-                    .core
-                    .queue()
-                    .pending_entry_ids()
-                    .position(|entry| entry == id),
-                WaitingTarget::Admitted(id) => self
-                    .core
-                    .queue()
-                    .scheduler()
-                    .waiting_jobs()
-                    .position(|job| job.id() == id),
-            };
-            (
-                QueueRemoval::One(target),
-                format!(
-                    "Remove {name} and its configuration from the queue? The source and existing output files are kept."
-                ),
-                index,
-            )
-        } else {
-            let Some(QueueRemoval::All(targets)) = self.core.queue().removal_all() else {
-                return;
-            };
-            let message = format!(
-                "Remove {} unfinished jobs and their configurations? Finished records, source files and existing outputs are kept.",
-                targets.len()
-            );
-            (QueueRemoval::All(targets), message, None)
-        };
-        self.invalidate_drag();
-        self.previous_focus = window.focused(cx);
-        self.queue_removal = Some((removal, message, index));
-        self.confirmation_modal.focus_cancel(window, cx);
-        cx.notify();
-    }
-
-    fn resolve_queue_removal(
-        &mut self,
-        confirmed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((removal, _, index)) = self.queue_removal.take() else {
-            return;
-        };
-        let target = match &removal {
-            QueueRemoval::One(target) => Some(*target),
-            QueueRemoval::All(_) => None,
-        };
-        let previous = self.previous_focus.take();
-        let changed = confirmed
-            && self.can_navigate()
-            && self.core.queue_origin().is_some()
-            && self.core.confirm_queue_removal(removal);
-        if confirmed && !changed {
-            *self.core.queue_action_error_mut() =
-                Some("The selected jobs are no longer eligible for removal.".into());
-        } else if changed {
-            *self.core.queue_action_error_mut() = None;
-        }
-        let surviving_focus = match target {
-            Some(WaitingTarget::Pending(id)) => {
-                if self.core.queue().can_remove(WaitingTarget::Pending(id)) {
-                    previous.clone()
-                } else {
-                    let mut ids = self.core.queue().pending_entry_ids();
-                    ids.nth(index.unwrap_or(0))
-                        .or_else(|| self.core.queue().pending_entry_ids().last())
-                        .and_then(|id| {
-                            self.pending_entry_focus
-                                .get(&(id, WaitingAction::Remove))
-                                .cloned()
-                        })
-                }
-            }
-            Some(WaitingTarget::Admitted(id)) => {
-                if self.core.queue().can_remove(WaitingTarget::Admitted(id)) {
-                    previous.clone()
-                } else {
-                    queue::waiting_focus_after(
-                        self.core.queue().scheduler(),
-                        id,
-                        index.unwrap_or(0),
-                        WaitingAction::Remove,
-                    )
-                    .and_then(|key| self.waiting_focus.get(&key).cloned())
-                }
-            }
-            None if !changed && self.core.queue().can_remove_all() => previous,
-            None => None,
-        };
-        window.focus(
-            &surviving_focus.unwrap_or_else(|| self.queue_back_focus.clone()),
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn queue_removal_view(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Deferred {
-        let (removal, message, _) = self.queue_removal.as_ref().expect("open queue removal");
-        let (title, label) = match removal {
-            QueueRemoval::One(_) => ("Remove job?", "Remove job"),
-            QueueRemoval::All(_) => ("Remove all?", "Remove all"),
-        };
-        let mut keep = Button::new("keep-jobs", "Keep", Tone::Standard);
-        keep.state =
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_queue_removal(false, window, cx)
-            })));
-        let mut remove = Button::new("confirm-remove-jobs", label, Tone::Primary);
-        remove.state =
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_queue_removal(true, window, cx)
-            })));
-        self.confirmation_modal
-            .render(title, message, keep, remove, palette, window)
-    }
-
-    fn dispatch_finished_action(
-        &mut self,
-        id: JobId,
-        action: FinishedAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        let Some(job) = self
-            .core
-            .queue()
-            .scheduler()
-            .jobs()
-            .iter()
-            .find(|job| job.id() == id)
-        else {
-            window.focus(&self.queue_back_focus, cx);
-            cx.notify();
-            return;
-        };
-        if !action.allows(job)
-            || (action == FinishedAction::CopyDetails && self.expanded_failure != Some(id))
-        {
-            return;
-        }
-        if let Some(focus) = self.finished_focus.get(&(id, action)) {
-            window.focus(focus, cx);
-        }
-        match action {
-            FinishedAction::Details => {
-                self.expanded_failure = (self.expanded_failure != Some(id)).then_some(id);
-            }
-            FinishedAction::CopyDetails => {
-                if let Some(details) = queue::failure_details(job) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(details));
-                }
-            }
-            _ => {
-                let Some(command) = action.command(id) else {
-                    return;
-                };
-                self.finished_error = None;
-                let progress = &mut self.lifecycle.progress_wake;
-                match self.core.queue_action(command, || progress.begin()) {
-                    QueueEffect::Handled(true) => {}
-                    QueueEffect::Output(action, output) => {
-                        self.core.settle_output_action(
-                            action,
-                            &output,
-                            native::run_output_action(action, &output),
-                        );
-                    }
-                    _ => {
-                        self.core.queue_action_error_mut().get_or_insert_with(|| "The job action is no longer available. Check the queue and try again.".into());
-                    }
-                }
-                self.finished_error = self
-                    .core
-                    .queue_action_error_mut()
-                    .take()
-                    .map(|error| (id, error));
-            }
-        }
-        cx.notify();
-    }
-
-    fn focus_waiting_after(
-        &self,
-        id: JobId,
-        previous_index: usize,
-        action: WaitingAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target =
-            queue::waiting_focus_after(self.core.queue().scheduler(), id, previous_index, action);
-        let focus = target
-            .and_then(|target| self.waiting_focus.get(&target))
-            .unwrap_or(&self.queue_back_focus);
-        window.focus(focus, cx);
-    }
-
-    fn request_queue_confirmation(
-        &mut self,
-        action: QueueAction,
-        expected_job: Option<JobId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.queue_origin().is_none() {
-            return;
-        }
-        let (target, message, focus) = match action {
-            QueueAction::CancelCurrent if self.queue_controls().allows(action, expected_job) => {
-                let Some(id) = expected_job else {
-                    return;
-                };
-                let Some(job) = self
-                    .core
-                    .queue()
-                    .scheduler()
-                    .jobs()
-                    .iter()
-                    .find(|job| job.id() == id)
-                else {
-                    return;
-                };
-                let path = &job.media().path;
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                (
-                    QueueConfirmation::CancelJob(id),
-                    format!(
-                        "Cancel {name} ({})? Other queued jobs continue according to the current run state. Source and completed files are kept.",
-                        job.operation().display_name()
-                    ),
-                    self.active_cancel_focus.clone(),
-                )
-            }
-            QueueAction::CancelQueue if self.queue_controls().cancel_queue => {
-                let target = self.core.queue().cancellation_targets();
-                let QueueConfirmation::CancelQueue { jobs, pending } = &target else {
-                    unreachable!()
-                };
-                let message = format!(
-                    "Cancel {} unfinished jobs and stop processing? Finished records, source files and completed files are kept.",
-                    jobs.len() + pending.len()
-                );
-                (target, message, self.queue_cancel_focus.clone())
-            }
-            QueueAction::ClearFinished => {
-                let target = self.core.queue().finished_targets();
-                let QueueConfirmation::ClearFinished { jobs, pending } = &target else {
-                    unreachable!()
-                };
-                let count = jobs.len() + pending.len();
-                if count == 0 {
-                    return;
-                }
-                (
-                    target,
-                    format!(
-                        "Remove {count} finished records? Source and completed files are kept."
-                    ),
-                    self.clear_finished_focus.clone(),
-                )
-            }
-            _ => return,
-        };
-        self.invalidate_drag();
-        self.previous_focus = Some(focus);
-        self.queue_confirmation = Some((target, message));
-        self.confirmation_modal.focus_cancel(window, cx);
-        cx.notify();
-    }
-
-    fn resolve_queue_confirmation(
-        &mut self,
-        confirmed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((target, _)) = self.queue_confirmation.take() else {
-            return;
-        };
-        let previous = self.previous_focus.take();
-        let active = match &target {
-            QueueConfirmation::CancelJob(id) => Some(*id),
-            _ => None,
-        };
-        let clearing = matches!(&target, QueueConfirmation::ClearFinished { .. });
-        if confirmed && self.can_navigate() && self.core.queue_origin().is_some() {
-            if self.core.confirm_queue_action(target) {
-                *self.core.queue_action_error_mut() = None;
-                if clearing {
-                    let scheduler = self.core.queue().scheduler();
-                    if self
-                        .expanded_failure
-                        .is_some_and(|id| !scheduler.jobs().iter().any(|job| job.id() == id))
-                    {
-                        self.expanded_failure = None;
-                    }
-                    if self
-                        .finished_error
-                        .as_ref()
-                        .is_some_and(|(id, _)| !scheduler.jobs().iter().any(|job| job.id() == *id))
-                    {
-                        self.finished_error = None;
-                    }
-                }
-            } else {
-                *self.core.queue_action_error_mut() =
-                    Some("The selected jobs are no longer eligible for this action.".into());
-            }
-        }
-        let survives = if clearing {
-            let QueueConfirmation::ClearFinished { jobs, pending } =
-                self.core.queue().finished_targets()
-            else {
-                unreachable!()
-            };
-            !jobs.is_empty() || !pending.is_empty()
-        } else if let Some(id) = active {
-            self.queue_controls().cancel_job == Some(id)
-        } else {
-            self.queue_controls().cancel_queue
-        };
-        let focus = if survives && self.can_navigate() {
-            previous.unwrap_or_else(|| self.queue_back_focus.clone())
-        } else {
-            self.queue_back_focus.clone()
-        };
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn queue_confirmation_view(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Deferred {
-        let (target, message) = self
-            .queue_confirmation
-            .as_ref()
-            .expect("open queue confirmation");
-        let (title, label) = match target {
-            QueueConfirmation::CancelJob(_) => ("Cancel job?", "Cancel job"),
-            QueueConfirmation::CancelQueue { .. } => ("Cancel queue?", "Cancel queue"),
-            QueueConfirmation::ClearFinished { .. } => ("Clear finished?", "Clear finished"),
-        };
-        let mut keep = Button::new("keep-queue-records", "Keep", Tone::Standard);
-        keep.state =
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_queue_confirmation(false, window, cx)
-            })));
-        let mut confirm = Button::new("confirm-queue-action", label, Tone::Primary);
-        confirm.state =
-            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.resolve_queue_confirmation(true, window, cx)
-            })));
-        self.confirmation_modal
-            .render(title, message, keep, confirm, palette, window)
     }
 
     fn ensure_mixer_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2465,11 +1867,7 @@ impl ApolloRoot {
     ) {
         self.invalidate_drag();
         self.resume_frame_position(cx);
-        let focus = Operation::ALL
-            .iter()
-            .position(|candidate| *candidate == operation)
-            .map(|index| &self.queue_bulk_focus[index])
-            .unwrap_or(&self.queue_back_focus);
+        let focus = self.queue_ui.bulk_focus(operation);
         window.focus(focus, cx);
     }
 
@@ -2519,13 +1917,8 @@ impl ApolloRoot {
         let previous = self.previous_focus.take();
         let focus = if done {
             operation
-                .and_then(|operation| {
-                    Operation::ALL
-                        .iter()
-                        .position(|candidate| *candidate == operation)
-                })
-                .map(|index| self.queue_bulk_focus[index].clone())
-                .unwrap_or_else(|| self.queue_back_focus.clone())
+                .map(|operation| self.queue_ui.bulk_focus(operation).clone())
+                .unwrap_or_else(|| self.queue_ui.back_focus().clone())
         } else {
             previous.unwrap_or_else(|| self.focus.clone())
         };
@@ -3359,7 +2752,7 @@ impl ApolloRoot {
                 *self.core.queue_action_error_mut() = queue_action_error;
                 self.invalidate_drag();
                 self.resume_frame_position(cx);
-                window.focus(&self.queue_back_focus, cx);
+                window.focus(self.queue_ui.back_focus(), cx);
             } else {
                 *self.core.queue_action_error_mut() = queue_action_error;
             }
@@ -3631,302 +3024,7 @@ impl Render for ApolloRoot {
                     (header, self.discovery_view(palette, window, cx), div())
                 }
             }
-            NavigationState::Queue { .. } => {
-                let ids: HashSet<_> = self
-                    .core
-                    .queue()
-                    .scheduler()
-                    .waiting_jobs()
-                    .map(|job| job.id())
-                    .collect();
-                self.waiting_focus.retain(|(id, _), _| ids.contains(id));
-                for id in ids {
-                    for action in WaitingAction::ALL {
-                        self.waiting_focus
-                            .entry((id, action))
-                            .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
-                    }
-                }
-                let finished_ids: HashSet<_> = self
-                    .core
-                    .queue()
-                    .scheduler()
-                    .jobs()
-                    .iter()
-                    .filter(|job| job.state().is_terminal())
-                    .map(|job| job.id())
-                    .collect();
-                self.finished_focus
-                    .retain(|(id, _), _| finished_ids.contains(id));
-                for job in self
-                    .core
-                    .queue()
-                    .scheduler()
-                    .jobs()
-                    .iter()
-                    .filter(|job| job.state().is_terminal())
-                {
-                    for action in FinishedAction::ALL
-                        .into_iter()
-                        .filter(|action| action.allows(job))
-                    {
-                        self.finished_focus
-                            .entry((job.id(), action))
-                            .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
-                    }
-                }
-                let pending_entries = self
-                    .core
-                    .queue()
-                    .pending_entry_rows(self.core.discovery().upscale_capabilities());
-                let cancelled_entries = self.core.queue().cancelled_entry_rows();
-                let has_finished = !finished_ids.is_empty() || !cancelled_entries.is_empty();
-                let bulk_edit_groups = self.core.queue().bulk_edit_groups();
-                let pending_entry_ids: HashSet<_> =
-                    pending_entries.iter().map(|entry| entry.id).collect();
-                self.pending_entry_focus
-                    .retain(|(id, _), _| pending_entry_ids.contains(id));
-                for entry in &pending_entries {
-                    for action in WaitingAction::ALL {
-                        self.pending_entry_focus
-                            .entry((entry.id, action))
-                            .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
-                    }
-                }
-                let mut add = Button::new("queue-add-files", "Add files", Tone::Standard);
-                if self.intake.is_pending() {
-                    add.state = ActionState::Busy;
-                } else if self.can_add_queue_files() {
-                    add.state = ActionState::Enabled(self.shortcut_click(
-                        Command::OpenFiles,
-                        cx,
-                        |root, window, cx| {
-                            root.add_queue_files(window, cx);
-                        },
-                    ));
-                }
-                let add_width = add.measured_width(window);
-                let add = add.render(palette, window).w(add_width);
-                let add = if self.can_add_queue_files() {
-                    add.track_focus(&self.open_focus)
-                } else {
-                    add
-                };
-                let scheduler = self.core.queue().scheduler();
-                let controls = self.queue_controls();
-                let mut primary =
-                    Button::new("queue-primary", controls.primary_label, Tone::Primary);
-                primary.alternate_labels = &[
-                    "Start processing",
-                    "Start queue",
-                    "Stop queue",
-                    "Stop after current",
-                ];
-                if let Some(action) = controls.primary.filter(|_| self.can_navigate()) {
-                    let command = match action {
-                        QueueAction::Start => Command::Start,
-                        QueueAction::StopAfterCurrent => Command::StopAfterCurrent,
-                        _ => unreachable!("queue primary action"),
-                    };
-                    primary.state = ActionState::Enabled(self.shortcut_click(
-                        command,
-                        cx,
-                        move |root, _, cx| {
-                            root.dispatch_queue_action(action, None, cx);
-                        },
-                    ));
-                }
-                let primary = primary.render(palette, window);
-                let primary = if let Some(reason) = controls.start_blocker.as_deref() {
-                    components::with_tooltip(primary, reason, palette)
-                } else {
-                    primary
-                };
-                let active_cancel = scheduler.active_job().map(|id| {
-                    let mut cancel =
-                        Button::new(("cancel-active", id.get()), "Cancel job", Tone::Standard);
-                    if controls.cancel_job == Some(id) && self.can_navigate() {
-                        cancel.state = ActionState::Enabled(Box::new(cx.listener(
-                            move |root, _, window, cx| {
-                                root.request_queue_confirmation(
-                                    QueueAction::CancelCurrent,
-                                    Some(id),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )));
-                    }
-                    let cancel = cancel.render(palette, window);
-                    if controls.cancel_job == Some(id) && self.can_navigate() {
-                        cancel.track_focus(&self.active_cancel_focus)
-                    } else {
-                        cancel
-                    }
-                });
-                let mut cancel_queue =
-                    Button::new("cancel-queue", "Cancel queue", Tone::Destructive);
-                if controls.cancel_queue && self.can_navigate() {
-                    cancel_queue.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            window.focus(&root.queue_cancel_focus, cx);
-                            root.request_queue_confirmation(
-                                QueueAction::CancelQueue,
-                                None,
-                                window,
-                                cx,
-                            );
-                        })));
-                }
-                let cancel_queue = cancel_queue.render(palette, window);
-                let cancel_queue = if controls.cancel_queue && self.can_navigate() {
-                    cancel_queue.track_focus(&self.queue_cancel_focus)
-                } else {
-                    cancel_queue
-                };
-                let remove_all_available = self.core.queue().can_remove_all();
-                let mut remove_all =
-                    Button::new("queue-remove-all", "Remove all", Tone::Destructive);
-                if remove_all_available && self.can_navigate() {
-                    remove_all.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            window.focus(&root.queue_cancel_focus, cx);
-                            root.request_queue_removal(None, window, cx);
-                        })));
-                }
-                let remove_all = remove_all.render(palette, window);
-                let remove_all = if remove_all_available && self.can_navigate() {
-                    remove_all.track_focus(&self.queue_cancel_focus)
-                } else {
-                    remove_all
-                };
-                let mut clear = Button::new("clear-finished", "Clear finished", Tone::Standard);
-                if has_finished && self.can_navigate() {
-                    clear.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            root.request_queue_confirmation(
-                                QueueAction::ClearFinished,
-                                None,
-                                window,
-                                cx,
-                            );
-                        })));
-                }
-                let clear = clear
-                    .render(palette, window)
-                    .aria_description("Remove finished job records only. Output files are kept.");
-                let clear = if has_finished && self.can_navigate() {
-                    clear.track_focus(&self.clear_finished_focus)
-                } else {
-                    clear
-                };
-                let back = back.render_icon(components::IconRole::Back, palette, window);
-                let back = if self.can_navigate() {
-                    back.track_focus(&self.queue_back_focus)
-                } else {
-                    back
-                };
-                (
-                    queue::header(
-                        scheduler,
-                        queue::HeaderState {
-                            pending_entries: self.core.queue().pending_entry_count(),
-                            cancelled_entries: cancelled_entries.len(),
-                            back,
-                            add,
-                            scheduler_actions: components::selector(
-                                (scheduler.pending_count() > 0 && !scheduler.can_edit())
-                                    .then_some(cancel_queue)
-                                    .into_iter()
-                                    .chain(remove_all_available.then_some(remove_all))
-                                    .chain(std::iter::once(primary)),
-                            )
-                            .justify_end(),
-                            controls,
-                        },
-                        palette,
-                        window,
-                    ),
-                    queue::body(
-                        scheduler,
-                        queue::BodyState {
-                            pending_entries: &pending_entries,
-                            cancelled_entries: &cancelled_entries,
-                            bulk_edit_buttons: queue::bulk_edit_buttons(
-                                &bulk_edit_groups,
-                                palette,
-                                window,
-                                |operation| {
-                                    if !self.can_navigate() {
-                                        return (ActionState::Disabled, None);
-                                    }
-                                    let index = Operation::ALL
-                                        .iter()
-                                        .position(|candidate| *candidate == operation)
-                                        .expect("bulk edit operation is supported");
-                                    let state = ActionState::Enabled(Box::new(cx.listener(
-                                        move |root, _, window, cx| {
-                                            if root.can_navigate() {
-                                                if root.core.begin_queue_bulk_edit(operation) {
-                                                    root.invalidate_drag();
-                                                    root.resume_frame_position(cx);
-                                                    window.focus(&root.focus, cx);
-                                                }
-                                                cx.notify();
-                                            }
-                                        },
-                                    )));
-                                    (state, Some(self.queue_bulk_focus[index].clone()))
-                                },
-                            ),
-                            active_cancel,
-                            clear_finished: has_finished.then_some(clear),
-                            action_error: self.core.queue_action_error().map(String::as_str),
-                            expanded: self.expanded_failure,
-                            row_error: self
-                                .finished_error
-                                .as_ref()
-                                .map(|(id, error)| (*id, error.as_str())),
-                        },
-                        palette,
-                        window,
-                        |id, action| {
-                            if !self.can_navigate() {
-                                return (ActionState::Disabled, None);
-                            }
-                            let state = ActionState::Enabled(Box::new(cx.listener(
-                                move |root, _, window, cx| {
-                                    root.dispatch_waiting_action(id, action, window, cx);
-                                },
-                            )));
-                            (state, self.waiting_focus.get(&(id, action)).cloned())
-                        },
-                        |id, action| {
-                            if !self.can_navigate() {
-                                return (ActionState::Disabled, None);
-                            }
-                            let state = ActionState::Enabled(Box::new(cx.listener(
-                                move |root, _, window, cx| {
-                                    root.dispatch_pending_action(id, action, window, cx);
-                                },
-                            )));
-                            (state, self.pending_entry_focus.get(&(id, action)).cloned())
-                        },
-                        |id, action| {
-                            if !self.can_navigate() {
-                                return (ActionState::Disabled, None);
-                            }
-                            let state = ActionState::Enabled(Box::new(cx.listener(
-                                move |root, _, window, cx| {
-                                    root.dispatch_finished_action(id, action, window, cx);
-                                },
-                            )));
-                            (state, self.finished_focus.get(&(id, action)).cloned())
-                        },
-                    ),
-                    div(),
-                )
-            }
+            NavigationState::Queue { .. } => self.render_queue(back, palette, window, cx),
             NavigationState::Settings { .. } => (
                 self.settings_header(
                     back.render_icon(components::IconRole::Back, palette, window),
@@ -4134,9 +3232,9 @@ impl Render for ApolloRoot {
                         Some(self.exit_confirmation_view(palette, window, cx))
                     } else if self.bulk_edit_confirmation.is_some() {
                         Some(self.bulk_edit_confirmation_view(palette, window, cx))
-                    } else if self.queue_removal.is_some() {
+                    } else if self.queue_ui.has_removal() {
                         Some(self.queue_removal_view(palette, window, cx))
-                    } else if self.queue_confirmation.is_some() {
+                    } else if self.queue_ui.has_confirmation() {
                         Some(self.queue_confirmation_view(palette, window, cx))
                     } else if let Some(id) = &self.settings_ui.theme_remove_id {
                         Some(self.theme_removal_view(id, palette, window, cx))
@@ -4261,50 +3359,4 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
     }
     cx.update(|cx| cx.activate(true));
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use app_core::queue::QueueRunState;
-
-    #[test]
-    fn queue_indicator_follows_active_work_not_pending_count_or_last_progress() {
-        let stale = Some(0.5);
-        assert_eq!(
-            queue_progress_state(QueueRunState::Stopped, false, false, stale),
-            ProgressState::Idle
-        );
-        assert_eq!(
-            queue_progress_state(QueueRunState::Running, false, false, stale),
-            ProgressState::Waiting("Waiting to process queue")
-        );
-        for fraction in [None, Some(0.42)] {
-            assert_eq!(
-                queue_progress_state(QueueRunState::Running, true, false, fraction),
-                ProgressState::Active {
-                    label: "Processing queue",
-                    fraction
-                }
-            );
-            assert_eq!(
-                queue_progress_state(QueueRunState::Stopped, true, true, fraction),
-                ProgressState::Active {
-                    label: "Cancelling queue job",
-                    fraction
-                }
-            );
-        }
-        assert_eq!(
-            queue_progress_state(QueueRunState::Running, true, false, Some(1.)),
-            ProgressState::Active {
-                label: "Finalizing queue job",
-                fraction: None
-            }
-        );
-        assert_eq!(
-            queue_progress_state(QueueRunState::Stopped, false, false, None),
-            ProgressState::Idle
-        );
-    }
 }

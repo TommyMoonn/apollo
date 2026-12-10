@@ -94,8 +94,8 @@ impl ApolloRoot {
             && self.bulk_edit_confirmation.is_none()
             && self.settings_ui.theme_remove_id.is_none()
             && self.settings_ui.shortcut_edit.is_none()
-            && self.queue_confirmation.is_none()
-            && self.queue_removal.is_none()
+            && !self.queue_ui.has_confirmation()
+            && !self.queue_ui.has_removal()
             && !self.intake.is_pending()
     }
 
@@ -176,8 +176,8 @@ impl ApolloRoot {
             // as an activation. Enter remains available for actions.
             if self.lifecycle.exit == ExitState::Open
                 && self.bulk_edit_confirmation.is_none()
-                && self.queue_confirmation.is_none()
-                && self.queue_removal.is_none()
+                && !self.queue_ui.has_confirmation()
+                && !self.queue_ui.has_removal()
                 && self.settings_ui.theme_remove_id.is_none()
                 && matches!(
                     self.settings_ui.shortcut_edit,
@@ -210,8 +210,8 @@ impl ApolloRoot {
     ) {
         if self.lifecycle.exit == ExitState::Confirming
             || self.bulk_edit_confirmation.is_some()
-            || self.queue_confirmation.is_some()
-            || self.queue_removal.is_some()
+            || self.queue_ui.has_confirmation()
+            || self.queue_ui.has_removal()
             || self.settings_ui.theme_remove_id.is_some()
         {
             if event.keystroke.key == "escape" {
@@ -219,7 +219,7 @@ impl ApolloRoot {
                     self.resolve_bulk_edit_confirmation(false, window, cx);
                 } else if self.lifecycle.exit == ExitState::Confirming {
                     self.dismiss_close(window, cx);
-                } else if self.queue_removal.is_some() {
+                } else if self.queue_ui.has_removal() {
                     self.resolve_queue_removal(false, window, cx);
                 } else if self.settings_ui.theme_remove_id.is_some() {
                     self.resolve_theme_removal(false, window, cx);
