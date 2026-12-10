@@ -162,7 +162,9 @@ function Get-LocalReleaseCandidate([string]$ProjectRoot, [string]$Commit, [strin
     $root = Resolve-RepositoryRoot $ProjectRoot
     Assert-CandidateCheckout $root $Commit $Repository
     Assert-CandidateTrackedFiles $root $Commit @('Cargo.toml', 'Cargo.lock') -CheckWorktree
-    $current = (Invoke-ReleaseValidation -ProjectRoot $root).Version
+    $metadata = Invoke-ReleaseValidation -ProjectRoot $root
+    Assert-CandidateTrackedFiles $root $Commit $metadata.Manifest.ManifestPaths -CheckWorktree
+    $current = $metadata.Version
     $parent = (Read-CandidateGit $root @('rev-parse', '--verify', "$Commit^1")).Trim()
     if ($parent -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Candidate first parent is invalid.' }
     Assert-CandidateTrackedFiles $root $parent @('Cargo.toml')

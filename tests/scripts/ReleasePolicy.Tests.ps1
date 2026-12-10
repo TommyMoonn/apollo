@@ -135,34 +135,34 @@ fixture-dep = { path = "dep" }
         $history = Join-Path $fixture 'candidate-history'
         $null = New-Item -ItemType Directory -Path $history, (Join-Path $history 'release-notes') -Force
         $identity = 'apollo-release-fixture/apollo'
-        $state = @{ calls = 0; exact = $null; records = @(); fail = $false; malformed = $false; listFailure = $false; invalidList = $false; gitFailure = $false }
+        $candidateFixtureState = @{ calls = 0; exact = $null; records = @(); fail = $false; malformed = $false; listFailure = $false; invalidList = $false; gitFailure = $false }
         function GitFixture([string[]]$Arguments) {
             (Invoke-RepositoryGit -ProjectRoot $history -Arguments $Arguments).StdOut.Trim()
         }
         function Read-CandidateGit([string]$ProjectRoot, [string[]]$Arguments) {
             if ($Arguments[0] -ceq 'ls-remote') {
-                $remotePath = if ($state.gitFailure) { Join-Path $history "missing-remote.git" } else { $history }
+                $remotePath = if ($candidateFixtureState.gitFailure) { Join-Path $history "missing-remote.git" } else { $history }
                 $Arguments = @($Arguments[0], $Arguments[1], $remotePath) + $Arguments[3..($Arguments.Count - 1)]
             }
             (Invoke-RepositoryGit -ProjectRoot $ProjectRoot -Arguments (@('--no-optional-locks', '--no-replace-objects') + $Arguments)).StdOut
         }
         function gh {
-            $state.calls++
+            $candidateFixtureState.calls++
             $global:LASTEXITCODE = 0
             if ($args[0] -cne 'api' -or $args[1] -cne '--hostname' -or $args[2] -cne 'github.com') {
                 throw 'Unexpected GitHub command in read-only fixture.'
             }
-            if ($state.fail) { $global:LASTEXITCODE = 1; 'HTTP 401'; return }
+            if ($candidateFixtureState.fail) { $global:LASTEXITCODE = 1; 'HTTP 401'; return }
             if ($args[3] -ceq 'graphql' -and $args -ccontains '--method' -and $args -ccontains 'POST' -and
                 $args -ccontains 'tag=v0.10.0' -and @($args | Where-Object { $_ -clike 'query=query(*' }).Count -eq 1) {
-                if ($state.malformed) { '{'; return }
-                @{ data = @{ repository = @{ nameWithOwner = $identity; release = $state.exact } } } | ConvertTo-Json -Depth 8 -Compress
+                if ($candidateFixtureState.malformed) { '{'; return }
+                @{ data = @{ repository = @{ nameWithOwner = $identity; release = $candidateFixtureState.exact } } } | ConvertTo-Json -Depth 8 -Compress
             }
             elseif ($args -ccontains 'GET' -and $args -ccontains '--paginate' -and $args -ccontains '--slurp' -and
                 $args -ccontains "repos/$identity/releases?per_page=100") {
-                if ($state.listFailure) { $global:LASTEXITCODE = 1; 'HTTP 403'; return }
-                if ($state.invalidList) { '{}'; return }
-                ConvertTo-Json -InputObject (,@($state.records)) -Depth 8 -Compress
+                if ($candidateFixtureState.listFailure) { $global:LASTEXITCODE = 1; 'HTTP 403'; return }
+                if ($candidateFixtureState.invalidList) { '{}'; return }
+                ConvertTo-Json -InputObject (,@($candidateFixtureState.records)) -Depth 8 -Compress
             }
             else { throw 'Unexpected GitHub operation; no writes are permitted in this fixture.' }
         }
@@ -199,7 +199,7 @@ fixture-dep = { path = "dep" }
             Assert-Check (-not $result.candidate -and $result.version -ceq '0.9.0' -and $result.sha -ceq $ordinary -and $result.reason) 'Ordinary commit was not skipped.'
             $lines = Get-Content -LiteralPath $outputPath
             Assert-Check (($lines -join "`n") -ceq "candidate=false`nversion=0.9.0`nsha=$ordinary`nreason=$($result.reason)") 'Noncandidate machine outputs differ from JSON.'
-            Assert-Check ($state.calls -eq 0) 'Unchanged version contacted GitHub.'
+            Assert-Check ($candidateFixtureState.calls -eq 0) 'Unchanged version contacted GitHub.'
         } finally { $env:GITHUB_OUTPUT = $oldOutput }
         Assert-Rejected { Find-ReleaseCandidate $history $rootCommit $identity } 'wrong checkout SHA'
         Assert-Rejected { Find-ReleaseCandidate $history 'abc' $identity } 'short SHA'
@@ -238,61 +238,67 @@ fixture-dep = { path = "dep" }
         Assert-Check ((& $detect).candidate) 'Matching lightweight tag was rejected.'
         $null = GitFixture @('tag', '-d', 'v0.10.0')
         $null = GitFixture @('tag', '-a', 'v0.10.0', '-m', 'fixture tag', $sha)
-        $state.exact = @{ databaseId = 42; isDraft = $true }
+        $candidateFixtureState.exact = @{ databaseId = 42; isDraft = $true }
         $record = @{ id = 42; draft = $true; tag_name = 'untagged-aabb'; name = 'Apollo v0.10.0'; target_commitish = $sha }
-        $state.records = @($record)
+        $candidateFixtureState.records = @($record)
         Assert-Check ((& $detect).candidate) 'Matching annotated tag and pending draft were rejected.'
-        $state.records = @($record, @{ id = 43; draft = $true; tag_name = 'untagged-bbcc'; name = 'Apollo v0.10.0'; target_commitish = $sha })
+        $candidateFixtureState.records = @($record, @{ id = 43; draft = $true; tag_name = 'untagged-bbcc'; name = 'Apollo v0.10.0'; target_commitish = $sha })
         Assert-Rejected $detect 'ambiguous draft'
-        $state.records = @($record)
+        $candidateFixtureState.records = @($record)
         $record.target_commitish = $ordinary
         Assert-Rejected $detect 'conflicting draft commit'
         $record.target_commitish = $sha
-        $state.exact = $null
+        $candidateFixtureState.exact = $null
         Assert-Rejected $detect 'unresolved draft'
-        $state.exact = @{ databaseId = 42; isDraft = $false }
+        $candidateFixtureState.exact = @{ databaseId = 42; isDraft = $false }
         $record.draft = $false
         $record.tag_name = 'v0.10.0'
         Assert-Check ((& $detect).candidate) 'Matching published release replay was rejected.'
         $null = GitFixture @('tag', '-d', 'v0.10.0')
         Assert-Rejected $detect 'release without matching tag'
-        $state.exact = $null
-        $state.records = @()
-        $state.fail = $true
+        $candidateFixtureState.exact = $null
+        $candidateFixtureState.records = @()
+        $candidateFixtureState.fail = $true
         Assert-Rejected $detect 'authentication failure'
-        $state.fail = $false
-        $state.malformed = $true
+        $candidateFixtureState.fail = $false
+        $candidateFixtureState.malformed = $true
         Assert-Rejected $detect 'malformed GitHub JSON'
-        $state.malformed = $false
-        $state.listFailure = $true
+        $candidateFixtureState.malformed = $false
+        $candidateFixtureState.listFailure = $true
         Assert-Rejected $detect 'failed release enumeration'
-        $state.listFailure = $false
-        $state.invalidList = $true
+        $candidateFixtureState.listFailure = $false
+        $candidateFixtureState.invalidList = $true
         Assert-Rejected $detect 'malformed release list'
-        $state.invalidList = $false
-        $state.gitFailure = $true
+        $candidateFixtureState.invalidList = $false
+        $candidateFixtureState.gitFailure = $true
         Assert-Rejected $detect 'failed Git tag lookup'
-        $state.gitFailure = $false
+        $candidateFixtureState.gitFailure = $false
         Assert-Check ((& $detect).candidate) 'Confirmed missing tag and release were rejected.'
         # Exercise the actual publisher with a real checkout, ZIP, checksums and provenance.
         # Replace only GitHub transport and native PE inspection for the synthetic executable.
         & {
-            $version = '0.10.0'
-            $tag = "v$version"
-            $body = Read-CandidateGit $history @('show', "${sha}:release-notes/$tag.md")
-            $artifacts = Join-Path $fixture 'publisher-artifacts'
+            # Mock functions run in the caller's dynamic scope. Keep expected values and
+            # remote state distinct from production parameters (especially $Body).
+            $publisherFixtureSha = $sha
+            $publisherFixtureRepository = $identity
+            $publisherFixturePreviousSha = $ordinary
+            $publisherFixtureHistory = $history
+            $publisherFixtureVersion = '0.10.0'
+            $publisherFixtureTag = "v$publisherFixtureVersion"
+            $publisherFixtureNote = Read-CandidateGit $publisherFixtureHistory @('show', "${publisherFixtureSha}:release-notes/$publisherFixtureTag.md")
+            $publisherFixtureArtifacts = Join-Path $fixture 'publisher-artifacts'
             $payloadDirectory = Join-Path $fixture 'publisher-payload'
-            $remoteDirectory = Join-Path $fixture 'publisher-remote'
-            foreach ($dir in @($artifacts, $payloadDirectory, $remoteDirectory)) { [void][IO.Directory]::CreateDirectory($dir) }
-            $mediaPath = Join-Path $history 'distribution/media-tools.json'
+            $publisherFixtureRemoteDirectory = Join-Path $fixture 'publisher-remote'
+            foreach ($dir in @($publisherFixtureArtifacts, $payloadDirectory, $publisherFixtureRemoteDirectory)) { [void][IO.Directory]::CreateDirectory($dir) }
+            $mediaPath = Join-Path $publisherFixtureHistory 'distribution/media-tools.json'
             $manifest = Read-MediaToolsManifest $mediaPath
             $sources = [ordered]@{}
             foreach ($name in (Get-WindowsPayloadPaths $manifest)) {
                 $path = Join-Path $payloadDirectory $name
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
                 switch -CaseSensitive ($name) {
-                    'LICENSE' { Copy-Item -LiteralPath (Join-Path $history $name) -Destination $path }
-                    'THIRD_PARTY_NOTICES.md' { Copy-Item -LiteralPath (Join-Path $history $name) -Destination $path }
+                    'LICENSE' { Copy-Item -LiteralPath (Join-Path $publisherFixtureHistory $name) -Destination $path }
+                    'THIRD_PARTY_NOTICES.md' { Copy-Item -LiteralPath (Join-Path $publisherFixtureHistory $name) -Destination $path }
                     'licenses/ffmpeg/media-tools.json' { Copy-Item -LiteralPath $mediaPath -Destination $path }
                     default { [IO.File]::WriteAllText($path, "synthetic payload: $name") }
                 }
@@ -301,212 +307,216 @@ fixture-dep = { path = "dep" }
             function Assert-ApolloResourceVersion([string]$Path, [string]$Version) {
                 Assert-Check ($Version -ceq '0.10.0' -and [IO.File]::ReadAllText($Path) -ceq 'synthetic payload: Apollo.exe') 'Wrong synthetic executable supplied to resource inspection.'
             }
-            New-WindowsReleaseZip -ZipPath (Join-Path $artifacts 'Apollo-windows-x64.zip') -PayloadSources $sources
-            [IO.File]::WriteAllText((Join-Path $artifacts 'Apollo-Setup-x64.exe'), 'synthetic installer')
+            New-WindowsReleaseZip -ZipPath (Join-Path $publisherFixtureArtifacts 'Apollo-windows-x64.zip') -PayloadSources $sources
+            [IO.File]::WriteAllText((Join-Path $publisherFixtureArtifacts 'Apollo-Setup-x64.exe'), 'synthetic installer')
             $payloadRecords = [ordered]@{}
             foreach ($name in $sources.Keys) { $payloadRecords[$name] = Get-ReleaseFileRecord $sources[$name] }
             $assetRecords = [ordered]@{}
-            foreach ($name in @('Apollo-Setup-x64.exe','Apollo-windows-x64.zip')) { $assetRecords[$name] = Get-ReleaseFileRecord (Join-Path $artifacts $name) }
-            $sumPath = Join-Path $artifacts 'SHA256SUMS.txt'
+            foreach ($name in @('Apollo-Setup-x64.exe','Apollo-windows-x64.zip')) { $assetRecords[$name] = Get-ReleaseFileRecord (Join-Path $publisherFixtureArtifacts $name) }
+            $sumPath = Join-Path $publisherFixtureArtifacts 'SHA256SUMS.txt'
             $sums = (($assetRecords.Keys | ForEach-Object { "$($assetRecords[$_].sha256)  $_" }) -join "`n") + "`n"
             [IO.File]::WriteAllText($sumPath, $sums)
             $assetRecords['SHA256SUMS.txt'] = Get-ReleaseFileRecord $sumPath
-            $provenancePath = Join-Path $artifacts 'release-provenance.json'
+            $provenancePath = Join-Path $publisherFixtureArtifacts 'release-provenance.json'
             $provenance = [ordered]@{
-                schemaVersion = 1; candidateSha = $sha; version = $version
-                target = 'x86_64-pc-windows-msvc'; rustVersion = Get-ReleaseRustPin $history; nsisVersion = '3.11'
+                schemaVersion = 1; candidateSha = $publisherFixtureSha; version = $publisherFixtureVersion
+                target = 'x86_64-pc-windows-msvc'; rustVersion = Get-ReleaseRustPin $publisherFixtureHistory; nsisVersion = '3.11'
                 mediaArchive = [ordered]@{ filename = $manifest.archive.filename; url = $manifest.archive.url; sha256 = $manifest.archive.sha256; buildIdentity = $manifest.buildIdentity }
                 assets = $assetRecords; payload = $payloadRecords
             }
             $json = ConvertTo-Json -InputObject $provenance -Depth 8
             [IO.File]::WriteAllText($provenancePath, $json)
-            $remote = @{ release = $null; other = @(); mode = ''; writes = [Collections.Generic.List[string]]::new(); nextAsset = 100; downloads = 0 }
+            $publisherFixtureRemote = @{ release = $null; other = @(); mode = ''; writes = [Collections.Generic.List[string]]::new(); nextAsset = 100; downloads = 0 }
             function Reset-PublisherFixture {
-                if ((GitFixture @('tag','--list',$tag)) -ceq $tag) { $null = GitFixture @('tag','-d',$tag) }
-                $remote.release = $null; $remote.other = @(); $remote.mode = ''
-                $remote.writes.Clear(); $remote.downloads = 0
+                if ((GitFixture @('tag','--list',$publisherFixtureTag)) -ceq $publisherFixtureTag) { $null = GitFixture @('tag','-d',$publisherFixtureTag) }
+                $publisherFixtureRemote.release = $null; $publisherFixtureRemote.other = @(); $publisherFixtureRemote.mode = ''
+                $publisherFixtureRemote.writes.Clear(); $publisherFixtureRemote.downloads = 0
             }
             function New-PublisherDraft {
-                return @{ id = 42; draft = $true; prerelease = $false; tag_name = 'untagged-aabb'; name = "Apollo $tag"; body = $body; target_commitish = $sha; assets = @() }
+                return @{ id = 42; draft = $true; prerelease = $false; tag_name = 'untagged-aabb'; name = "Apollo $publisherFixtureTag"; body = $publisherFixtureNote; target_commitish = $publisherFixtureSha; assets = @() }
             }
             function Add-RemoteFixtureAsset([string]$Path) {
                 $name = [IO.Path]::GetFileName($Path)
-                if (@($remote.release.assets | Where-Object { $_.name -ceq $name }).Count) { throw 'Fixture refuses replacement.' }
-                $id = $remote.nextAsset
-                $remote.nextAsset++
-                $destination = Join-Path $remoteDirectory "$id.bin"
+                if (@($publisherFixtureRemote.release.assets | Where-Object { $_.name -ceq $name }).Count) { throw 'Fixture refuses replacement.' }
+                $id = $publisherFixtureRemote.nextAsset
+                $publisherFixtureRemote.nextAsset++
+                $destination = Join-Path $publisherFixtureRemoteDirectory "$id.bin"
                 Copy-Item -LiteralPath $Path -Destination $destination
                 $record = Get-ReleaseFileRecord $destination
-                $remote.release.assets += @{ id = $id; name = $name; size = $record.size; digest = "sha256:$($record.sha256)"; state = 'uploaded' }
+                $publisherFixtureRemote.release.assets += @{ id = $id; name = $name; size = $record.size; digest = "sha256:$($record.sha256)"; state = 'uploaded' }
             }
             function Invoke-CandidateGitHub([string[]]$Arguments) {
-                if ($remote.mode -ceq 'api-error') { throw 'Fixture API unavailable.' }
+                if ($publisherFixtureRemote.mode -ceq 'api-error') { throw 'Fixture API unavailable.' }
                 if ($Arguments[0] -ceq 'graphql') {
-                    $exact = if ($null -ne $remote.release) { @{ databaseId = $remote.release.id; isDraft = $remote.release.draft } } else { $null }
-                    return (ConvertTo-Json -InputObject @{ data = @{ repository = @{ nameWithOwner = $identity; release = $exact } } } -Depth 8 -Compress)
+                    $exact = if ($null -ne $publisherFixtureRemote.release) { @{ databaseId = $publisherFixtureRemote.release.id; isDraft = $publisherFixtureRemote.release.draft } } else { $null }
+                    return (ConvertTo-Json -InputObject @{ data = @{ repository = @{ nameWithOwner = $publisherFixtureRepository; release = $exact } } } -Depth 8 -Compress)
                 }
-                if ($Arguments -ccontains '--slurp' -and $Arguments -ccontains "repos/$identity/releases?per_page=100") {
-                    if ($remote.mode -ceq 'bad-list') { return '{}' }
-                    $records = @($remote.other)
-                    if ($null -ne $remote.release) { $records += $remote.release }
+                if ($Arguments -ccontains '--slurp' -and $Arguments -ccontains "repos/$publisherFixtureRepository/releases?per_page=100") {
+                    if ($publisherFixtureRemote.mode -ceq 'bad-list') { return '{}' }
+                    $records = @($publisherFixtureRemote.other)
+                    if ($null -ne $publisherFixtureRemote.release) { $records += $publisherFixtureRemote.release }
                     return (ConvertTo-Json -InputObject (,@($records)) -Depth 12 -Compress)
                 }
                 # All mutation payloads come from the actual script's temporary JSON input.
                 if ($Arguments.Count -ne 5 -or $Arguments[1] -cne '--method' -or $Arguments[3] -cne '--input') { throw 'Unexpected GitHub request in publication fixture.' }
                 $request = Get-Content -Raw -LiteralPath $Arguments[4] | ConvertFrom-Json -AsHashtable
                 switch -CaseSensitive ("$($Arguments[2]) $($Arguments[0])") {
-                    "POST repos/$identity/git/refs" {
-                        Assert-Check ($request.ref -ceq "refs/tags/$tag" -and $request.sha -ceq $sha) 'Incorrect tag mutation.'
-                        $remote.writes.Add('tag')
-                        if ($remote.mode -ceq 'tag-before') { throw 'Tag request failed before creation.' }
-                        $null = GitFixture @('tag',$tag,$sha)
-                        if ($remote.mode -ceq 'tag-after') { throw 'Tag response lost.' }
+                    "POST repos/$publisherFixtureRepository/git/refs" {
+                        Assert-Check ($request.ref -ceq "refs/tags/$publisherFixtureTag" -and $request.sha -ceq $publisherFixtureSha) 'Incorrect tag mutation.'
+                        $publisherFixtureRemote.writes.Add('tag')
+                        if ($publisherFixtureRemote.mode -ceq 'tag-before') { throw 'Tag request failed before creation.' }
+                        $null = GitFixture @('tag',$publisherFixtureTag,$publisherFixtureSha)
+                        if ($publisherFixtureRemote.mode -ceq 'tag-after') { throw 'Tag response lost.' }
                     }
-                    "POST repos/$identity/releases" {
-                        Assert-Check ($request.tag_name -ceq $tag -and $request.target_commitish -ceq $sha -and $request.draft -eq $true -and $request.body -ceq $body -and $request.name -ceq "Apollo $tag") 'Incorrect draft mutation.'
-                        Assert-Check ($null -eq $remote.release) 'Duplicate draft creation.'
-                        $remote.writes.Add('draft')
-                        $remote.release = New-PublisherDraft
-                        if ($remote.mode -ceq 'draft-after') { throw 'Draft response lost.' }
-                        return (ConvertTo-Json -InputObject $remote.release -Depth 8 -Compress)
+                    "POST repos/$publisherFixtureRepository/releases" {
+                        Assert-Check ($request.tag_name -ceq $publisherFixtureTag) 'Incorrect draft tag.'
+                        Assert-Check ($request.target_commitish -ceq $publisherFixtureSha) 'Incorrect draft target commit.'
+                        Assert-Check ($request.draft -is [bool] -and $request.draft -and $request.prerelease -is [bool] -and -not $request.prerelease) 'Incorrect draft or prerelease status.'
+                        Assert-Check ($request.body -is [string] -and $request.body -ceq $publisherFixtureNote) 'Incorrect draft release-note body.'
+                        Assert-Check ($request.name -ceq "Apollo $publisherFixtureTag") 'Incorrect draft title.'
+                        Assert-Check ($null -eq $publisherFixtureRemote.release) 'Duplicate draft creation.'
+                        $publisherFixtureRemote.writes.Add('draft')
+                        $publisherFixtureRemote.release = New-PublisherDraft
+                        if ($publisherFixtureRemote.mode -ceq 'draft-after') { throw 'Draft response lost.' }
+                        return (ConvertTo-Json -InputObject $publisherFixtureRemote.release -Depth 8 -Compress)
                     }
-                    "PATCH repos/$identity/releases/42" {
-                        Assert-Check ($remote.release.draft -and $request.draft -eq $false -and $request.tag_name -ceq $tag -and $remote.release.assets.Count -eq 3) 'Unsafe publication mutation.'
-                        $remote.writes.Add('publish')
-                        $remote.release.draft = $false; $remote.release.tag_name = $tag
-                        if ($remote.mode -ceq 'publish-after') { throw 'Publication response lost.' }
-                        return (ConvertTo-Json -InputObject $remote.release -Depth 8 -Compress)
+                    "PATCH repos/$publisherFixtureRepository/releases/42" {
+                        Assert-Check ($publisherFixtureRemote.release.draft -and $request.draft -eq $false -and $request.tag_name -ceq $publisherFixtureTag -and $publisherFixtureRemote.release.assets.Count -eq 3) 'Unsafe publication mutation.'
+                        $publisherFixtureRemote.writes.Add('publish')
+                        $publisherFixtureRemote.release.draft = $false; $publisherFixtureRemote.release.tag_name = $publisherFixtureTag
+                        if ($publisherFixtureRemote.mode -ceq 'publish-after') { throw 'Publication response lost.' }
+                        return (ConvertTo-Json -InputObject $publisherFixtureRemote.release -Depth 8 -Compress)
                     }
                     default { throw 'Unexpected/destructive mutation in publication fixture.' }
                 }
                 return '{}'
             }
             function Send-PublicationAsset([string]$Repository, [long]$ReleaseId, [string]$Path) {
-                Assert-Check ($Repository -ceq $identity -and $ReleaseId -eq 42 -and $remote.release.draft) 'Wrong upload destination.'
-                $remote.writes.Add("upload:$([IO.Path]::GetFileName($Path))")
-                if ($remote.mode -ceq 'upload-before') { throw 'Upload failed before creation.' }
+                Assert-Check ($Repository -ceq $publisherFixtureRepository -and $ReleaseId -eq 42 -and $publisherFixtureRemote.release.draft) 'Wrong upload destination.'
+                $publisherFixtureRemote.writes.Add("upload:$([IO.Path]::GetFileName($Path))")
+                if ($publisherFixtureRemote.mode -ceq 'upload-before') { throw 'Upload failed before creation.' }
                 Add-RemoteFixtureAsset $Path
-                if ($remote.mode -ceq 'upload-after') { throw 'Upload response lost.' }
-                if ($remote.mode -ceq 'bad-upload') { $remote.release.assets[-1].digest = 'sha256:wrong' }
-                if ($remote.mode -ceq 'moved-tag') {
+                if ($publisherFixtureRemote.mode -ceq 'upload-after') { throw 'Upload response lost.' }
+                if ($publisherFixtureRemote.mode -ceq 'bad-upload') { $publisherFixtureRemote.release.assets[-1].digest = 'sha256:wrong' }
+                if ($publisherFixtureRemote.mode -ceq 'moved-tag') {
                     # Simulate an external writer; the publisher must not repair the tag.
-                    $null = GitFixture @('tag','-f',$tag,$ordinary)
+                    $null = GitFixture @('tag','-f',$publisherFixtureTag,$publisherFixturePreviousSha)
                 }
             }
             function Get-PublicationAssetDigest([string]$Repository, [long]$AssetId) {
-                Assert-Check ($Repository -ceq $identity) 'Wrong download repository.'
-                $remote.downloads++
-                return Get-ReleaseFileRecord (Join-Path $remoteDirectory "$AssetId.bin")
+                Assert-Check ($Repository -ceq $publisherFixtureRepository) 'Wrong download repository.'
+                $publisherFixtureRemote.downloads++
+                return Get-ReleaseFileRecord (Join-Path $publisherFixtureRemoteDirectory "$AssetId.bin")
             }
-            $publish = { Invoke-ReleasePublication $history $sha $version $identity $artifacts }
+            $publish = { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixtureSha $publisherFixtureVersion $publisherFixtureRepository $publisherFixtureArtifacts }
             function Assert-PublisherNoWrites([scriptblock]$Action, [string]$Case) {
-                $before = $remote.writes.Count
+                $before = $publisherFixtureRemote.writes.Count
                 Assert-Rejected $Action $Case
-                Assert-Check ($remote.writes.Count -eq $before) "$Case attempted a remote write."
+                Assert-Check ($publisherFixtureRemote.writes.Count -eq $before) "$Case attempted a remote write."
             }
             function Assert-PublisherComplete {
-                Assert-Check ($null -ne $remote.release -and -not $remote.release.draft -and $remote.release.assets.Count -eq 3 -and (GitFixture @('rev-list','-n','1',$tag)) -ceq $sha) 'Expected a complete published release at the candidate commit.'
+                Assert-Check ($null -ne $publisherFixtureRemote.release -and -not $publisherFixtureRemote.release.draft -and $publisherFixtureRemote.release.assets.Count -eq 3 -and (GitFixture @('rev-list','-n','1',$publisherFixtureTag)) -ceq $publisherFixtureSha) 'Expected a complete published release at the candidate commit.'
             }
 
             Reset-PublisherFixture
-            Assert-PublisherNoWrites { Invoke-ReleasePublication $history $ordinary $version $identity $artifacts } 'wrong SHA'
-            Assert-PublisherNoWrites { Invoke-ReleasePublication $history $sha '0.10.1' $identity $artifacts } 'wrong version'
-            $null = GitFixture @('checkout','--detach',$ordinary)
-            Assert-PublisherNoWrites { Invoke-ReleasePublication $history $ordinary '0.9.0' $identity $artifacts } 'unchanged version'
+            Assert-PublisherNoWrites { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixturePreviousSha $publisherFixtureVersion $publisherFixtureRepository $publisherFixtureArtifacts } 'wrong SHA'
+            Assert-PublisherNoWrites { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixtureSha '0.10.1' $publisherFixtureRepository $publisherFixtureArtifacts } 'wrong version'
+            $null = GitFixture @('checkout','--detach',$publisherFixturePreviousSha)
+            Assert-PublisherNoWrites { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixturePreviousSha '0.9.0' $publisherFixtureRepository $publisherFixtureArtifacts } 'unchanged version'
             $null = GitFixture @('checkout','main')
             [IO.File]::WriteAllText($sumPath, 'bad checksum')
             Assert-PublisherNoWrites $publish 'invalid checksums'
             [IO.File]::WriteAllText($sumPath, $sums)
-            [IO.File]::WriteAllText($provenancePath, $json.Replace($sha,$ordinary))
+            [IO.File]::WriteAllText($provenancePath, $json.Replace($publisherFixtureSha,$publisherFixturePreviousSha))
             Assert-PublisherNoWrites $publish 'wrong provenance SHA'
             [IO.File]::WriteAllText($provenancePath, $json)
-            $null = GitFixture @('tag',$tag,$ordinary)
+            $null = GitFixture @('tag',$publisherFixtureTag,$publisherFixturePreviousSha)
             Assert-PublisherNoWrites $publish 'conflicting tag'
             Reset-PublisherFixture
             foreach ($mode in @('api-error','bad-list')) {
-                $remote.mode = $mode
+                $publisherFixtureRemote.mode = $mode
                 Assert-PublisherNoWrites $publish $mode
             }
             Reset-PublisherFixture
-            $remote.other = @(@{ id = 77; draft = $false; prerelease = $false; tag_name = 'v0.11.0'; name = 'Apollo v0.11.0'; target_commitish = $ordinary })
+            $publisherFixtureRemote.other = @(@{ id = 77; draft = $false; prerelease = $false; tag_name = 'v0.11.0'; name = 'Apollo v0.11.0'; target_commitish = $publisherFixturePreviousSha })
             Assert-PublisherNoWrites $publish 'higher stable version already published'
 
             foreach ($mode in @('', 'tag-after', 'draft-after')) {
                 Reset-PublisherFixture
-                $remote.mode = $mode
+                $publisherFixtureRemote.mode = $mode
                 & $publish
                 Assert-PublisherComplete
-                Assert-Check ($remote.writes.Count -eq 6) 'Expected only tag, draft, three assets and publication.'
-                $remote.writes.Clear()
+                Assert-Check ($publisherFixtureRemote.writes.Count -eq 6) 'Expected only tag, draft, three assets and publication.'
+                $publisherFixtureRemote.writes.Clear()
                 & $publish
-                Assert-Check ($remote.writes.Count -eq 0) 'Matching published replay performed writes.'
+                Assert-Check ($publisherFixtureRemote.writes.Count -eq 0) 'Matching published replay performed writes.'
             }
             # Even if a newer release exists, a byte-identical published replay is a no-op.
-            $remote.other = @(@{ id = 77; draft = $false; prerelease = $false; tag_name = 'v0.11.0'; name = 'Apollo v0.11.0'; target_commitish = $ordinary })
+            $publisherFixtureRemote.other = @(@{ id = 77; draft = $false; prerelease = $false; tag_name = 'v0.11.0'; name = 'Apollo v0.11.0'; target_commitish = $publisherFixturePreviousSha })
             & $publish
-            Assert-Check ($remote.writes.Count -eq 0) 'Older matching published replay wrote remote state.'
-            $remote.release.body += 'untracked change'
+            Assert-Check ($publisherFixtureRemote.writes.Count -eq 0) 'Older matching published replay wrote remote state.'
+            $publisherFixtureRemote.release.body += 'untracked change'
             Assert-PublisherNoWrites $publish 'conflicting published body'
-            $remote.release.body = $body
-            $remote.release.assets[0].digest = 'sha256:wrong'
+            $publisherFixtureRemote.release.body = $publisherFixtureNote
+            $publisherFixtureRemote.release.assets[0].digest = 'sha256:wrong'
             Assert-PublisherNoWrites $publish 'conflicting published asset'
 
             Reset-PublisherFixture
-            $remote.mode = 'tag-before'
+            $publisherFixtureRemote.mode = 'tag-before'
             Assert-Rejected $publish 'interrupted tag creation before write'
-            Assert-Check ($null -eq $remote.release -and $remote.writes.Count -eq 1) 'Failed tag creation continued to draft creation.'
-            $remote.mode = ''
+            Assert-Check ($null -eq $publisherFixtureRemote.release -and $publisherFixtureRemote.writes.Count -eq 1) 'Failed tag creation continued to draft creation.'
+            $publisherFixtureRemote.mode = ''
             & $publish
             Assert-PublisherComplete
 
             foreach ($mode in @('upload-before','upload-after','publish-after')) {
                 Reset-PublisherFixture
-                $remote.mode = $mode
+                $publisherFixtureRemote.mode = $mode
                 Assert-Rejected $publish $mode
-                Assert-Check ($null -ne $remote.release) 'Interrupted operation discarded the release.'
-                $priorAssets = @($remote.release.assets | ForEach-Object { $_.id })
-                $remote.mode = ''; $remote.writes.Clear()
+                Assert-Check ($null -ne $publisherFixtureRemote.release) 'Interrupted operation discarded the release.'
+                $priorAssets = @($publisherFixtureRemote.release.assets | ForEach-Object { $_.id })
+                $publisherFixtureRemote.mode = ''; $publisherFixtureRemote.writes.Clear()
                 & $publish
                 Assert-PublisherComplete
-                foreach ($id in $priorAssets) { Assert-Check ($id -in @($remote.release.assets | ForEach-Object { $_.id })) 'Retry replaced an existing asset.' }
-                if ($mode -ceq 'publish-after') { Assert-Check ($remote.writes.Count -eq 0) 'Lost publication response caused further writes.' }
+                foreach ($id in $priorAssets) { Assert-Check ($id -in @($publisherFixtureRemote.release.assets | ForEach-Object { $_.id })) 'Retry replaced an existing asset.' }
+                if ($mode -ceq 'publish-after') { Assert-Check ($publisherFixtureRemote.writes.Count -eq 0) 'Lost publication response caused further writes.' }
             }
 
             Reset-PublisherFixture
-            $remote.mode = 'moved-tag'
+            $publisherFixtureRemote.mode = 'moved-tag'
             Assert-Rejected $publish 'tag moved after upload'
-            Assert-Check ($remote.release.draft -and (GitFixture @('rev-list','-n','1',$tag)) -ceq $ordinary -and $remote.writes -cnotcontains 'publish') 'Publisher repaired a conflicting tag or published after the tag moved.'
-            $remote.mode = ''
+            Assert-Check ($publisherFixtureRemote.release.draft -and (GitFixture @('rev-list','-n','1',$publisherFixtureTag)) -ceq $publisherFixturePreviousSha -and $publisherFixtureRemote.writes -cnotcontains 'publish') 'Publisher repaired a conflicting tag or published after the tag moved.'
+            $publisherFixtureRemote.mode = ''
             Assert-PublisherNoWrites $publish 'stale tag on retry'
 
             Reset-PublisherFixture
-            $remote.mode = 'bad-upload'
+            $publisherFixtureRemote.mode = 'bad-upload'
             Assert-Rejected $publish 'uploaded digest failed verification'
-            Assert-Check ($remote.release.draft -and $remote.release.assets.Count -eq 1 -and $remote.writes -cnotcontains 'publish') 'Failed verification published a draft.'
-            $remote.mode = ''
+            Assert-Check ($publisherFixtureRemote.release.draft -and $publisherFixtureRemote.release.assets.Count -eq 1 -and $publisherFixtureRemote.writes -cnotcontains 'publish') 'Failed verification published a draft.'
+            $publisherFixtureRemote.mode = ''
             Assert-PublisherNoWrites $publish 'conflicting partial upload'
 
             Reset-PublisherFixture
-            $null = GitFixture @('tag','-a',$tag,'-m','fixture tag',$sha)
-            $remote.release = New-PublisherDraft
-            Add-RemoteFixtureAsset (Join-Path $artifacts 'Apollo-Setup-x64.exe')
-            $remote.release.assets[0].digest = $null
-            $remote.release.assets += @{ id = 999; name = 'unexpected.bin'; size = 1; state = 'uploaded'; digest = 'sha256:wrong' }
+            $null = GitFixture @('tag','-a',$publisherFixtureTag,'-m','fixture tag',$publisherFixtureSha)
+            $publisherFixtureRemote.release = New-PublisherDraft
+            Add-RemoteFixtureAsset (Join-Path $publisherFixtureArtifacts 'Apollo-Setup-x64.exe')
+            $publisherFixtureRemote.release.assets[0].digest = $null
+            $publisherFixtureRemote.release.assets += @{ id = 999; name = 'unexpected.bin'; size = 1; state = 'uploaded'; digest = 'sha256:wrong' }
             Assert-PublisherNoWrites $publish 'extra draft asset'
-            $remote.release.assets = @($remote.release.assets[0])
-            $remote.release.assets[0].state = 'starter'
+            $publisherFixtureRemote.release.assets = @($publisherFixtureRemote.release.assets[0])
+            $publisherFixtureRemote.release.assets[0].state = 'starter'
             Assert-PublisherNoWrites $publish 'incomplete starter asset'
-            $remote.release.assets[0].state = 'uploaded'
-            $remote.release.name = 'Wrong title'
+            $publisherFixtureRemote.release.assets[0].state = 'uploaded'
+            $publisherFixtureRemote.release.name = 'Wrong title'
             Assert-PublisherNoWrites $publish 'conflicting draft title'
-            $remote.release.name = "Apollo $tag"
-            $remote.other = @(@{ id = 88; draft = $true; prerelease = $false; tag_name = 'untagged-bbcc'; name = "Apollo $tag"; target_commitish = $sha })
+            $publisherFixtureRemote.release.name = "Apollo $publisherFixtureTag"
+            $publisherFixtureRemote.other = @(@{ id = 88; draft = $true; prerelease = $false; tag_name = 'untagged-bbcc'; name = "Apollo $publisherFixtureTag"; target_commitish = $publisherFixtureSha })
             Assert-PublisherNoWrites $publish 'ambiguous draft identity'
-            $remote.other = @()
+            $publisherFixtureRemote.other = @()
             & $publish
             Assert-PublisherComplete
-            Assert-Check ($remote.downloads -gt 0 -and $remote.writes.Count -eq 3 -and $remote.writes -cnotcontains 'upload:Apollo-Setup-x64.exe') 'Existing digest-less asset was not verified and reused.'
-            [IO.File]::WriteAllText((Join-Path $remoteDirectory "$($remote.release.assets[0].id).bin"), 'corrupt downloaded asset')
+            Assert-Check ($publisherFixtureRemote.downloads -gt 0 -and $publisherFixtureRemote.writes.Count -eq 3 -and $publisherFixtureRemote.writes -cnotcontains 'upload:Apollo-Setup-x64.exe') 'Existing digest-less asset was not verified and reused.'
+            [IO.File]::WriteAllText((Join-Path $publisherFixtureRemoteDirectory "$($publisherFixtureRemote.release.assets[0].id).bin"), 'corrupt downloaded asset')
             Assert-PublisherNoWrites $publish 'downloaded asset bytes do not match'
             Reset-PublisherFixture
             Write-Host 'PASS publisher state transitions, interrupted operations, asset reconciliation and no-write conflicts'
@@ -560,6 +570,175 @@ fixture-dep = { path = "dep" }
     Assert-Check ((& $hashes) -ceq $updatedHashes) 'Unexpected lock mutation did not restore both files.'
     Assert-Check (([IO.File]::ReadAllText($notePath) -ceq $note) -and ([IO.File]::ReadAllText($changelogPath) -ceq $changelog)) 'Version update modified release prose.'
     Write-Host 'PASS real Cargo version-only update, no-op and byte-for-byte rollback'
+    # A virtual workspace with a real local dependency and an unrelated registry
+    # record. Reuse Apollo's already-cached serde version, not a network fetch.
+    $workspaceRoot = Join-Path $fixture 'workspace'
+    $workspaceManifestPath = Join-Path $workspaceRoot 'Cargo.toml'
+    $workspaceLockPath = Join-Path $workspaceRoot 'Cargo.lock'
+    $apolloManifestPath = Join-Path $workspaceRoot 'crates/apollo/Cargo.toml'
+    $localManifestPath = Join-Path $workspaceRoot 'crates/serde/Cargo.toml'
+    foreach ($path in @('crates/apollo/src', 'crates/serde/src', 'release-notes')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $workspaceRoot $path))
+    }
+    $externalVersion = @(Get-CargoLockPackages ([IO.File]::ReadAllText((Join-Path $repo 'Cargo.lock'))) | Where-Object { $_.Name -ceq 'serde' -and $null -ne $_.Source })[0].Version
+    $workspaceManifest = @'
+[workspace]
+resolver = "3"
+members = [
+    "crates/apollo", # executable
+    "crates/serde",
+]
+default-members = ["crates/apollo"]
+
+[workspace.package]
+version = "1.2.3"
+edition = "2024"
+'@
+    $apolloManifest = @"
+[package]
+name = "apollo"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+local-serde = { package = "serde", path = "../serde" }
+serde = { version = "=$externalVersion", default-features = false }
+"@
+    $localManifest = @'
+[package]
+name = "serde"
+version = { workspace = true }
+edition.workspace = true
+'@
+    [IO.File]::WriteAllText($workspaceManifestPath, "$workspaceManifest`n")
+    [IO.File]::WriteAllText($apolloManifestPath, "$apolloManifest`n")
+    [IO.File]::WriteAllText($localManifestPath, "$localManifest`n")
+    [IO.File]::WriteAllText((Join-Path $workspaceRoot 'crates/apollo/src/main.rs'), 'fn main() {}')
+    [IO.File]::WriteAllText((Join-Path $workspaceRoot 'crates/serde/src/lib.rs'), '')
+    & cargo generate-lockfile --offline --manifest-path $workspaceManifestPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the workspace fixture lockfile.' }
+    $workspaceLock = [IO.File]::ReadAllText($workspaceLockPath)
+    $workspaceManifest = [IO.File]::ReadAllText($workspaceManifestPath)
+    $apolloManifest = [IO.File]::ReadAllText($apolloManifestPath)
+    $localManifest = [IO.File]::ReadAllText($localManifestPath)
+    $workspaceHashes = { @(Get-FileHash -LiteralPath $workspaceManifestPath, $workspaceLockPath, $apolloManifestPath, $localManifestPath | ForEach-Object Hash) -join ':' }
+    $workspaceBefore = & $workspaceHashes
+    Assert-Check ((Invoke-ReleaseValidation -ProjectRoot $workspaceRoot).Version -ceq '1.2.3') 'Inherited workspace version was not recognized.'
+    Assert-Check ((& $workspaceHashes) -ceq $workspaceBefore) 'Workspace validation modified files.'
+    foreach ($invalidRoot in @(
+        ($workspaceManifest + "`n[package]`nname = `"apollo`"`nversion = `"1.2.3`"`n"),
+        ($workspaceManifest + "`n[workspace.package]`nversion = `"1.2.3`"`n"),
+        $workspaceManifest.Replace('"crates/serde",', '"crates/*",'),
+        $workspaceManifest.Replace('"crates/serde",', '"crates/apollo",'),
+        $workspaceManifest.Replace('"crates/serde",', '"crates/missing",'),
+        $workspaceManifest.Replace('version = "1.2.3"', "version = `"1.2.3`"`nversion = `"1.2.3`""),
+        $workspaceManifest.Replace('[workspace.package]', '[workspace."package"]')
+    )) {
+        [IO.File]::WriteAllText($workspaceManifestPath, $invalidRoot)
+        Assert-Rejected { Invoke-ReleaseValidation -ProjectRoot $workspaceRoot } 'invalid workspace root'
+    }
+    [IO.File]::WriteAllText($workspaceManifestPath, $workspaceManifest)
+    foreach ($invalidMember in @(
+        $localManifest.Replace('version = { workspace = true }', 'version = "1.2.3"'),
+        $localManifest.Replace('version = { workspace = true }', 'version = "9.9.9"'),
+        $localManifest.Replace('workspace = true }', 'workspace = false }'),
+        $localManifest.Replace('name = "serde"', 'name = "apollo"')
+    )) {
+        [IO.File]::WriteAllText($localManifestPath, $invalidMember)
+        Assert-Rejected { Invoke-ReleaseValidation -ProjectRoot $workspaceRoot } 'invalid member metadata'
+    }
+    [IO.File]::WriteAllText($localManifestPath, $localManifest)
+    foreach ($invalidLock in @(
+        [regex]::Replace($workspaceLock, '(?m)(name = "serde"\r?\nversion = )"1\.2\.3"', '${1}"1.2.4"'),
+        ($workspaceLock + "`n[[package]]`nname = `"serde`"`nversion = `"1.2.3`"`n"),
+        ($workspaceLock + "`n[[package]]`nname = `"undeclared`"`nversion = `"1.2.3`"`n")
+    )) {
+        [IO.File]::WriteAllText($workspaceLockPath, $invalidLock)
+        Assert-Rejected { Invoke-ReleaseValidation -ProjectRoot $workspaceRoot } 'invalid workspace lock metadata'
+    }
+    [IO.File]::WriteAllText($workspaceLockPath, $workspaceLock)
+    & $updater 1.2.4 --project $workspaceRoot
+    Assert-Check ((Invoke-ReleaseValidation -ProjectRoot $workspaceRoot).Version -ceq '1.2.4') 'Workspace update did not synchronize both members.'
+    Assert-Check (([IO.File]::ReadAllText($workspaceManifestPath)) -ceq $workspaceManifest.Replace('version = "1.2.3"', 'version = "1.2.4"')) 'Workspace authority changed beyond version.'
+    Assert-Check (([IO.File]::ReadAllText($apolloManifestPath) -ceq $apolloManifest) -and ([IO.File]::ReadAllText($localManifestPath) -ceq $localManifest)) 'Version updater rewrote an inherited member.'
+    $expectedWorkspaceLock = $workspaceLock.Replace('version = "1.2.3"', 'version = "1.2.4"').Replace('"serde 1.2.3",', '"serde 1.2.4",')
+    Assert-Check (([IO.File]::ReadAllText($workspaceLockPath) -replace '\r\n', "`n") -ceq ($expectedWorkspaceLock -replace '\r\n', "`n")) 'Workspace update changed unrelated lock records or lost a local dependency reference.'
+    $workspaceUpdated = & $workspaceHashes
+    & $updater 1.2.4 --project $workspaceRoot
+    Assert-Check ((& $workspaceHashes) -ceq $workspaceUpdated) 'Workspace same-version update changed files.'
+    foreach ($failure in @('cargo failure', 'external mutation', 'member mutation')) {
+        $receipt = @{ Calls = 0 }
+        & {
+            function cargo {
+                $receipt.Calls++
+                if ($failure -ceq 'cargo failure') {
+                    [IO.File]::AppendAllText($workspaceLockPath, "`n# interrupted update`n")
+                    $global:LASTEXITCODE = 1
+                } else {
+                    if ($args[0] -ceq 'update') {
+                        $changed = [IO.File]::ReadAllText($workspaceLockPath).Replace('version = "1.2.4"', 'version = "1.2.5"').Replace('"serde 1.2.4",', '"serde 1.2.5",')
+                        if ($failure -ceq 'external mutation') {
+                            $changed = $changed.Replace("version = `"$externalVersion`"", 'version = "9.9.9"')
+                        } else {
+                            [IO.File]::AppendAllText($localManifestPath, "`n# unexpected member edit`n")
+                        }
+                        [IO.File]::WriteAllText($workspaceLockPath, $changed)
+                    }
+                    $global:LASTEXITCODE = 0
+                }
+            }
+            Assert-Rejected { & $updater 1.2.5 --project $workspaceRoot } $failure
+        }
+        Assert-Check ($receipt.Calls -gt 0 -and (& $workspaceHashes) -ceq $workspaceUpdated) 'Workspace rollback failed to restore original bytes.'
+    }
+    Write-Host 'PASS workspace inheritance, real Cargo local dependency update, external records and rollback'
+
+    # Only local candidate detection is needed here: no GitHub or remote tag calls.
+    . (Join-Path $repo 'scripts/detect-release-candidate.ps1')
+    function WorkspaceGit([string[]]$Arguments) {
+        (Invoke-RepositoryGit -ProjectRoot $workspaceRoot -Arguments $Arguments).StdOut.Trim()
+    }
+    function Commit-WorkspaceFixture([string]$Message) {
+        $null = WorkspaceGit @('add', '-A')
+        $null = WorkspaceGit @('commit', '-m', $Message)
+        WorkspaceGit @('rev-parse', 'HEAD')
+    }
+    $null = WorkspaceGit @('init', '--initial-branch=main')
+    $null = WorkspaceGit @('config', 'user.name', 'Release fixture')
+    $null = WorkspaceGit @('config', 'user.email', 'fixture@example.invalid')
+    $null = WorkspaceGit @('config', 'commit.gpgsign', 'false')
+    $null = WorkspaceGit @('config', 'core.hooksPath', (Join-Path $fixture 'no-hooks'))
+    $identity = 'apollo-release-fixture/apollo'
+    $null = WorkspaceGit @('remote', 'add', 'origin', "https://github.com/$identity.git")
+    $updatedWorkspaceManifest = [IO.File]::ReadAllText($workspaceManifestPath)
+    $updatedWorkspaceLock = [IO.File]::ReadAllText($workspaceLockPath)
+    [IO.File]::WriteAllText($workspaceManifestPath, "[package]`nname = `"apollo`"`nversion = `"1.2.4`"`n")
+    [IO.File]::WriteAllText($workspaceLockPath, "version = 4`n`n[[package]]`nname = `"apollo`"`nversion = `"1.2.4`"`n")
+    $null = Commit-WorkspaceFixture 'historical single package'
+    [IO.File]::WriteAllText($workspaceManifestPath, $updatedWorkspaceManifest)
+    [IO.File]::WriteAllText($workspaceLockPath, $updatedWorkspaceLock)
+    $migration = Commit-WorkspaceFixture 'same-version workspace migration'
+    $result = Get-LocalReleaseCandidate $workspaceRoot $migration $identity
+    Assert-Check (-not $result.candidate -and $result.version -ceq '1.2.4' -and $result.sha -ceq $migration) 'Workspace migration triggered a release.'
+    # Even when git status hides a modification, the tracked member blob check must reject it.
+    $null = WorkspaceGit @('update-index', '--assume-unchanged', 'crates/serde/Cargo.toml')
+    try {
+        [IO.File]::AppendAllText($localManifestPath, "`n# changed member`n")
+        Assert-Rejected { Get-LocalReleaseCandidate $workspaceRoot $migration $identity } 'dirty workspace member'
+    } finally {
+        [IO.File]::WriteAllText($localManifestPath, $localManifest)
+        $null = WorkspaceGit @('update-index', '--no-assume-unchanged', 'crates/serde/Cargo.toml')
+    }
+    & $updater 1.2.5 --project $workspaceRoot
+    [IO.File]::WriteAllText((Join-Path $workspaceRoot 'CHANGELOG.md'), "## [1.2.5] - 2028-02-29`n`n[1.2.5]: https://github.com/TommyMoonn/apollo/compare/v1.2.4...v1.2.5`n")
+    [IO.File]::WriteAllText((Join-Path $workspaceRoot 'release-notes/v1.2.5.md'), $note.Replace('v1.2.3', 'v1.2.5'))
+    $increment = Commit-WorkspaceFixture 'workspace release increment'
+    $result = Get-LocalReleaseCandidate $workspaceRoot $increment $identity
+    Assert-Check ($result.candidate -and $result.version -ceq '1.2.5' -and $result.sha -ceq $increment) 'Workspace version increase not detected.'
+    & $updater 1.2.4 --project $workspaceRoot
+    $downgrade = Commit-WorkspaceFixture 'workspace downgrade'
+    Assert-Rejected { Get-LocalReleaseCandidate $workspaceRoot $downgrade $identity } 'workspace downgrade'
+    Write-Host 'PASS historical package parent, unchanged workspace migration, member tracking and later version transitions'
+
     # Use a real built Apollo executable for PE/resource checks. The other fixture
     # bytes only exercise artifact integrity; they are not installer/media acceptance.
     . (Join-Path $repo 'scripts/stage-windows-release.ps1')

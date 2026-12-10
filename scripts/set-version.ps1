@@ -43,6 +43,11 @@ if ($current.Version -ceq $version) {
 
 $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
 $lockBytes = [System.IO.File]::ReadAllBytes($lockPath)
+$memberBackups = @(foreach ($relative in $current.Manifest.ManifestPaths) {
+    if ($relative -ceq 'Cargo.toml') { continue }
+    $path = Join-Path $projectRoot $relative
+    @{ Path = $path; Bytes = [IO.File]::ReadAllBytes($path) }
+})
 
 function Invoke-VersionCargo {
     param(
@@ -50,6 +55,7 @@ function Invoke-VersionCargo {
         [string[]]$CargoArguments
     )
 
+    $PSNativeCommandUseErrorActionPreference = $false
     $output = @(& cargo @CargoArguments 2>&1)
     if ($LASTEXITCODE -ne 0) {
         $details = ($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
@@ -59,10 +65,20 @@ function Invoke-VersionCargo {
 
 $manifestText = [System.IO.File]::ReadAllText($manifestPath)
 $lockText = [System.IO.File]::ReadAllText($lockPath)
-$package = Get-CargoManifestPackageInfo -ManifestPath $manifestPath
-$lockPackage = Get-CargoLockRootPackageInfo -LockPath $lockPath -PackageName $package.Name
+$package = $current.Manifest
+$localPackages = @(Get-ReleaseLockPackages -LockPath $lockPath -Manifest $package)
 $updatedManifest = $manifestText.Remove($package.VersionIndex, $package.VersionLength).Insert($package.VersionIndex, $version)
-$expectedLock = $lockText.Remove($lockPackage.VersionIndex, $lockPackage.VersionLength).Insert($lockPackage.VersionIndex, $version)
+# Construct an expectation only; Cargo is the sole writer of the lockfile.
+$expectedLock = $lockText
+foreach ($entry in ($localPackages | Sort-Object VersionIndex -Descending)) {
+    $expectedLock = $expectedLock.Remove($entry.VersionIndex, $entry.VersionLength).Insert($entry.VersionIndex, $version)
+}
+foreach ($entry in $localPackages) {
+    # Cargo includes a version in a dependency reference when a name is ambiguous.
+    # A source-qualified reference belongs to an external package and must not change.
+    $reference = [regex]::Escape("$($entry.Name) $($entry.Version)")
+    $expectedLock = [regex]::Replace($expectedLock, ('(?m)^([ \t]*")' + $reference + '(",[ \t]*\r?$)'), ('${1}' + $entry.Name + ' ' + $version + '${2}'))
+}
 $hasBom = $manifestBytes.Length -ge 3 -and $manifestBytes[0] -eq 0xEF -and $manifestBytes[1] -eq 0xBB -and $manifestBytes[2] -eq 0xBF
 
 Write-CliHeading "Updating Apollo to $version"
@@ -71,11 +87,16 @@ try {
     Write-CliStep -Message 'Updating Cargo package version'
     [System.IO.File]::WriteAllText($manifestPath, $updatedManifest, [System.Text.UTF8Encoding]::new($hasBom))
 
-    Write-CliStep -Message 'Refreshing the root lock entry through Cargo'
-    Invoke-VersionCargo -CargoArguments @(
-        'update', '--manifest-path', $manifestPath,
-        '-p', "$($package.Name)@$($lockPackage.Version)", '--precise', $version
-    )
+    Write-CliStep -Message 'Refreshing local lock entries through Cargo'
+    if ($package.Schema -ceq 'workspace') {
+        Invoke-VersionCargo -CargoArguments @('update', '--workspace', '--manifest-path', $manifestPath)
+    }
+    else {
+        Invoke-VersionCargo -CargoArguments @(
+            'update', '--manifest-path', $manifestPath,
+            '-p', "$($package.Name)@$($package.Version)", '--precise', $version
+        )
+    }
     Invoke-VersionCargo -CargoArguments @(
         'metadata', '--manifest-path', $manifestPath, '--locked', '--format-version', '1', '--no-deps'
     )
@@ -83,17 +104,22 @@ try {
     # Cargo may normalize CRLF on a Windows checkout. No other lock change is allowed.
     $actualLock = [System.IO.File]::ReadAllText($lockPath)
     if (-not [string]::Equals($actualLock.Replace("`r`n", "`n"), $expectedLock.Replace("`r`n", "`n"), [System.StringComparison]::Ordinal)) {
-        throw 'Cargo changed lockfile content beyond the Apollo root version.'
+        throw 'Cargo changed lockfile content beyond local package versions and their dependency references.'
     }
     if (-not [string]::Equals([System.IO.File]::ReadAllText($manifestPath), $updatedManifest, [System.StringComparison]::Ordinal)) {
         throw 'Cargo changed the manifest unexpectedly.'
+    }
+    foreach ($backup in $memberBackups) {
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($backup.Path)) -cne [Convert]::ToBase64String($backup.Bytes)) {
+            throw "Cargo changed an inherited member manifest: $($backup.Path)."
+        }
     }
     $null = Invoke-ReleaseValidation -ProjectRoot $projectRoot
 }
 catch {
     $updateFailure = $_
     $restoreFailures = [System.Collections.Generic.List[string]]::new()
-    foreach ($backup in @(@{ Path = $manifestPath; Bytes = $manifestBytes }, @{ Path = $lockPath; Bytes = $lockBytes })) {
+    foreach ($backup in @(@{ Path = $manifestPath; Bytes = $manifestBytes }, @{ Path = $lockPath; Bytes = $lockBytes }) + $memberBackups) {
         try {
             [System.IO.File]::WriteAllBytes($backup.Path, $backup.Bytes)
         }

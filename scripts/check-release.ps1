@@ -22,122 +22,202 @@ function Assert-StableReleaseVersion {
     }
 }
 
-function Get-CargoManifestPackageInfo {
-    param(
-        [Parameter(Mandatory)]
-        [string]$ManifestPath
-    )
+# Release metadata uses a deliberately restricted TOML shape. Do not resolve Cargo
+# dependencies just to inspect a checkout or its historical first parent.
+function Get-ReleaseManifestHeaders {
+    param([string]$Content)
 
-    if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
-        throw "Cargo manifest does not exist: $ManifestPath"
+    # Multiline strings could masquerade as section headers in a line-oriented
+    # reader. They are not part of Apollo's release-manifest convention.
+    if ($Content.Contains('"""') -or $Content.Contains("'''")) {
+        throw 'Multiline strings are not supported in release manifests.'
     }
+    foreach ($header in [regex]::Matches($Content, '(?m)^[ \t]*(?<open>\[\[?)(?<name>[^\[\]\r\n]+)(?<close>\]\]?)[ \t]*(?:#[^\r\n]*)?\r?$')) {
+        $raw = $header.Groups['name'].Value
+        $normalized = $raw -replace '[ \t"'']', ''
+        if ($normalized -cmatch '\A(?:package|workspace)(?:\.|\z)' -and
+            ($raw -cne $normalized -or $header.Groups['open'].Length -ne 1 -or $header.Groups['close'].Length -ne 1)) {
+            throw "Unsupported Cargo metadata table: $($header.Value.Trim())."
+        }
+        if ($normalized -cmatch '\A(?:package\.(?:name|version|workspace)|workspace\.(?:members|exclude)|workspace\.package\.version)(?:\.|\z)') {
+            throw "Unsupported alternate Cargo release authority: $normalized."
+        }
+        [pscustomobject]@{ Name = $normalized; Match = $header }
+    }
+}
 
-    return ConvertFrom-CargoManifestPackageInfo -Content ([System.IO.File]::ReadAllText($ManifestPath))
+function Get-ReleaseManifestSection {
+    param([string]$Content, [string]$Name, [switch]$Optional)
+
+    $headers = @(Get-ReleaseManifestHeaders $Content)
+    $sections = @($headers | Where-Object { $_.Name -ceq $Name })
+    if ($sections.Count -eq 0 -and $Optional) { return $null }
+    if ($sections.Count -ne 1) { throw "Cargo.toml must contain exactly one [$Name] section." }
+    $header = $sections[0].Match
+    $start = $header.Index + $header.Length
+    $next = @($headers | Where-Object { $_.Match.Index -gt $header.Index } | Select-Object -First 1)
+    $end = if ($next.Count) { $next[0].Match.Index } else { $Content.Length }
+    return [pscustomobject]@{ Text = $Content.Substring($start, $end - $start); Index = $start }
+}
+
+function Get-ReleaseManifestString {
+    param($Section, [string]$Key)
+
+    $escaped = [regex]::Escape($Key)
+    $keys = [regex]::Matches($Section.Text, "(?m)^[ \t]*(?:$escaped|`"$escaped`"|'$escaped')[ \t]*(?:\.|=)")
+    $values = [regex]::Matches($Section.Text, ('(?m)^[ \t]*' + $escaped + '[ \t]*=[ \t]*"(?<value>[^"\\\r\n]+)"[ \t]*(?:#[^\r\n]*)?\r?$'))
+    if ($keys.Count -ne 1 -or $values.Count -ne 1) {
+        throw "Release metadata must contain exactly one string $Key in its section or lock entry."
+    }
+    $value = $values[0].Groups['value']
+    return [pscustomobject]@{ Value = $value.Value; Index = $Section.Index + $value.Index; Length = $value.Length }
 }
 
 function ConvertFrom-CargoManifestPackageInfo {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Content)
 
-    $packageHeaders = [regex]::Matches($content, '(?m)^[ \t]*\[package\][ \t]*(?:#[^\r\n]*)?\r?$')
-    if ($packageHeaders.Count -ne 1) {
-        throw 'Cargo.toml must contain exactly one [package] section.'
+    # Reject alternate encodings of release authority, rather than silently
+    # treating a mixed manifest as the historical single-package layout.
+    if ($Content -cmatch '(?m)^[ \t]*(?:package|workspace|"package"|"workspace"|''package''|''workspace'')[ \t]*(?:\.|=)' -or
+        $Content -cmatch '(?m)^[ \t]*\[[ \t]*package[ \t]*\.[ \t]*version[ \t]*\]') {
+        throw 'Unsupported dotted or inline Cargo release metadata.'
     }
-    $packageHeader = $packageHeaders[0]
-
-    $searchStart = $packageHeader.Index + $packageHeader.Length
-    $remaining = $content.Substring($searchStart)
-    $nextSection = [regex]::Match($remaining, '(?m)^[ \t]*\[[^\r\n]+\][ \t]*(?:#[^\r\n]*)?\r?$')
-    $sectionEnd = if ($nextSection.Success) {
-        $searchStart + $nextSection.Index
+    $package = Get-ReleaseManifestSection $Content 'package' -Optional
+    $workspace = Get-ReleaseManifestSection $Content 'workspace' -Optional
+    $workspacePackage = Get-ReleaseManifestSection $Content 'workspace.package' -Optional
+    $workspaceTables = @(Get-ReleaseManifestHeaders $Content | Where-Object { $_.Name -cmatch '\Aworkspace(?:\.|\z)' })
+    if ($null -ne $package -and $workspaceTables.Count -eq 0) {
+        $name = Get-ReleaseManifestString $package 'name'
+        $version = Get-ReleaseManifestString $package 'version'
+        return [pscustomobject]@{
+            Schema = 'package'; Name = $name.Value; Version = $version.Value
+            VersionIndex = $version.Index; VersionLength = $version.Length; Members = @()
+        }
     }
-    else {
-        $content.Length
+    if ($null -ne $package -or $null -eq $workspace -or $null -eq $workspacePackage) {
+        throw 'Cargo.toml must use either a single package or a virtual workspace with [workspace.package].'
     }
-
-    $section = $content.Substring($packageHeader.Index, $sectionEnd - $packageHeader.Index)
-    $nameMatches = [regex]::Matches(
-        $section,
-        '(?m)^[ \t]*name[ \t]*=[ \t]*"(?<value>[^"\r\n]+)"[ \t]*(?:#.*)?\r?$'
-    )
-    $versionMatches = [regex]::Matches(
-        $section,
-        '(?m)^[ \t]*version[ \t]*=[ \t]*"(?<value>[^"\r\n]+)"[ \t]*(?:#.*)?\r?$'
-    )
-
-    if ($nameMatches.Count -ne 1 -or [regex]::Matches($section, '(?m)^[ \t]*name[ \t]*=').Count -ne 1) {
-        throw "Cargo.toml [package] must contain exactly one string name."
+    # Explicit members only. Globs, exclusions and implicit membership would
+    # make read-only validation depend on Cargo's filesystem discovery.
+    if ($workspace.Text -cmatch '(?m)^[ \t]*(?:exclude|package|"exclude"|"package"|''exclude''|''package'')[ \t]*(?:\.|=)') {
+        throw 'Workspace release metadata requires explicit membership and a separate [workspace.package] section.'
     }
-    if ($versionMatches.Count -ne 1 -or [regex]::Matches($section, '(?m)^[ \t]*version[ \t]*=').Count -ne 1) {
-        throw "Cargo.toml [package] must contain exactly one string version."
+    $memberKeys = [regex]::Matches($workspace.Text, '(?m)^[ \t]*(?:members|"members"|''members'')[ \t]*(?:\.|=)')
+    $memberArray = [regex]::Matches($workspace.Text, '(?m)^[ \t]*members[ \t]*=[ \t]*\[(?<items>[^\]]*)\][ \t]*(?:#[^\r\n]*)?\r?$')
+    if ($memberKeys.Count -ne 1 -or $memberArray.Count -ne 1) { throw 'Workspace must contain exactly one explicit members array.' }
+    $items = $memberArray[0].Groups['items'].Value -replace '(?m)#[^\r\n]*', ''
+    if ($items -cnotmatch '\A\s*"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*"(?:\s*,\s*"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")*\s*,?\s*\z') {
+        throw 'Workspace members must be nonempty explicit relative directory paths.'
     }
-
-    $versionGroup = $versionMatches[0].Groups['value']
+    $members = @([regex]::Matches($items, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($member in $members) {
+        if (-not $seen.Add($member)) { throw "Duplicate workspace member: $member." }
+    }
+    $version = Get-ReleaseManifestString $workspacePackage 'version'
     return [pscustomobject]@{
-        Name = $nameMatches[0].Groups['value'].Value
-        Version = $versionGroup.Value
-        VersionIndex = $packageHeader.Index + $versionGroup.Index
-        VersionLength = $versionGroup.Length
+        Schema = 'workspace'; Name = 'apollo'; Version = $version.Value
+        VersionIndex = $version.Index; VersionLength = $version.Length; Members = $members
     }
 }
 
-function Get-CargoLockRootPackageInfo {
-    param(
-        [Parameter(Mandatory)]
-        [string]$LockPath,
+function Get-CargoManifestPackageInfo {
+    param([Parameter(Mandatory)][string]$ManifestPath)
 
-        [Parameter(Mandatory)]
-        [string]$PackageName
-    )
+    return ConvertFrom-CargoManifestPackageInfo -Content ([IO.File]::ReadAllText($ManifestPath))
+}
 
-    if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
-        throw "Cargo lockfile does not exist: $LockPath"
+function Get-CargoWorkspaceMemberName {
+    param([string]$Content, [string]$Path)
+
+    $section = Get-ReleaseManifestSection $Content 'package'
+    if (@(Get-ReleaseManifestHeaders $Content | Where-Object { $_.Name -cmatch '\Aworkspace(?:\.|\z)' }).Count -ne 0 -or
+        $Content -cmatch '(?m)^[ \t]*\[[ \t]*package[ \t]*\.[ \t]*version[ \t]*\]' -or
+        $section.Text -cmatch '(?m)^[ \t]*(?:workspace|"workspace"|''workspace'')[ \t]*(?:\.|=)') {
+        throw "Workspace member '$Path' cannot declare another workspace or alternate version authority."
     }
+    $name = (Get-ReleaseManifestString $section 'name').Value
+    $versionKeys = [regex]::Matches($section.Text, '(?m)^[ \t]*(?:version|"version"|''version'')[ \t]*(?:\.|=)')
+    $inheritance = [regex]::Matches($section.Text, '(?m)^[ \t]*version(?:[ \t]*\.[ \t]*workspace[ \t]*=[ \t]*true|[ \t]*=[ \t]*\{[ \t]*workspace[ \t]*=[ \t]*true[ \t]*\})[ \t]*(?:#[^\r\n]*)?\r?$')
+    if ($versionKeys.Count -ne 1 -or $inheritance.Count -ne 1) {
+        throw "Workspace member '$Path' must inherit its version from [workspace.package]."
+    }
+    if ($name -cnotmatch '\A[A-Za-z0-9_-]+\z') { throw "Invalid package name in '$Path'." }
+    return $name
+}
 
-    $content = [System.IO.File]::ReadAllText($LockPath)
-    $blocks = [regex]::Matches(
-        $content,
-        '(?ms)^[ \t]*\[\[package\]\][ \t]*\r?\n(?<body>.*?)(?=^[ \t]*\[\[package\]\]|\z)'
-    )
-    $rootPackages = [System.Collections.Generic.List[object]]::new()
+function Get-ReleaseManifestInfo {
+    param([string]$ProjectRoot)
 
+    $manifest = Get-CargoManifestPackageInfo (Join-Path $ProjectRoot 'Cargo.toml')
+    $paths = [Collections.Generic.List[string]]::new()
+    $paths.Add('Cargo.toml')
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ($manifest.Schema -ceq 'workspace') {
+        foreach ($member in $manifest.Members) {
+            $relative = "$member/Cargo.toml"
+            $path = Join-Path $ProjectRoot $relative
+            Assert-TransferUnlinked -Path $path
+            $name = Get-CargoWorkspaceMemberName ([IO.File]::ReadAllText($path)) $relative
+            if ($member.Split('/')[-1] -cne $name) { throw "Workspace member '$member' must match package name '$name'." }
+            if (-not $names.Add($name)) { throw "Duplicate workspace package name: $name." }
+            $paths.Add($relative)
+        }
+        if (-not ($names -ccontains 'apollo')) { throw 'Workspace must contain an inherited Apollo package named apollo.' }
+    }
+    else {
+        if ($manifest.Name -cne 'apollo') { throw "Cargo.toml package name must be 'apollo', found '$($manifest.Name)'." }
+        [void]$names.Add($manifest.Name)
+    }
+    $manifest | Add-Member -NotePropertyName ManifestPaths -NotePropertyValue ($paths.ToArray())
+    $manifest | Add-Member -NotePropertyName PackageNames -NotePropertyValue ([string[]]@($names))
+    return $manifest
+}
+
+function Get-CargoLockPackages {
+    param([string]$Content)
+
+    $blocks = [regex]::Matches($Content, '(?ms)^[ \t]*\[\[package\]\][ \t]*\r?\n(?<body>.*?)(?=^[ \t]*\[\[package\]\]|\z)')
+    if ($blocks.Count -eq 0) { throw 'Cargo.lock has no package entries.' }
+    $identities = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($block in $blocks) {
-        $body = $block.Groups['body'].Value
-        $nameMatches = [regex]::Matches(
-            $body,
-            '(?m)^[ \t]*name[ \t]*=[ \t]*"(?<value>[^"\r\n]+)"[ \t]*\r?$'
-        )
-        if (-not @($nameMatches | Where-Object { $_.Groups['value'].Value -ceq $PackageName }).Count) {
-            continue
+        $body = $block.Groups['body']
+        $section = [pscustomobject]@{ Text = $body.Value; Index = $body.Index }
+        $name = Get-ReleaseManifestString $section 'name'
+        $version = Get-ReleaseManifestString $section 'version'
+        $source = $null
+        if ($body.Value -cmatch '(?m)^[ \t]*(?:source|"source"|''source'')[ \t]*(?:\.|=)') {
+            $source = (Get-ReleaseManifestString $section 'source').Value
         }
-
-        $sourceMatch = [regex]::Match($body, '(?m)^[ \t]*source[ \t]*=')
-        if ($sourceMatch.Success) {
-            continue
+        if (-not $identities.Add("$($name.Value) $($version.Value) $source")) {
+            throw "Duplicate Cargo.lock package identity: $($name.Value) $($version.Value)."
         }
-
-        if ($nameMatches.Count -ne 1 -or [regex]::Matches($body, '(?m)^[ \t]*name[ \t]*=').Count -ne 1) {
-            throw "Cargo.lock package '$PackageName' has duplicate names."
+        [pscustomobject]@{
+            Name = $name.Value; Version = $version.Value; Source = $source
+            VersionIndex = $version.Index; VersionLength = $version.Length
         }
-        $versionMatches = [regex]::Matches(
-            $body,
-            '(?m)^[ \t]*version[ \t]*=[ \t]*"(?<value>[^"\r\n]+)"[ \t]*\r?$'
-        )
-        if ($versionMatches.Count -ne 1 -or [regex]::Matches($body, '(?m)^[ \t]*version[ \t]*=').Count -ne 1) {
-            throw "Cargo.lock root package '$PackageName' must contain exactly one version."
-        }
-        $versionGroup = $versionMatches[0].Groups['value']
-        $rootPackages.Add([pscustomobject]@{
-            Version = $versionGroup.Value
-            VersionIndex = $block.Groups['body'].Index + $versionGroup.Index
-            VersionLength = $versionGroup.Length
-        })
     }
+}
 
-    if ($rootPackages.Count -ne 1) {
-        throw "Cargo.lock must contain exactly one root package entry named '$PackageName'."
+function Get-ReleaseLockPackages {
+    param([string]$LockPath, $Manifest)
+
+    $packages = @(Get-CargoLockPackages ([IO.File]::ReadAllText($LockPath)))
+    $local = @($packages | Where-Object { $null -eq $_.Source })
+    foreach ($name in $Manifest.PackageNames) {
+        $entries = @($local | Where-Object { $_.Name -ceq $name })
+        if ($entries.Count -ne 1 -or $entries[0].Version -cne $Manifest.Version) {
+            throw "Cargo.lock must contain exactly one source-less '$name' package at version '$($Manifest.Version)'."
+        }
     }
-
-    return $rootPackages[0]
+    if ($Manifest.Schema -ceq 'workspace') {
+        foreach ($entry in $local) {
+            if ($entry.Name -cnotin $Manifest.PackageNames) {
+                throw "Cargo.lock contains an undeclared local package: '$($entry.Name)'."
+            }
+        }
+    }
+    return $local | Where-Object { $_.Name -cin $Manifest.PackageNames }
 }
 
 function Get-EffectiveReleaseTag {
@@ -276,19 +356,10 @@ function Invoke-ReleaseValidation {
     )
 
     $resolvedRoot = Resolve-RepositoryRoot -Path $ProjectRoot
-    $manifestPath = Join-Path $resolvedRoot 'Cargo.toml'
     $lockPath = Join-Path $resolvedRoot 'Cargo.lock'
-    $manifest = Get-CargoManifestPackageInfo -ManifestPath $manifestPath
-
-    if ($manifest.Name -cne 'apollo') {
-        throw "Cargo.toml package name must be 'apollo', found '$($manifest.Name)'."
-    }
+    $manifest = Get-ReleaseManifestInfo -ProjectRoot $resolvedRoot
     Assert-StableReleaseVersion -Version $manifest.Version
-
-    $lockVersion = (Get-CargoLockRootPackageInfo -LockPath $lockPath -PackageName 'apollo').Version
-    if ($lockVersion -cne $manifest.Version) {
-        throw "Cargo.lock root package version '$lockVersion' does not match Cargo.toml version '$($manifest.Version)'."
-    }
+    $null = Get-ReleaseLockPackages -LockPath $lockPath -Manifest $manifest
 
     $effectiveTag = Get-EffectiveReleaseTag -ExplicitTag $Tag
     if ($null -ne $effectiveTag) {
@@ -313,6 +384,7 @@ function Invoke-ReleaseValidation {
 
     return [pscustomobject]@{
         PackageName = $manifest.Name
+        Manifest = $manifest
         Version = $manifest.Version
         Tag = $effectiveTag
         Note = $note
