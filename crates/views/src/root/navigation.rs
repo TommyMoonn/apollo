@@ -91,7 +91,7 @@ impl ApolloRoot {
 
     pub(super) fn can_navigate(&self) -> bool {
         self.lifecycle.exit == ExitState::Open
-            && self.bulk_edit_confirmation.is_none()
+            && !self.bulk_ui.has_confirmation()
             && self.settings_ui.theme_remove_id.is_none()
             && self.settings_ui.shortcut_edit.is_none()
             && !self.queue_ui.has_confirmation()
@@ -140,7 +140,7 @@ impl ApolloRoot {
                 self.core.return_from_settings();
             }
             NavigationState::BatchEdit => {
-                self.finish_batch_edit(false, window, cx);
+                self.finish_bulk_edit(false, window, cx);
                 return;
             }
             _ => return,
@@ -175,7 +175,7 @@ impl ApolloRoot {
             // Capture Space before a focused modal button records it
             // as an activation. Enter remains available for actions.
             if self.lifecycle.exit == ExitState::Open
-                && self.bulk_edit_confirmation.is_none()
+                && !self.bulk_ui.has_confirmation()
                 && !self.queue_ui.has_confirmation()
                 && !self.queue_ui.has_removal()
                 && self.settings_ui.theme_remove_id.is_none()
@@ -209,13 +209,13 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) {
         if self.lifecycle.exit == ExitState::Confirming
-            || self.bulk_edit_confirmation.is_some()
+            || self.bulk_ui.has_confirmation()
             || self.queue_ui.has_confirmation()
             || self.queue_ui.has_removal()
             || self.settings_ui.theme_remove_id.is_some()
         {
             if event.keystroke.key == "escape" {
-                if self.bulk_edit_confirmation.is_some() {
+                if self.bulk_ui.has_confirmation() {
                     self.resolve_bulk_edit_confirmation(false, window, cx);
                 } else if self.lifecycle.exit == ExitState::Confirming {
                     self.dismiss_close(window, cx);

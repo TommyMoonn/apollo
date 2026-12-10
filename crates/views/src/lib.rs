@@ -54,9 +54,6 @@ mod upscale;
 #[cfg(any(windows, test))]
 mod workspace;
 
-#[cfg(windows)]
-const APPLY_BATCH_DEFAULTS_LABEL: &str = "Apply settings";
-
 #[cfg(any(windows, test))]
 fn queue_count_label(count: usize) -> String {
     if count == 0 {

@@ -140,7 +140,7 @@ impl ApolloRoot {
         if self.queue_ui.has_removal() {
             self.resolve_queue_removal(false, window, cx);
         }
-        if self.bulk_edit_confirmation.is_some() {
+        if self.bulk_ui.has_confirmation() {
             self.resolve_bulk_edit_confirmation(false, window, cx);
         }
         self.invalidate_drag();
