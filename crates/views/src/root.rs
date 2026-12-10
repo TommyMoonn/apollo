@@ -1,15 +1,22 @@
-//! GPUI application root and foreground worker settlement.
+//! GPUI application root, feature composition and native window startup.
 
+mod intake;
+mod lifecycle;
+mod navigation;
 mod operation_defaults;
 mod settings_view;
 mod shortcut_editor;
 mod theme_gallery;
 
+use crate::surface::{LandingContent, SurfaceKey, landing_content};
+use intake::IntakeState;
+use lifecycle::{ExitState, ForegroundLifecycle};
+use navigation::ShellState;
 use settings_view::SettingsPage;
 use shortcut_editor::ShortcutEdit;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
@@ -22,25 +29,16 @@ use gpui::{
     rgba, size,
 };
 
-use crate::platform::{
-    file_dialog::{FileDialogOwner, FileDialogStartError},
-    native::{self, WindowOwner},
-};
+use crate::platform::native::{self, WindowOwner};
 use ::media::media::container::MediaContainer;
 use app_core::app::{
     Application, NavigationState, Operation, QueueAction, background,
-    discovery::MediaToolsState,
     queue::{QueueConfirmation, QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
 };
-use app_core::progress_wake::MediaProgressWakeOwner;
 use app_core::queue::JobId;
 use app_core::settings::shortcuts::Command;
-use app_core::{
-    app::dialogs::{
-        DialogOutcome, DialogTarget, ExternalDrop, FileDialogCompletion, FileDialogRequest,
-        InputDialogOrigin,
-    },
-    settings::{self, AppSettings, ReduceMotion, ThemePreference, window::RememberedWindow},
+use app_core::settings::{
+    self, AppSettings, ReduceMotion, ThemePreference, window::RememberedWindow,
 };
 
 use super::{
@@ -56,78 +54,9 @@ use ::ui::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ExitState {
-    Open,
-    Confirming,
-    Settling,
-    Failed,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum BulkEditConfirmation {
     Discard,
     ReplaceOverrides,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LandingContent {
-    ToolsUnavailable,
-    Ready,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkspaceContent {
-    Inspecting,
-    Failed,
-    Unavailable,
-    ToolsUnavailable,
-    Ready,
-}
-
-/// Only visible presentation changes trigger a new entrance. Return-origin
-/// revisions and background progress do not change the visible page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SurfaceKey {
-    Landing(LandingContent, bool),
-    Operation(Operation, WorkspaceContent),
-    Queue,
-    Settings,
-    BatchEdit,
-}
-
-impl SurfaceKey {
-    fn current(core: &Application) -> Self {
-        match core.navigation() {
-            NavigationState::NoSource => Self::Landing(
-                landing_content(core.discovery().state()),
-                core.source_error().is_some(),
-            ),
-            NavigationState::SourceWorkspace { active_operation } => {
-                let content = if core.source_workspace_is_inspecting() {
-                    WorkspaceContent::Inspecting
-                } else if core.source_workspace_error().is_some() {
-                    WorkspaceContent::Failed
-                } else if core.source_workspace_media().is_none() {
-                    WorkspaceContent::Unavailable
-                } else if core.discovery().ready().is_none() {
-                    WorkspaceContent::ToolsUnavailable
-                } else {
-                    WorkspaceContent::Ready
-                };
-                Self::Operation(active_operation, content)
-            }
-            NavigationState::Queue { .. } => Self::Queue,
-            NavigationState::Settings { .. } => Self::Settings,
-            NavigationState::BatchEdit => Self::BatchEdit,
-        }
-    }
-}
-
-fn landing_content(state: &MediaToolsState) -> LandingContent {
-    match state {
-        MediaToolsState::Unavailable(_) => LandingContent::ToolsUnavailable,
-        MediaToolsState::Ready(_) => LandingContent::Ready,
-    }
 }
 
 /// The active job owns progress through cancellation settlement, even after the queue is stopped.
@@ -231,16 +160,11 @@ struct FramePositionControls {
     custom_text: String,
     _subscriptions: [gpui::Subscription; 7],
 }
-type ShortcutAction = Rc<dyn Fn(&mut ApolloRoot, &mut Window, &mut Context<ApolloRoot>)>;
-
 struct ApolloRoot {
     core: Application,
-    // Registered by the same enabled controls that render each frame.
-    shortcut_actions: RefCell<HashMap<Command, ShortcutAction>>,
+    shell_state: ShellState,
     shortcut_edit: Option<ShortcutEdit>,
-    shortcut_space_down: bool,
     shortcut_focus: HashMap<Command, FocusHandle>,
-    entrance: ::ui::design::SurfaceEntrance<SurfaceKey>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
     dialog_focus: FocusHandle,
@@ -259,15 +183,12 @@ struct ApolloRoot {
     expanded_failure: Option<JobId>,
     finished_error: Option<(JobId, String)>,
     open_focus: FocusHandle,
-    picker_focus: Option<FocusHandle>,
-    external_drop: ExternalDrop,
     output_controls: Option<OutputControls>,
     format_control: Option<FormatControl>,
     shared_timestamp: Option<SharedTimestampControl>,
     confirmation_modal: ConfirmationModal,
     queue_bulk_focus: [FocusHandle; Operation::ALL.len()],
     page_scroll: SmoothScroll,
-    scroll_surface: Option<SurfaceKey>,
     settings_scroll: SmoothScroll,
     settings_page: SettingsPage,
     theme_scroll: [SmoothScroll; 2],
@@ -281,9 +202,7 @@ struct ApolloRoot {
     frame_preview: super::frame_preview::view::PreviewSurface,
     frame_deadline: Option<(Instant, Task<()>)>,
     browse_focus: FocusHandle,
-    browse_pending: bool,
-    file_dialog: FileDialogOwner,
-    dialog_origin: Option<InputDialogOrigin>,
+    intake: IntakeState,
     settings_path: Option<PathBuf>,
     themes: ::ui::design::themes::ResolvedThemes,
     theme_message: Option<String>,
@@ -319,11 +238,7 @@ struct ApolloRoot {
     // The native renderer does not acknowledge transparency requests.
     window_capabilities: settings::WindowCapabilities,
     backdrop_lifecycle: native::BackdropLifecycle,
-    exit: ExitState,
-    wake: async_channel::Sender<()>,
-    progress_wake: MediaProgressWakeOwner,
-    // Dropping the root cancels its subscription and closes the wake receiver.
-    _background_task: Task<()>,
+    lifecycle: ForegroundLifecycle,
     _appearance_subscription: Option<Subscription>,
     _motion_subscription: Option<Subscription>,
 }
@@ -336,17 +251,7 @@ impl ApolloRoot {
         preferences: AppSettings,
         settings_error: Option<String>,
     ) -> Self {
-        let (wake, receiver) = background::wake_channel();
-        let progress_sender = wake.clone();
-        let progress_wake =
-            MediaProgressWakeOwner::new(move || background::notify(&progress_sender));
-        let task = cx.spawn_in(window, async move |root, cx| {
-            while receiver.recv().await.is_ok() {
-                if root.update_in(cx, Self::settle_background).is_err() {
-                    break;
-                }
-            }
-        });
+        let lifecycle = ForegroundLifecycle::new(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let themes =
@@ -544,25 +449,18 @@ impl ApolloRoot {
             },
         );
         let core = Application::with_settings(preferences);
-        let dialog_wake = wake.clone();
-        let file_dialog = FileDialogOwner::new(
-            move || background::notify(&dialog_wake),
-            WindowOwner::from_window(window),
-            cx.foreground_executor().clone(),
-        );
+        let intake = IntakeState::new(&lifecycle.wake, window, cx);
         let mut root = Self {
-            entrance: Default::default(),
             core,
-            shortcut_actions: RefCell::new(HashMap::new()),
+            lifecycle,
+            intake,
+            shell_state: ShellState::default(),
             shortcut_edit: None,
-            shortcut_space_down: false,
             shortcut_focus: Command::ALL
                 .into_iter()
                 .map(|command| (command, cx.focus_handle().tab_stop(true).tab_index(0)))
                 .collect(),
             open_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            picker_focus: None,
-            external_drop: ExternalDrop::default(),
             output_controls: None,
             format_control: None,
             shared_timestamp: None,
@@ -571,7 +469,6 @@ impl ApolloRoot {
                 cx.focus_handle().tab_stop(true).tab_index(0)
             }),
             page_scroll: SmoothScroll::vertical(cx.entity_id()),
-            scroll_surface: None,
             settings_scroll: SmoothScroll::vertical(cx.entity_id()),
             settings_page: SettingsPage::Appearance,
             theme_scroll: std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id())),
@@ -585,9 +482,6 @@ impl ApolloRoot {
             frame_controls: None,
             frame_deadline: None,
             browse_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            browse_pending: false,
-            file_dialog,
-            dialog_origin: None,
             settings_path,
             themes,
             theme_message: None,
@@ -643,10 +537,6 @@ impl ApolloRoot {
             pending_entry_focus: HashMap::new(),
             expanded_failure: None,
             finished_error: None,
-            exit: ExitState::Open,
-            wake,
-            progress_wake,
-            _background_task: task,
             _appearance_subscription: None,
             _motion_subscription: None,
         };
@@ -678,137 +568,8 @@ impl ApolloRoot {
                 root.schedule_window_geometry_save(window, cx);
             }));
         root.retry_discovery();
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            // Defer the decision until GPUI has returned the window to the app.
-            let _ = weak.update(cx, |root, cx| {
-                if root.exit == ExitState::Open {
-                    cx.defer_in(window, Self::request_close);
-                }
-            });
-            false
-        });
+        Self::install_close_handler(window, cx);
         root
-    }
-
-    fn retry_discovery(&mut self) -> bool {
-        if self.exit != ExitState::Open
-            || self.core.discovery().is_pending()
-            || !matches!(
-                self.core.discovery().state(),
-                MediaToolsState::Unavailable(_)
-            )
-        {
-            return false;
-        }
-        let sender = self.wake.clone();
-        self.core
-            .start_discovery(move || background::notify(&sender));
-        true
-    }
-
-    fn can_open_files(&self) -> bool {
-        self.can_navigate()
-            && matches!(
-                self.core.navigation(),
-                NavigationState::NoSource | NavigationState::SourceWorkspace { .. }
-            )
-            && self.core.can_accept_source_paths()
-    }
-
-    fn render_open_button(
-        &self,
-        has_source: bool,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let mut open = Button::new(
-            "open-files",
-            if has_source {
-                "Change file"
-            } else {
-                "Open files"
-            },
-            Tone::Standard,
-        );
-        open.alternate_labels = &["Open files", "Change file"];
-        if self.file_dialog.is_pending() && !self.browse_pending {
-            open.state = ActionState::Busy;
-        } else if self.can_open_files() {
-            open.state = ActionState::Enabled(self.shortcut_click(
-                Command::OpenFiles,
-                cx,
-                |root, window, cx| {
-                    if !root.can_open_files() {
-                        return;
-                    }
-                    window.focus(&root.open_focus, cx);
-                    root.start_file_dialog(
-                        FileDialogRequest::OpenSources {
-                            initial_directory: None,
-                            target: DialogTarget::SourceInput,
-                        },
-                        window,
-                        cx,
-                    );
-                },
-            ));
-        }
-        let open = open.render(palette, window);
-        if self.can_open_files() {
-            open.track_focus(&self.open_focus)
-        } else {
-            open
-        }
-    }
-
-    fn render_close_source_button(
-        &self,
-        label: &'static str,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let mut close = Button::new("close-source", label, Tone::Quiet);
-        if self.exit == ExitState::Open && !self.file_dialog.is_pending() {
-            close.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                root.close_source(window, cx);
-            })));
-        }
-        close.render_icon(components::IconRole::Back, palette, window)
-    }
-
-    fn can_drop_files(&self) -> bool {
-        self.can_open_files() || self.can_add_queue_files()
-    }
-
-    fn can_add_queue_files(&self) -> bool {
-        self.can_navigate()
-            && self.core.queue_origin().is_some()
-            && self.core.can_accept_source_paths()
-    }
-
-    fn add_queue_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_add_queue_files() {
-            return;
-        }
-        let progress = &mut self.progress_wake;
-        if matches!(
-            self.core
-                .queue_action(app_core::app::QueueAction::AddFiles, || progress.begin()),
-            app_core::app::queue::QueueEffect::AddFiles
-        ) {
-            window.focus(&self.open_focus, cx);
-            self.start_file_dialog(
-                FileDialogRequest::OpenSources {
-                    initial_directory: None,
-                    target: DialogTarget::SourceInput,
-                },
-                window,
-                cx,
-            );
-        }
     }
 
     fn queue_controls(&self) -> queue::Controls {
@@ -830,7 +591,7 @@ impl ApolloRoot {
             cx.notify();
             return;
         }
-        let progress = &mut self.progress_wake;
+        let progress = &mut self.lifecycle.progress_wake;
         if matches!(
             self.core.queue_action(action, || progress.begin()),
             app_core::app::queue::QueueEffect::Handled(false)
@@ -893,7 +654,7 @@ impl ApolloRoot {
         let Some(command) = action.command(id) else {
             return;
         };
-        let progress = &mut self.progress_wake;
+        let progress = &mut self.lifecycle.progress_wake;
         match self.core.queue_action(command, || progress.begin()) {
             QueueEffect::Handled(true) => {
                 self.focus_waiting_after(id, controls.index, action, window, cx)
@@ -1146,7 +907,7 @@ impl ApolloRoot {
                     return;
                 };
                 self.finished_error = None;
-                let progress = &mut self.progress_wake;
+                let progress = &mut self.lifecycle.progress_wake;
                 match self.core.queue_action(command, || progress.begin()) {
                     QueueEffect::Handled(true) => {}
                     QueueEffect::Output(action, output) => {
@@ -1349,193 +1110,6 @@ impl ApolloRoot {
             })));
         self.confirmation_modal
             .render(title, message, keep, confirm, palette, window)
-    }
-
-    fn accept_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let allowed = self.can_drop_files() && !paths.paths().is_empty();
-        let Some(origin) = self.external_drop.take(&self.core, allowed) else {
-            return;
-        };
-        self.apply_dialog(
-            origin,
-            FileDialogCompletion {
-                target: DialogTarget::SourceInput,
-                outcome: DialogOutcome::SelectedMany(paths.paths().to_vec()),
-            },
-        );
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn close_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exit != ExitState::Open
-            || self.file_dialog.is_pending()
-            || !matches!(
-                self.core.navigation(),
-                NavigationState::SourceWorkspace { .. }
-            )
-        {
-            return;
-        }
-        let entry_id = self.core.source_workspace_entry_id();
-        let returns_to_queue = self.core.source_workspace_return_to().is_some();
-        self.core.close_source();
-        self.resume_frame_position(cx);
-        self.invalidate_drag();
-        if returns_to_queue
-            && let Some(focus) =
-                entry_id.and_then(|id| self.pending_entry_focus.get(&(id, WaitingAction::Edit)))
-        {
-            window.focus(focus, cx);
-        } else {
-            window.focus(&self.focus, cx);
-        }
-        cx.notify();
-    }
-
-    /// A single action feeds both its rendered button and the shortcut router.
-    /// Only enabled, currently presented commands are registered.
-    fn shortcut_click(
-        &self,
-        command: Command,
-        cx: &Context<Self>,
-        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> components::Click {
-        let action: ShortcutAction = Rc::new(action);
-        self.shortcut_actions
-            .borrow_mut()
-            .insert(command, action.clone());
-        Box::new(cx.listener(move |root, _, window, cx| action(root, window, cx)))
-    }
-
-    fn dispatch_shortcut(
-        &mut self,
-        event: &gpui::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() {
-            return;
-        }
-        let Some(chord) = super::shortcuts::chord(event) else {
-            return;
-        };
-        let Some(command) = self
-            .core
-            .settings()
-            .shortcuts
-            .resolve(self.core.navigation(), &chord)
-        else {
-            return;
-        };
-        if chord != "escape" && super::shortcuts::local_input(window) {
-            return;
-        }
-        let action = self.shortcut_actions.borrow().get(&command).cloned();
-        if let Some(action) = action {
-            // GPUI buttons activate on key-up. A consumed Space shortcut must
-            // not also click the focused button when the key is released.
-            if super::shortcuts::plain_space(event) {
-                self.shortcut_space_down = true;
-            }
-            // Held keys must not repeatedly submit jobs, toggle views, or
-            // open dialogs. Frame jumps alone intentionally support repeat.
-            if !event.is_held
-                || matches!(
-                    command,
-                    Command::PreviousFrame
-                        | Command::NextFrame
-                        | Command::PreviousFrames
-                        | Command::NextFrames
-                )
-            {
-                action(self, window, cx);
-            }
-            cx.stop_propagation();
-        }
-    }
-
-    fn can_navigate(&self) -> bool {
-        self.exit == ExitState::Open
-            && self.bulk_edit_confirmation.is_none()
-            && self.theme_remove_id.is_none()
-            && self.shortcut_edit.is_none()
-            && self.queue_confirmation.is_none()
-            && self.queue_removal.is_none()
-            && !self.file_dialog.is_pending()
-    }
-
-    fn operation_editing_enabled(&self) -> bool {
-        self.can_navigate()
-            && match self.core.navigation() {
-                NavigationState::SourceWorkspace { .. } => self.core.source_workspace_is_editable(),
-                NavigationState::BatchEdit => self.core.queue_bulk_edit_summary().is_some(),
-                _ => false,
-            }
-    }
-
-    fn navigate(
-        &mut self,
-        enter: fn(&mut Application) -> bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() {
-            return;
-        }
-        if enter(&mut self.core) {
-            if matches!(self.core.navigation(), NavigationState::Settings { .. }) {
-                self.reload_themes();
-                self.settings_page = SettingsPage::Appearance;
-                self.theme_message = None;
-                self.settings_scroll = SmoothScroll::vertical(cx.entity_id());
-                self.theme_scroll =
-                    std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id()));
-                self.settings_whole_page_scroll.set(false);
-            }
-            self.invalidate_drag();
-            self.resume_frame_position(cx);
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
-    }
-
-    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_navigate() {
-            return;
-        }
-        match self.core.navigation() {
-            NavigationState::Queue { .. } => self.core.return_from_queue(),
-            NavigationState::Settings { .. } => {
-                self.cancel_appearance_drags(cx);
-                self.persist_settings();
-                self.core.return_from_settings();
-            }
-            NavigationState::BatchEdit => {
-                self.finish_batch_edit(false, window, cx);
-                return;
-            }
-            _ => return,
-        }
-        self.invalidate_drag();
-        self.resume_frame_position(cx);
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn select_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
-        let before = self.core.settings().clone();
-        if self.can_navigate() && self.core.select_operation(operation) {
-            self.persist_changed_settings(&before);
-            self.invalidate_drag();
-            self.resume_frame_position(cx);
-            // The selector keeps its stable element ID and focus across operation switches.
-            cx.notify();
-        }
-    }
-
-    fn invalidate_drag(&mut self) {
-        self.external_drop.invalidate();
     }
 
     fn ensure_mixer_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2475,13 +2049,13 @@ impl ApolloRoot {
         }
         self.frame_deadline = deadline.and_then(|deadline| {
             if deadline <= now {
-                background::notify(&self.wake);
+                background::notify(&self.lifecycle.wake);
                 return None;
             }
             let timer = cx
                 .background_executor()
                 .timer(deadline.saturating_duration_since(now));
-            let wake = self.wake.clone();
+            let wake = self.lifecycle.wake.clone();
             Some((
                 deadline,
                 cx.spawn(async move |_, _| {
@@ -2663,7 +2237,7 @@ impl ApolloRoot {
                         {
                             return;
                         }
-                        let wake = root.wake.clone();
+                        let wake = root.lifecycle.wake.clone();
                         if root.core.request_frame_step(
                             session,
                             direction,
@@ -2671,7 +2245,7 @@ impl ApolloRoot {
                             Instant::now(),
                             move || background::notify(&wake),
                         ) {
-                            background::notify(&root.wake);
+                            background::notify(&root.lifecycle.wake);
                             cx.notify();
                         }
                     }));
@@ -2861,14 +2435,14 @@ impl ApolloRoot {
                         && (root.core.playback_active()
                             || root.frame_position_committed(session, cx))
                     {
-                        let wake = root.wake.clone();
+                        let wake = root.lifecycle.wake.clone();
                         if root
                             .core
                             .toggle_frame_playback(session, Instant::now(), move || {
                                 background::notify(&wake)
                             })
                         {
-                            background::notify(&root.wake);
+                            background::notify(&root.lifecycle.wake);
                             cx.notify();
                         }
                     }
@@ -3797,7 +3371,7 @@ impl ApolloRoot {
         );
         let mut browse = Button::new("browse-output", "Browse", Tone::Standard);
         browse.alternate_labels = &["Browse"];
-        if self.file_dialog.is_pending() && self.browse_pending {
+        if self.intake.is_pending() && self.intake.is_browsing_output() {
             browse.state = ActionState::Busy;
         } else if actions_enabled {
             browse.state =
@@ -3948,7 +3522,7 @@ impl ApolloRoot {
                     cx,
                     move |root, _, cx| {
                         if root.can_navigate() && root.frame_position_committed(session, cx) {
-                            let wake = root.wake.clone();
+                            let wake = root.lifecycle.wake.clone();
                             root.core.start_frame_copy(
                                 session,
                                 ::media::media::process::MediaProcessWake::new(move |_| {
@@ -4082,7 +3656,7 @@ impl ApolloRoot {
         {
             return;
         }
-        let progress = &mut self.progress_wake;
+        let progress = &mut self.lifecycle.progress_wake;
         if matches!(
             self.core
                 .queue_action(QueueAction::Start, || progress.begin()),
@@ -4099,56 +3673,6 @@ impl ApolloRoot {
             }
         }
         cx.notify();
-    }
-
-    fn start_file_dialog(
-        &mut self,
-        request: FileDialogRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.exit != ExitState::Open || self.file_dialog.is_pending() {
-            return;
-        }
-        self.invalidate_drag();
-        let request = self.core.prepare_file_dialog_request(request);
-        let target = request.target();
-        let origin = InputDialogOrigin::capture(&self.core);
-        match self.file_dialog.request(request) {
-            Ok(()) => {
-                self.dialog_origin = Some(origin);
-                self.browse_pending = target.output().is_some();
-                self.picker_focus = window.focused(cx).or_else(|| Some(self.open_focus.clone()));
-            }
-            Err(FileDialogStartError::AlreadyPending) => return,
-            Err(error) => self.apply_dialog(
-                origin,
-                FileDialogCompletion {
-                    target,
-                    outcome: DialogOutcome::Failed(error.to_string()),
-                },
-            ),
-        }
-        cx.notify();
-    }
-
-    fn apply_dialog(&mut self, origin: InputDialogOrigin, completion: FileDialogCompletion) {
-        if completion.target == DialogTarget::OutputFolder {
-            self.settle_output_folder(completion.outcome);
-            return;
-        }
-        if matches!(
-            completion.target,
-            DialogTarget::ThemeImport | DialogTarget::ThemeExport
-        ) {
-            self.settle_theme_dialog(completion);
-            return;
-        }
-        let before = self.core.settings().clone();
-        let wake = self.wake.clone();
-        self.core
-            .settle_native_dialog(origin, completion, move || background::notify(&wake));
-        self.persist_changed_settings(&before);
     }
 
     fn set_theme_preference(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
@@ -4411,7 +3935,7 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) {
         if self.window_background().mode == settings::BackgroundMode::Opaque
-            || self.exit != ExitState::Open
+            || self.lifecycle.exit != ExitState::Open
         {
             return;
         }
@@ -4434,7 +3958,7 @@ impl ApolloRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.window_capabilities.high_contrast || self.exit != ExitState::Open {
+        if self.window_capabilities.high_contrast || self.lifecycle.exit != ExitState::Open {
             return;
         }
         let before = self.effective_contrast();
@@ -4583,7 +4107,8 @@ impl ApolloRoot {
     }
 
     fn schedule_window_geometry_save(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.core.settings().interface.window.remember_geometry || self.exit != ExitState::Open
+        if !self.core.settings().interface.window.remember_geometry
+            || self.lifecycle.exit != ExitState::Open
         {
             return;
         }
@@ -4653,261 +4178,11 @@ impl ApolloRoot {
             Err(error) => self.settings_error = Some(error),
         }
     }
-
-    fn poll_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(completion) = self.file_dialog.poll() else {
-            return;
-        };
-        self.browse_pending = false;
-        let origin = self.dialog_origin.take();
-        if let Some(origin) = origin.filter(|_| !self.core.is_closing()) {
-            self.apply_dialog(origin, completion);
-        }
-        if let Some(focus) = self.picker_focus.take() {
-            if self.exit == ExitState::Open {
-                // Restore the initiating control when still actionable; otherwise use the root.
-                if self.can_open_files() || self.can_add_queue_files() || focus != self.open_focus {
-                    window.focus(&focus, cx);
-                } else {
-                    window.focus(&self.focus, cx);
-                }
-            } else if self.exit == ExitState::Confirming {
-                self.previous_focus = Some(focus);
-                self.confirmation_modal.focus_cancel(window, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn settle_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exit == ExitState::Failed {
-            return;
-        }
-        self.poll_file_dialog(window, cx);
-        let progress = &mut self.progress_wake;
-        if self.core.is_closing() {
-            if self.core.poll_shutdown(|| progress.begin()) && !self.file_dialog.is_pending() {
-                if self.core.shutdown_failure().is_some() {
-                    self.exit = ExitState::Failed;
-                    window.focus(&self.dialog_focus, cx);
-                    cx.notify();
-                } else {
-                    window.remove_window();
-                }
-            }
-        } else {
-            let last_operation = self.core.settings().last_operation();
-            let changed = self.core.poll_background(|| progress.begin());
-            if self.core.settings().last_operation() != last_operation {
-                self.settings_dirty = true;
-                self.persist_settings();
-            }
-            self.resume_frame_position(cx);
-            let wake = self.wake.clone();
-            let frame_changed = self
-                .core
-                .poll_frame_position(Instant::now(), move || background::notify(&wake));
-            let wake = self.wake.clone();
-            let copy_changed = self.core.poll_frame_copy(
-                WindowOwner::from_window(window)
-                    .ok()
-                    .map(WindowOwner::native_handle),
-                move || background::notify(&wake),
-            );
-            if !changed && !frame_changed && !copy_changed {
-                return;
-            }
-            if self.can_navigate()
-                && self.core.queue_origin().is_some()
-                && let Some(focused) = window.focused(cx)
-                && let Some((&(id, action), _)) = self
-                    .waiting_focus
-                    .iter()
-                    .find(|(_, handle)| **handle == focused)
-            {
-                match WaitingControls::for_job(self.core.queue().scheduler(), id) {
-                    Some(controls) if !controls.allows(action) => {
-                        self.focus_waiting_after(id, controls.index, action, window, cx)
-                    }
-                    None => window.focus(&self.queue_back_focus, cx),
-                    _ => {}
-                }
-            }
-            cx.notify();
-        }
-    }
-
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exit != ExitState::Open {
-            return;
-        }
-        if self.shortcut_edit.is_some() {
-            self.dismiss_shortcut_edit(window, cx);
-        }
-        if self.theme_remove_id.is_some() {
-            self.resolve_theme_removal(false, window, cx);
-        }
-        if self.queue_confirmation.is_some() {
-            self.resolve_queue_confirmation(false, window, cx);
-        }
-        if self.queue_removal.is_some() {
-            self.resolve_queue_removal(false, window, cx);
-        }
-        if self.bulk_edit_confirmation.is_some() {
-            self.resolve_bulk_edit_confirmation(false, window, cx);
-        }
-        self.invalidate_drag();
-        if !self.core.has_unfinished_work() {
-            self.begin_close(window, cx);
-        } else {
-            self.previous_focus = window.focused(cx);
-            self.exit = ExitState::Confirming;
-            self.confirmation_modal.focus_cancel(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn dismiss_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exit != ExitState::Confirming {
-            return;
-        }
-        self.exit = ExitState::Open;
-        let focus = self
-            .previous_focus
-            .take()
-            .unwrap_or_else(|| self.focus.clone());
-        // The retry action may have disappeared while background discovery settled.
-        if (focus == self.retry_focus
-            && !matches!(
-                self.core.discovery().state(),
-                MediaToolsState::Unavailable(_)
-            ))
-            || (focus == self.open_focus && !self.can_open_files() && !self.can_add_queue_files())
-        {
-            window.focus(&self.focus, cx);
-        } else {
-            window.focus(&focus, cx);
-        }
-        cx.notify();
-    }
-
-    fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.core.begin_shutdown() {
-            self.window_geometry_save = None;
-            let before = self.core.settings().clone();
-            self.capture_window_geometry(window, cx);
-            self.persist_changed_settings(&before);
-            self.persist_settings();
-            self.frame_preview.clear(window);
-            self.exit = ExitState::Settling;
-            self.previous_focus = None;
-            window.focus(&self.focus, cx);
-            cx.notify();
-            self.settle_background(window, cx);
-        }
-    }
-
-    fn discovery_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        match self.core.discovery().state() {
-            MediaToolsState::Ready(_) => div(),
-            MediaToolsState::Unavailable(error) => {
-                let mut retry = Button::new("retry-tools", "Retry", Tone::Standard);
-                if self.exit == ExitState::Open && !self.core.discovery().is_pending() {
-                    retry.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            if root.retry_discovery() {
-                                if root.core.discovery().ready().is_some() {
-                                    window.focus(&root.focus, cx);
-                                }
-                                cx.notify();
-                            }
-                        })));
-                }
-                let error = ::media::media::error::MediaError::from_tools_error(error);
-                components::centered_state(
-                    components::StateIcon::Error,
-                    "Media tools unavailable",
-                    format!(
-                        "{} {}",
-                        error.message(),
-                        error.guidance().unwrap_or_default()
-                    ),
-                    Some(retry.render(palette, window).track_focus(&self.retry_focus)),
-                    palette,
-                )
-            }
-        }
-    }
-
-    fn exit_confirmation_view(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Deferred {
-        let mut keep = Button::new("keep-working", "Keep working", Tone::Standard);
-        keep.state = ActionState::Enabled(Box::new(
-            cx.listener(|root, _, window, cx| root.dismiss_close(window, cx)),
-        ));
-        let mut exit = Button::new("confirm-exit", "Exit", Tone::Primary);
-        exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-            if root.exit == ExitState::Confirming {
-                root.begin_close(window, cx);
-            }
-        })));
-        let message = if self.core.queue_bulk_edit_dirty() {
-            "Discard unapplied bulk settings, cancel unfinished jobs and exit? Completed files are kept."
-        } else {
-            "Cancel unfinished jobs and exit? Completed files are kept."
-        };
-        self.confirmation_modal
-            .render("Exit Apollo?", message, keep, exit, palette, window)
-    }
-
-    fn exit_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        match self.exit {
-            ExitState::Settling => {
-                components::centered_spinner("shutdown", "Closing Apollo", palette)
-            }
-            ExitState::Failed => {
-                let mut exit = Button::new("acknowledge-close", "Exit", Tone::Primary);
-                exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, _| {
-                    if root.exit == ExitState::Failed {
-                        window.remove_window();
-                    }
-                })));
-                let mut message =
-                    "Existing output files are kept. Check the diagnostic before exiting."
-                        .to_owned();
-                if let Some(error) = self.core.shutdown_failure() {
-                    message.push_str("\n\n");
-                    message.push_str(&error.to_string());
-                }
-                components::centered_state(
-                    components::StateIcon::Error,
-                    "A job failed while closing",
-                    message,
-                    Some(exit.render(palette, window).track_focus(&self.dialog_focus)),
-                    palette,
-                )
-            }
-            ExitState::Open | ExitState::Confirming => div(),
-        }
-    }
 }
 
 impl Render for ApolloRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.shortcut_actions.get_mut().clear();
-        let scroll_surface = SurfaceKey::current(&self.core);
-        if self.scroll_surface != Some(scroll_surface) || !self.can_navigate() {
-            self.page_scroll.stop();
-            self.settings_scroll.stop();
-            for scroll in &self.theme_scroll {
-                scroll.stop();
-            }
-            self.scroll_surface = Some(scroll_surface);
-        }
+        self.prepare_shell();
         self.release_window_backdrop_after_frame(window, cx);
         let opacity = self.window_background().opacity;
         let palette = self
@@ -4976,9 +4251,7 @@ impl Render for ApolloRoot {
         }) {
             self.upscale_quality = None;
         }
-        if !cx.has_active_drag() {
-            self.external_drop.reset();
-        }
+        self.reset_drop_if_inactive(cx);
         let has_source = matches!(
             self.core.navigation(),
             NavigationState::SourceWorkspace { .. }
@@ -5003,7 +4276,9 @@ impl Render for ApolloRoot {
             ));
         }
         let route = self.core.navigation();
-        if !matches!(route, NavigationState::Settings { .. }) || self.exit != ExitState::Open {
+        if !matches!(route, NavigationState::Settings { .. })
+            || self.lifecycle.exit != ExitState::Open
+        {
             self.typeface_picker
                 .update(cx, |picker, cx| picker.close(cx));
             self.default_operation_dropdown
@@ -5230,7 +4505,7 @@ impl Render for ApolloRoot {
                     }
                 }
                 let mut add = Button::new("queue-add-files", "Add files", Tone::Standard);
-                if self.file_dialog.is_pending() {
+                if self.intake.is_pending() {
                     add.state = ActionState::Busy;
                 } else if self.can_add_queue_files() {
                     add.state = ActionState::Enabled(self.shortcut_click(
@@ -5530,7 +4805,7 @@ impl Render for ApolloRoot {
                     .child(footer),
             )
         };
-        let body = if matches!(self.exit, ExitState::Open | ExitState::Confirming) {
+        let body = if matches!(self.lifecycle.exit, ExitState::Open | ExitState::Confirming) {
             let surface = div()
                 .flex()
                 .flex_col()
@@ -5561,7 +4836,7 @@ impl Render for ApolloRoot {
                         .flex_col()
                         .gap(ui_px(M.related))
                         .child(components::inline_message(error.clone(), palette));
-                    if self.settings_dirty && !self.file_dialog.is_pending() {
+                    if self.settings_dirty && !self.intake.is_pending() {
                         let mut retry = Button::new(
                             "retry-settings",
                             "Retry saving preferences",
@@ -5576,7 +4851,7 @@ impl Render for ApolloRoot {
                     }
                     feedback
                 }));
-            let entrance = self.entrance.sample(
+            let entrance = self.shell_state.entrance.sample(
                 SurfaceKey::current(&self.core),
                 Instant::now(),
                 ::ui::design::effective_motion().surface_ms,
@@ -5602,7 +4877,7 @@ impl Render for ApolloRoot {
                 overlay,
             )
         } else {
-            self.entrance.settle();
+            self.shell_state.entrance.settle();
             div()
                 .id("exit-page")
                 .size_full()
@@ -5636,16 +4911,9 @@ impl Render for ApolloRoot {
         } else {
             ActionState::Disabled
         };
-        if self.can_navigate() && matches!(route, NavigationState::Settings { .. }) {
-            let back = self.shortcut_actions.borrow().get(&Command::Back).cloned();
-            if let Some(back) = back {
-                self.shortcut_actions
-                    .borrow_mut()
-                    .insert(Command::Settings, back);
-            }
-        }
+        self.register_settings_back(route);
         let queue_drop_target = matches!(route, NavigationState::Queue { .. });
-        let valid_drag = self.can_drop_files() && self.external_drop.is_current(&self.core);
+        let valid_drag = self.valid_drop();
         let root = TextRole::Body
             .apply(div())
             .id("apollo-root")
@@ -5658,73 +4926,13 @@ impl Render for ApolloRoot {
             .bg(rgba(palette.workspace_background(opacity)))
             .text_color(rgba(palette.foreground))
             .capture_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if super::shortcuts::plain_space(event) {
-                    if !event.is_held {
-                        root.shortcut_space_down = false;
-                    }
-                    // Capture Space before a focused modal button records it
-                    // as an activation. Enter remains available for actions.
-                    if root.exit == ExitState::Open
-                        && root.bulk_edit_confirmation.is_none()
-                        && root.queue_confirmation.is_none()
-                        && root.queue_removal.is_none()
-                        && root.theme_remove_id.is_none()
-                        && matches!(root.shortcut_edit, Some(ShortcutEdit::Capture { .. }))
-                    {
-                        root.shortcut_space_down = true;
-                        root.handle_shortcut_edit_key(event, window, cx);
-                    }
-                }
+                root.capture_shell_key_down(event, window, cx);
             }))
             .capture_key_up(cx.listener(|root, event: &gpui::KeyUpEvent, _, cx| {
-                if event.keystroke.key == "space" && std::mem::take(&mut root.shortcut_space_down) {
-                    cx.stop_propagation();
-                }
+                root.capture_shell_key_up(event, cx);
             }))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if root.exit == ExitState::Confirming
-                    || root.bulk_edit_confirmation.is_some()
-                    || root.queue_confirmation.is_some()
-                    || root.queue_removal.is_some()
-                    || root.theme_remove_id.is_some()
-                {
-                    if event.keystroke.key == "escape" {
-                        if root.bulk_edit_confirmation.is_some() {
-                            root.resolve_bulk_edit_confirmation(false, window, cx);
-                        } else if root.exit == ExitState::Confirming {
-                            root.dismiss_close(window, cx);
-                        } else if root.queue_removal.is_some() {
-                            root.resolve_queue_removal(false, window, cx);
-                        } else if root.theme_remove_id.is_some() {
-                            root.resolve_theme_removal(false, window, cx);
-                        } else {
-                            root.resolve_queue_confirmation(false, window, cx);
-                        }
-                        cx.stop_propagation();
-                    } else if event.keystroke.key == "tab"
-                        && !event.keystroke.modifiers.control
-                        && !event.keystroke.modifiers.alt
-                        && !event.keystroke.modifiers.platform
-                    {
-                        root.confirmation_modal.cycle_focus(window, cx);
-                        cx.stop_propagation();
-                    }
-                } else if root.shortcut_edit.is_some() {
-                    root.handle_shortcut_edit_key(event, window, cx);
-                } else if event.keystroke.key == "tab"
-                    && !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.alt
-                    && !event.keystroke.modifiers.platform
-                {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    cx.stop_propagation();
-                } else {
-                    root.dispatch_shortcut(event, window, cx);
-                }
+                root.handle_shell_key_down(event, window, cx);
             }))
             .when(!window.is_fullscreen(), |root| {
                 root.child(title_bar::render(palette, window, settings))
@@ -5758,7 +4966,7 @@ impl Render for ApolloRoot {
                                 )
                             })
                     })
-                    .children(if self.exit == ExitState::Confirming {
+                    .children(if self.lifecycle.exit == ExitState::Confirming {
                         Some(self.exit_confirmation_view(palette, window, cx))
                     } else if self.bulk_edit_confirmation.is_some() {
                         Some(self.bulk_edit_confirmation_view(palette, window, cx))
@@ -5777,15 +4985,11 @@ impl Render for ApolloRoot {
             .border(px(M.rule))
             .border_color(rgba(palette.chrome_fill()))
             .on_file_drop_exit(cx.listener(|root, _, _, cx| {
-                root.external_drop.reset();
-                cx.notify();
+                root.drop_exit(cx);
             }))
             .on_drag_move::<ExternalPaths>(cx.listener(
                 |root, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
-                    let allowed = root.can_drop_files() && !event.drag(cx).paths().is_empty();
-                    if root.external_drop.observe(&root.core, allowed) {
-                        cx.notify();
-                    }
+                    root.observe_drop(event, cx);
                 },
             ))
             // Exactly one drop listener per route. The queue surface, rather than
@@ -5920,21 +5124,6 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
 mod tests {
     use super::*;
     use app_core::queue::QueueRunState;
-
-    #[test]
-    fn landing_initially_reports_unavailable_tools() {
-        let core = Application::default();
-        assert_eq!(
-            landing_content(core.discovery().state()),
-            LandingContent::ToolsUnavailable
-        );
-        assert_eq!(
-            landing_content(&MediaToolsState::Ready(
-                ::media::media::tools::MediaTools::new("ffmpeg", "ffprobe")
-            )),
-            LandingContent::Ready
-        );
-    }
 
     #[test]
     fn queue_indicator_follows_active_work_not_pending_count_or_last_progress() {

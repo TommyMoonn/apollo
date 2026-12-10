@@ -43,6 +43,8 @@ mod root;
 mod shell;
 #[cfg(windows)]
 mod shortcuts;
+#[cfg(any(windows, test))]
+mod surface;
 #[cfg(windows)]
 mod title_bar;
 #[cfg(any(windows, test))]
