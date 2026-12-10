@@ -15,7 +15,7 @@ impl Application {
                 Some((editor.session_id, &editor.media, &editor.remux))
             }
             NavigationState::BatchEdit => {
-                let edit = &self.active_batch_editor()?.editor;
+                let edit = self.shared_defaults_editor()?;
                 (edit.active_operation == Operation::Remux).then_some((
                     edit.session_id,
                     &edit.media,
@@ -34,7 +34,7 @@ impl Application {
             return None;
         }
         if self.navigation() == NavigationState::BatchEdit {
-            return Some(&mut self.batch_editor_mut(session)?.remux);
+            return Some(&mut self.shared_defaults_editor_mut(session)?.remux);
         }
         self.operation_action_error = None;
         Some(&mut self.source_workspace_editor_mut()?.remux)

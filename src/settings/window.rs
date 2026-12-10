@@ -26,11 +26,11 @@ pub(crate) struct WindowPreferences {
     pub(crate) always_on_top: bool,
 }
 
-pub(crate) const MIN_WIDTH: u16 = crate::ui::MINIMUM_CONTENT_DIMENSIONS.0 as u16;
-pub(crate) const MIN_HEIGHT: u16 = crate::ui::MINIMUM_CONTENT_DIMENSIONS.1 as u16;
+pub(crate) const MIN_WIDTH: u16 = 400;
+pub(crate) const MIN_HEIGHT: u16 = 260;
 pub(crate) const MAX_DIMENSION: u16 = 8192;
-const DEFAULT_WIDTH: u16 = crate::ui::DEFAULT_WINDOW_DIMENSIONS.0 as u16;
-const DEFAULT_HEIGHT: u16 = crate::ui::DEFAULT_WINDOW_DIMENSIONS.1 as u16;
+const DEFAULT_WIDTH: u16 = 1024;
+const DEFAULT_HEIGHT: u16 = 640;
 
 fn dimension<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -141,6 +141,30 @@ pub(crate) fn placement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_and_custom_geometry_preserve_workspace_dimensions() {
+        let default = WindowPreferences::default();
+        assert_eq!(default.dimensions(), (1024, 640));
+        assert_eq!((default.custom_width, default.custom_height), (1024, 640));
+        let custom: WindowPreferences =
+            serde_json::from_str(r#"{"size":"custom","custom_width":400,"custom_height":260}"#)
+                .unwrap();
+        assert_eq!(custom.dimensions(), (400, 260));
+        assert_eq!(
+            placement(custom, None, "primary", 1920., 1080., 32.),
+            Placement {
+                x: 760.,
+                y: 394.,
+                width: 400.,
+                height: 292.
+            }
+        );
+        let invalid: WindowPreferences =
+            serde_json::from_str(r#"{"size":"custom","custom_width":399,"custom_height":259}"#)
+                .unwrap();
+        assert_eq!(invalid.dimensions(), (1024, 640));
+    }
 
     fn saved() -> RememberedWindow {
         RememberedWindow {

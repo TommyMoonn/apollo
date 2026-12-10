@@ -48,8 +48,6 @@ pub mod upscale;
 #[cfg(any(windows, test))]
 pub mod workspace;
 
-pub const DEFAULT_WINDOW_DIMENSIONS: (f32, f32) = (1024.0, 640.0);
-pub const MINIMUM_CONTENT_DIMENSIONS: (f32, f32) = (400.0, 260.0);
 pub const APPLY_BATCH_DEFAULTS_LABEL: &str = "Apply settings";
 
 pub fn queue_count_label(count: usize) -> String {

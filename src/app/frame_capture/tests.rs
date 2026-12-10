@@ -79,6 +79,7 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
     app.source_workspace_editor_any_mut()
         .unwrap()
         .frame_capture
+        .selection
         .set_position(&media, exact);
     let unchanged = exact.to_string();
     assert_eq!(
@@ -92,7 +93,11 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         Some(now + PREVIEW_DEBOUNCE)
     );
     assert_eq!(
-        app.frame_context().unwrap().1.valid_position(&media),
+        app.frame_context()
+            .unwrap()
+            .1
+            .selection
+            .valid_position(&media),
         Some(exact)
     );
     assert_eq!(
@@ -118,10 +123,18 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         app.frame_context()
             .unwrap()
             .1
+            .selection
             .valid_position(&media)
             .is_none()
     );
-    assert_eq!(app.frame_context().unwrap().1.displayed_position(), exact);
+    assert_eq!(
+        app.frame_context()
+            .unwrap()
+            .1
+            .selection
+            .displayed_position(),
+        exact
+    );
     assert_eq!(
         app.frame_context()
             .unwrap()
@@ -140,7 +153,11 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         Some(now)
     );
     assert_eq!(
-        app.frame_context().unwrap().1.valid_position(&media),
+        app.frame_context()
+            .unwrap()
+            .1
+            .selection
+            .valid_position(&media),
         Some(FrameTimestamp::from_milliseconds(999).into())
     );
     assert_eq!(
@@ -148,7 +165,7 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         None
     );
     assert_eq!(
-        app.frame_context().unwrap().1.timestamp_text(),
+        app.frame_context().unwrap().1.selection.timestamp_text(),
         "00:00:00.999"
     );
     for _ in 0..2 {
@@ -167,7 +184,7 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         assert!(app.select_operation(Operation::FrameCapture));
         assert_eq!(app.resume_frame_position(now), Some(now));
         assert_eq!(
-            app.frame_context().unwrap().1.timestamp_text(),
+            app.frame_context().unwrap().1.selection.timestamp_text(),
             "00:00:00.999"
         );
     }
@@ -183,7 +200,7 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         None
     );
     assert_eq!(
-        app.frame_context().unwrap().1.timestamp_text(),
+        app.frame_context().unwrap().1.selection.timestamp_text(),
         "00:00:00.000"
     );
     // No tool discovery: the foreground notification cannot launch a preview.
@@ -251,7 +268,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
     ] {
         assert!(app.request_frame_step(session, direction, step, now, || {}));
         let (_, editor) = app.frame_context().unwrap();
-        assert_eq!(editor.valid_position(&media), Some(expected));
+        assert_eq!(editor.selection.valid_position(&media), Some(expected));
         assert_eq!(editor.selection.step(), FrameStep::Two);
         let request = editor.selection.request(&media).unwrap();
         assert_eq!(request.position, expected);
@@ -319,7 +336,11 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         || {}
     ));
     assert_eq!(
-        app.frame_context().unwrap().1.valid_position(&media),
+        app.frame_context()
+            .unwrap()
+            .1
+            .selection
+            .valid_position(&media),
         Some(FrameTimestamp::from_milliseconds(6000).into())
     );
     assert!(app.frame_context().unwrap().1.pending_step.is_none());
@@ -342,7 +363,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
     assert_eq!(editor.step_error, Some(FrameIndexError::NoFrames));
     assert!(editor.pending_step.is_none());
     assert_eq!(
-        editor.valid_position(&media),
+        editor.selection.valid_position(&media),
         Some(FrameTimestamp::from_milliseconds(6000).into())
     );
 
@@ -357,7 +378,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         .unwrap();
     assert!(app.settle_frame_step(session, index, Ok(br#"{"frames":[{"best_effort_timestamp":180000},{"best_effort_timestamp":180001}],"streams":[{"time_base":"1/30000"}]}"#.to_vec()), now, || {}));
     let (_, editor) = app.frame_context().unwrap();
-    assert_eq!(editor.valid_position(&media), Some(exact(180001)));
+    assert_eq!(editor.selection.valid_position(&media), Some(exact(180001)));
     assert!(editor.step_error.is_none());
     assert!(editor.pending_step.is_none());
     assert!(
@@ -383,7 +404,7 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
     let (_, editor) = app.frame_context().unwrap();
     assert!(editor.pending_step.is_none());
     assert_eq!(
-        editor.valid_position(&media),
+        editor.selection.valid_position(&media),
         Some(FrameTimestamp::from_milliseconds(9000).into())
     );
     assert!(!app.settle_frame_step(session, index, Err(FrameIndexError::NoFrames), now, || {}));
@@ -439,7 +460,7 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
         old,
         Ok(PreviewImage::from_rgba([1, 1], vec![255; 4]).unwrap())
     ));
-    editor.set_position(&media, exact);
+    editor.selection.set_position(&media, exact);
     app.edit_frame_position(session, None, None, PositionSettle::Immediate, now);
     let (_, editor, _) = app.frame_parts_mut().unwrap();
     let current = editor.preview.take_due_request(now).unwrap();
@@ -482,6 +503,7 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
         app.frame_context()
             .unwrap()
             .1
+            .selection
             .output_filename_stem()
             .is_empty()
     );
@@ -495,6 +517,7 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
         app.frame_context()
             .unwrap()
             .1
+            .selection
             .output_filename_stem()
             .is_empty()
     );
@@ -517,8 +540,8 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
     assert!(app.enter_queue());
     assert!(app.open_waiting_job(id));
     let (_, editor) = app.frame_context().unwrap();
-    assert_eq!(editor.valid_position(&media), Some(exact));
-    assert_eq!(editor.output_path(), output);
+    assert_eq!(editor.selection.valid_position(&media), Some(exact));
+    assert_eq!(editor.selection.output_path(), output);
     assert!(app.queue.scheduler().jobs().is_empty());
 }
 
@@ -556,11 +579,11 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
         ResolvedFramePosition::new(1001, FrameTimeBase::new(1, 30_000).unwrap()).unwrap(),
     );
     let (_, editor, _) = app.frame_parts_mut().unwrap();
-    editor.set_position(&media, exact);
+    editor.selection.set_position(&media, exact);
     // Pending invalid output does not prevent copying the selected frame.
     let (_, editor, _) = app.frame_parts_mut().unwrap();
-    editor.set_output_filename_stem(OsString::new());
-    assert!(!editor.can_capture(&media));
+    editor.selection.set_output_filename_stem(OsString::new());
+    assert!(!editor.selection.can_capture(&media));
     let request = editor.copy_request(&media).unwrap().unwrap();
     assert_eq!(request.position, exact);
     assert!(app.frame_copy_allowed(session));
@@ -634,6 +657,7 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
         app.source_workspace_editor()
             .unwrap()
             .frame_capture
+            .selection
             .output_filename_stem()
             .is_empty()
     );
@@ -722,7 +746,7 @@ fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
         let limit = editor.pending_step.unwrap().query_limit;
         let mut queries = 0;
         loop {
-            assert_eq!(editor.valid_position(&media), Some(from));
+            assert_eq!(editor.selection.valid_position(&media), Some(from));
             match outcome {
                 FrameNavigation::NeedsNeighborhood(anchor) => {
                     queries += 1;
@@ -746,7 +770,7 @@ fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
             }
         }
         assert!(queries > crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY);
-        assert_eq!(editor.valid_position(&media), Some(to));
+        assert_eq!(editor.selection.valid_position(&media), Some(to));
         assert_eq!(editor.selection.step(), step);
         assert!(editor.pending_step.is_none());
     }
@@ -781,7 +805,7 @@ fn playback_start_failure_retains_selection_and_preview() {
         .unwrap();
     let now = Instant::now();
     let (_, editor, _) = app.frame_parts_mut().unwrap();
-    let position = editor.valid_position(&media).unwrap();
+    let position = editor.selection.valid_position(&media).unwrap();
     editor.schedule_preview(&media, Some(position), PositionSettle::Immediate, now);
     let request = editor.preview.take_due_request(now).unwrap();
     let pixels = PreviewImage::from_rgba([1, 1], vec![255; 4]).unwrap();
@@ -802,7 +826,7 @@ fn playback_start_failure_retains_selection_and_preview() {
     }
     let (_, editor) = app.frame_context().unwrap();
     assert!(editor.playback_error.is_some());
-    assert_eq!(editor.valid_position(&media), Some(position));
+    assert_eq!(editor.selection.valid_position(&media), Some(position));
     assert_eq!(editor.preview.retained_image(), Some((position, &pixels)));
 }
 
@@ -975,7 +999,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         FrameTimestamp::ZERO.into()
     );
     assert_eq!(
-        editor.valid_position(&media),
+        editor.selection.valid_position(&media),
         Some(FrameTimestamp::ZERO.into())
     );
     let first_pixels = editor.preview.retained_image().unwrap().1.clone();
@@ -991,7 +1015,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
     ] {
         assert!(app.request_frame_step(session, direction, step, Instant::now(), wake.clone()));
         let editor = app.frame_context().unwrap().1;
-        assert_eq!(editor.valid_position(&media), Some(expected));
+        assert_eq!(editor.selection.valid_position(&media), Some(expected));
         assert!(
             matches!(editor.preview.state(), PreviewState::Ready { request, .. } if request.position == expected)
         );
@@ -1046,7 +1070,10 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         app.poll_frame_position(Instant::now(), wake.clone());
     }
     let editor = app.frame_context().unwrap().1;
-    assert_eq!(editor.valid_position(&media), Some(position(9200)));
+    assert_eq!(
+        editor.selection.valid_position(&media),
+        Some(position(9200))
+    );
     assert_eq!(editor.preview.retained_image().unwrap().0, position(9200));
     assert!(editor.step_error.is_none());
     let stream = app.frame_work.preview_stream_state.as_ref().unwrap();
@@ -1116,7 +1143,10 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         app.poll_frame_position(Instant::now(), wake.clone());
     }
     let editor = app.frame_context().unwrap().1;
-    assert_eq!(editor.valid_position(&media), Some(position(11400)));
+    assert_eq!(
+        editor.selection.valid_position(&media),
+        Some(position(11400))
+    );
     assert_eq!(editor.preview.retained_image().unwrap().0, position(11400));
     assert!(editor.step_error.is_none());
     assert!(!app.frame_work.index_owned_by(session));
@@ -1143,7 +1173,11 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         Instant::now(),
     );
     assert_eq!(
-        app.frame_context().unwrap().1.valid_position(&media),
+        app.frame_context()
+            .unwrap()
+            .1
+            .selection
+            .valid_position(&media),
         Some(FrameTimestamp::from_milliseconds(800).into())
     );
     assert!(app.frame_context().unwrap().1.pending_step.is_none());
@@ -1219,7 +1253,7 @@ fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edit
     let (_, editor) = app.frame_context().unwrap();
     assert_eq!(editor.selection.step(), FrameStep::Five);
     assert_eq!(
-        editor.valid_position(&media),
+        editor.selection.valid_position(&media),
         Some(crate::frame_capture::model::FrameTimestamp::from_milliseconds(500).into())
     );
     assert_eq!(app.queue.scheduler().jobs()[0].operation(), &admitted);

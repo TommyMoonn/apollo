@@ -55,14 +55,23 @@ fn queue_wakes_are_observable_before_notification_and_retired_events_are_drained
 
 #[test]
 fn output_action_failure_preserves_the_recorded_path_in_feedback() {
-    use crate::native::OutputAction;
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("numbered (1).mkv");
     let mut app = Application::default();
     for action in [OutputAction::Open, OutputAction::Reveal] {
-        assert!(!app.settle_output_action(action, &output, action.run(&output)));
+        assert!(!app.settle_output_action(
+            action,
+            &output,
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing output"
+            ))
+        ));
         let message = app.queue_action_error.take().unwrap();
-        assert!(message.contains(action.label()));
+        assert!(message.contains(match action {
+            OutputAction::Open => "Open output failed",
+            OutputAction::Reveal => "Show in folder failed",
+        }));
         assert!(message.contains(output.to_string_lossy().as_ref()));
         assert!(app.settle_output_action(action, &output, Ok(())));
         assert!(app.queue_action_error.is_none());
@@ -104,7 +113,6 @@ fn add_start_entry(
 
 #[test]
 fn start_uses_the_entire_intended_set_from_either_route() {
-    use crate::ui::queue::Controls;
     for from_workspace in [true, false] {
         let directory = tempfile::tempdir().unwrap();
         let mut app = start_test_app(directory.path());
@@ -112,16 +120,15 @@ fn start_uses_the_entire_intended_set_from_either_route() {
         app.source_entry = Some(first);
         app.show_workspace(Operation::Remux);
         assert_eq!(app.start_label(), "Start processing");
-        assert_eq!(Controls::for_app(&app).primary, Some(QueueAction::Start));
+        assert!(app.start_blocker().is_none());
         let second = add_start_entry(&mut app, directory.path(), "second", 2);
         assert!(app.queue.entries.move_pending(second, true));
         assert_eq!(app.start_label(), "Start queue");
         if !from_workspace {
             assert!(app.enter_queue());
         }
-        let controls = Controls::for_app(&app);
-        assert_eq!(controls.primary_label, "Start queue");
-        assert_eq!(controls.primary, Some(QueueAction::Start));
+        assert_eq!(app.start_label(), "Start queue");
+        assert!(app.start_blocker().is_none());
         assert!(!app.poll_media_queue(|| panic!("unexpected launch")));
         assert!(app.queue.scheduler().jobs().is_empty());
         assert!(matches!(
@@ -151,7 +158,6 @@ fn start_uses_the_entire_intended_set_from_either_route() {
 
 #[test]
 fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
-    use crate::ui::queue::Controls;
     let directory = tempfile::tempdir().unwrap();
     let mut app = start_test_app(directory.path());
     let first = add_start_entry(&mut app, directory.path(), "first", 1);
@@ -164,7 +170,6 @@ fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
         .remux
         .set_custom_output_path(directory.path().join("missing/invalid.mkv"));
     assert!(app.start_blocker().unwrap().contains("second.mkv"));
-    assert_eq!(Controls::for_app(&app).primary, None);
     assert!(matches!(
         app.queue_action(QueueAction::Start, || panic!("invalid set must not launch")),
         QueueEffect::Handled(false)
@@ -329,9 +334,17 @@ fn pending_actions_duplicate_configuration_and_remove_only_confirmed_targets() {
         original.frame_capture.selection
     );
     assert_eq!(editor.active_operation, original.active_operation);
-    assert!(app.queue.move_pending(copy, true));
+    app.show_workspace(crate::app::Operation::Remux);
+    assert!(!app.move_pending_entry(copy, true));
+    assert!(!app.confirm_queue_removal(QueueRemoval::One(WaitingTarget::Pending(second))));
     assert_eq!(
-        app.queue.entries.pending_ids().collect::<Vec<_>>(),
+        app.queue().pending_entry_ids().collect::<Vec<_>>(),
+        [first, second, copy]
+    );
+    app.show_queue(ShellOrigin::NoSource);
+    assert!(app.move_pending_entry(copy, true));
+    assert_eq!(
+        app.queue().pending_entry_ids().collect::<Vec<_>>(),
         [first, copy, second]
     );
     app.queue
@@ -343,16 +356,10 @@ fn pending_actions_duplicate_configuration_and_remove_only_confirmed_targets() {
     assert!(app.queue.scheduler().jobs().is_empty());
     let all = app.queue.removal_all().unwrap();
     let late = add_start_entry(&mut app, directory.path(), "late", 102);
-    assert!(
-        app.queue
-            .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(second)))
-    );
-    assert!(
-        !app.queue
-            .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(second)))
-    );
-    assert!(app.queue.confirm_removal(all));
-    assert_eq!(app.queue.entries.pending_ids().collect::<Vec<_>>(), [late]);
+    assert!(app.confirm_queue_removal(QueueRemoval::One(WaitingTarget::Pending(second))));
+    assert!(!app.confirm_queue_removal(QueueRemoval::One(WaitingTarget::Pending(second))));
+    assert!(app.confirm_queue_removal(all));
+    assert_eq!(app.queue().pending_entry_ids().collect::<Vec<_>>(), [late]);
     assert!(original.media.path.exists());
     assert!(directory.path().join("second.mkv").exists());
     assert!(app.queue.scheduler().jobs().is_empty());

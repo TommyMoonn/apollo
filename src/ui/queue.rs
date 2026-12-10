@@ -130,8 +130,8 @@ pub(crate) struct Controls {
 #[cfg(any(windows, test))]
 impl Controls {
     pub(crate) fn for_app(app: &Application) -> Self {
-        let queue = app.queue.scheduler();
-        let pending = app.queue.pending_entry_count();
+        let queue = app.queue().scheduler();
+        let pending = app.queue().pending_entry_count();
         let blocker = if queue.can_edit() && app.unfinished_work_count() > 0 {
             app.start_blocker()
         } else {
@@ -422,8 +422,8 @@ impl FinishedAction {
     #[cfg(windows)]
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Open => crate::native::OutputAction::Open.label(),
-            Self::Reveal => crate::native::OutputAction::Reveal.label(),
+            Self::Open => "Open output",
+            Self::Reveal => "Show in folder",
             Self::Retry => "Retry",
             Self::Details => "Details",
             Self::CopyDetails => "Copy details",
@@ -1350,6 +1350,286 @@ mod tests {
         queue::QueuedOperation,
         remux::model::RemuxRequest,
     };
+    use crate::{
+        media::process::MediaProcessState,
+        queue::execution::test_support::{
+            FakeProcessControl, TestDirectory, media, poll, remux, start, tools,
+        },
+    };
+
+    #[test]
+    fn waiting_controls_follow_order_while_running_stopping_and_settling() {
+        use super::WaitingAction as Action;
+        use crate::queue::WaitingJobMove;
+        let directory = TestDirectory::new("waiting-controls");
+        let (identity, media) = media(&directory, "source.mkv");
+        let mut queue = MediaQueue::new();
+        let enqueue = |queue: &mut MediaQueue, name: &str| {
+            queue
+                .enqueue(
+                    &identity,
+                    &media,
+                    remux(&media, directory.path().join(name)),
+                )
+                .unwrap()
+        };
+        let terminal = enqueue(&mut queue, "terminal.mkv");
+        assert!(queue.cancel_queue());
+        let active = enqueue(&mut queue, "active.mkv");
+        let first = enqueue(&mut queue, "first.mkv");
+        let second = enqueue(&mut queue, "second.mkv");
+        let third = enqueue(&mut queue, "third.mkv");
+        let process = FakeProcessControl::deferred_cancellation();
+        let handle = process.clone();
+        let mut launched = Vec::new();
+        let mut launcher = |id, _| {
+            launched.push(id);
+            Ok(if id == active {
+                process.clone()
+            } else {
+                FakeProcessControl::running()
+            })
+        };
+        let tools = tools(&directory);
+        let stopped = WaitingControls::for_job(&queue, first).unwrap();
+        assert!(stopped.allows(Action::Edit));
+        assert!(start(&mut queue, &tools, true, &mut launcher));
+        assert_eq!(queue.active_job(), Some(active));
+        assert!(WaitingControls::for_job(&queue, active).is_none());
+        assert!(WaitingControls::for_job(&queue, terminal).is_none());
+        let first_controls = WaitingControls::for_job(&queue, first).unwrap();
+        assert_eq!(
+            Action::ALL.map(|action| first_controls.allows(action)),
+            [false, true, true, true, true]
+        );
+        let third_controls = WaitingControls::for_job(&queue, third).unwrap();
+        assert_eq!(
+            Action::ALL.map(|action| third_controls.allows(action)),
+            [true, false, true, true, true]
+        );
+        assert!(queue.move_waiting(third, WaitingJobMove::Earlier).unwrap());
+        assert_eq!(
+            waiting_focus_after(&queue, third, third_controls.index, Action::Earlier),
+            Some((third, Action::Earlier))
+        );
+        assert!(queue.move_waiting(third, WaitingJobMove::Earlier).unwrap());
+        assert_eq!(
+            waiting_focus_after(&queue, third, 1, Action::Earlier),
+            Some((third, Action::Later))
+        );
+        assert!(queue.remove_waiting(first));
+        assert_eq!(
+            waiting_focus_after(&queue, first, 1, Action::Remove),
+            Some((second, Action::Remove))
+        );
+        assert!(WaitingControls::for_job(&queue, first).is_none());
+        assert!(queue.move_waiting(first, WaitingJobMove::Later).is_err());
+        assert!(!queue.remove_waiting(active));
+        assert!(
+            queue
+                .move_waiting(terminal, WaitingJobMove::Earlier)
+                .is_err()
+        );
+        assert_eq!(queue.run_state(), QueueRunState::Running);
+        assert!(queue.stop_after_current());
+        assert!(queue.move_waiting(second, WaitingJobMove::Earlier).unwrap());
+        assert!(queue.remove_waiting(third));
+        assert_eq!(
+            waiting_focus_after(&queue, third, 1, Action::Remove),
+            Some((second, Action::Remove))
+        );
+        assert_eq!(queue.run_state(), QueueRunState::StoppingAfterCurrent);
+        assert!(queue.cancel_current());
+        assert!(
+            WaitingControls::for_job(&queue, second)
+                .unwrap()
+                .allows(Action::Edit)
+        );
+        handle.set_state(MediaProcessState::Cancelled);
+        poll(&mut queue, &tools, true, &mut launcher);
+        assert_eq!(queue.run_state(), QueueRunState::Stopped);
+        let remaining = WaitingControls::for_job(&queue, second).unwrap();
+        assert_eq!(
+            Action::ALL.map(|action| remaining.allows(action)),
+            [false, false, true, true, true]
+        );
+        assert!(start(&mut queue, &tools, true, &mut launcher));
+        assert_eq!(queue.active_job(), Some(second));
+        assert_eq!(launched, [active, second]);
+        assert_eq!(queue.jobs()[0].id(), terminal);
+        assert_eq!(queue.jobs()[0].state(), &QueueJobState::Cancelled);
+        assert_eq!(queue.jobs()[1].id(), active);
+        assert_eq!(queue.jobs()[1].state(), &QueueJobState::Cancelled);
+        assert_eq!(waiting_focus_after(&queue, second, 0, Action::Remove), None);
+    }
+
+    #[test]
+    fn scheduler_controls_follow_owned_job_across_cancel_stop_and_restart() {
+        use std::collections::VecDeque;
+        let directory = TestDirectory::new("queue-control-transitions");
+        let (identity, media) = media(&directory, "source.mkv");
+        let mut queue = MediaQueue::new();
+        let first_id = queue
+            .enqueue(
+                &identity,
+                &media,
+                remux(&media, directory.path().join("first.mkv")),
+            )
+            .unwrap();
+        let second_id = queue
+            .enqueue(
+                &identity,
+                &media,
+                remux(&media, directory.path().join("second.mkv")),
+            )
+            .unwrap();
+        let first = FakeProcessControl::deferred_cancellation();
+        let first_handle = first.clone();
+        let second = FakeProcessControl::deferred_cancellation();
+        let second_handle = second.clone();
+        let mut processes = VecDeque::from([first, second]);
+        let mut launcher = |_, _| Ok(processes.pop_front().expect("one launch per job"));
+        let tools = tools(&directory);
+        let controls = |queue: &MediaQueue| Controls::new(queue, 0, None);
+        assert_eq!(controls(&queue).status, SchedulerStatus::Idle);
+        assert!(controls(&queue).allows(QueueAction::Start, None));
+        assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
+        assert_eq!(
+            Controls::new(&queue, 0, Some("Media tools unavailable".to_owned())).status,
+            SchedulerStatus::StartUnavailable
+        );
+        assert!(
+            !Controls::new(&queue, 0, Some("Media tools unavailable".to_owned()))
+                .allows(QueueAction::Start, None)
+        );
+        assert!(start(&mut queue, &tools, true, &mut launcher));
+        assert_eq!(controls(&queue).status, SchedulerStatus::Running);
+        assert!(controls(&queue).allows(QueueAction::CancelQueue, None));
+        assert!(controls(&queue).allows(QueueAction::StopAfterCurrent, None));
+        assert!(controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
+        assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(second_id)));
+        first_handle.report_progress([
+            "out_time_us=5000000".to_owned(),
+            "progress=continue".to_owned(),
+        ]);
+        poll(&mut queue, &tools, true, &mut launcher);
+        assert_eq!(
+            job_progress(&queue, first_id).and_then(|progress| progress.fraction),
+            Some(0.5)
+        );
+        assert!(job_progress(&queue, second_id).is_none());
+        assert!(queue.stop_after_current());
+        assert_eq!(controls(&queue).primary_label, "Stop after current");
+        assert_eq!(controls(&queue).status, SchedulerStatus::Finishing);
+        assert!(queue.cancel_current());
+        assert_eq!(controls(&queue).status, SchedulerStatus::Cancelling);
+        assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
+        assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
+        assert!(!controls(&queue).allows(QueueAction::Start, None));
+        poll(&mut queue, &tools, true, &mut launcher);
+        assert_eq!(queue.active_job(), Some(first_id));
+        assert_eq!(
+            job_progress(&queue, first_id).and_then(|progress| progress.fraction),
+            Some(0.5)
+        );
+        first_handle.set_state(MediaProcessState::Cancelled);
+        poll(&mut queue, &tools, true, &mut launcher);
+        assert_eq!(controls(&queue).status, SchedulerStatus::Idle);
+        assert!(controls(&queue).allows(QueueAction::Start, None));
+        assert!(start(&mut queue, &tools, true, &mut launcher));
+        assert!(job_progress(&queue, first_id).is_none());
+        assert!(job_progress(&queue, second_id).is_none()); // no measured progress yet
+        assert!(!controls(&queue).allows(QueueAction::CancelCurrent, Some(first_id)));
+        assert!(controls(&queue).allows(QueueAction::CancelCurrent, Some(second_id)));
+        assert!(queue.cancel_queue());
+        assert_eq!(controls(&queue).primary_label, "Start queue");
+        assert_eq!(controls(&queue).status, SchedulerStatus::Cancelling);
+        assert_eq!(queue.run_state(), QueueRunState::Stopped);
+        assert!(!controls(&queue).allows(QueueAction::Start, None));
+        assert!(!controls(&queue).allows(QueueAction::CancelQueue, None));
+        second_handle.set_state(MediaProcessState::Cancelled);
+        poll(&mut queue, &tools, true, &mut launcher);
+        assert_eq!(controls(&queue).primary_label, "Start queue");
+        assert_eq!(controls(&queue).status, SchedulerStatus::Idle);
+        assert!(!controls(&queue).allows(QueueAction::Start, None));
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    #[test]
+    fn controls_show_encoder_discovery_when_the_admitted_head_cannot_launch() {
+        use crate::queue::execution::test_support::{upscale, video_media};
+        use crate::{media::tools::VideoEncoderCapability, upscale::model::VideoEncoderSelection};
+        let directory = TestDirectory::new("encoder-controls");
+        let (identity, media) = video_media(&directory);
+        let mut queue = MediaQueue::new();
+        let first = queue
+            .enqueue(
+                &identity,
+                &media,
+                upscale(
+                    &media,
+                    directory.path().join("cpu.mp4"),
+                    VideoEncoderSelection::Cpu,
+                    VideoEncoderCapability::Available,
+                ),
+            )
+            .unwrap();
+        let second = queue
+            .enqueue(
+                &identity,
+                &media,
+                upscale(
+                    &media,
+                    directory.path().join("auto.mp4"),
+                    VideoEncoderSelection::Auto,
+                    VideoEncoderCapability::Available,
+                ),
+            )
+            .unwrap();
+        let process = FakeProcessControl::running();
+        let tools = tools(&directory);
+        let mut launcher = |_, _| Ok(process.clone());
+        assert!(start(&mut queue, &tools, false, &mut launcher));
+        assert_eq!(queue.active_job(), Some(first));
+        assert!(queue.cancel_current());
+        poll(&mut queue, &tools, false, &mut launcher);
+        assert_eq!(queue.active_job(), None);
+        assert_eq!(queue.waiting_jobs().next().unwrap().id(), second);
+        let controls = Controls::new(&queue, 0, None);
+        assert_eq!(controls.status, SchedulerStatus::CheckingEncoders);
+        assert_eq!(controls.primary_label, "Stop queue");
+        assert!(controls.allows(QueueAction::StopAfterCurrent, None));
+    }
+
+    #[test]
+    fn start_controls_project_the_entire_pending_set_and_readiness() {
+        use crate::app::{
+            Operation,
+            discovery::{MediaToolsDiscovery, MediaToolsState},
+        };
+        let directory = TestDirectory::new("pending-controls");
+        let mut app = Application::default();
+        app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools(&directory)));
+        let (identity, source) = media(&directory, "one.mkv");
+        app.open_test_source(identity, source, Operation::Remux);
+        let controls = Controls::for_app(&app);
+        assert_eq!(controls.primary_label, "Start processing");
+        assert_eq!(controls.primary, Some(QueueAction::Start));
+        let (identity, source) = media(&directory, "two.mkv");
+        app.open_test_source(identity, source, Operation::Remux);
+        let controls = Controls::for_app(&app);
+        assert_eq!(controls.primary_label, "Start queue");
+        assert_eq!(controls.primary, Some(QueueAction::Start));
+        app.source_workspace_editor_mut()
+            .unwrap()
+            .remux
+            .set_custom_output_path(directory.path().join("missing/output.mkv"));
+        let controls = Controls::for_app(&app);
+        assert_eq!(controls.primary, None);
+        assert_eq!(controls.status, SchedulerStatus::StartUnavailable);
+        assert!(controls.start_blocker.unwrap().contains("two.mkv"));
+    }
+
     fn job(id: u64, source: &Path, output: &Path, state: QueueJobState) -> QueuedJob {
         let mut job = QueuedJob::new(
             JobId::new(id),

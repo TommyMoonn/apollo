@@ -82,7 +82,9 @@ impl OperationEditorState {
         self.upscale.seed_output_directory(directory);
         self.remux.seed_output_directory(directory);
         self.audio_extract.seed_output_directory(directory);
-        self.frame_capture.seed_output_directory(directory);
+        self.frame_capture
+            .selection
+            .seed_output_directory(directory);
     }
 
     pub(crate) fn hydrate(&mut self, operation: &QueuedOperation) {
@@ -153,6 +155,7 @@ impl OperationEditorState {
                 }),
             Operation::FrameCapture => self
                 .frame_capture
+                .selection
                 .validated_request(media)
                 .map(QueuedOperation::FrameCapture)
                 .map_err(|error| match error {

@@ -11,7 +11,6 @@ use crate::{
         model::{UpscaleDefaults, UpscaleEncoderSettings, UpscaleTarget, VideoCodec},
     },
 };
-use std::ops::{Deref, DerefMut};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BatchDefaults {
@@ -85,20 +84,6 @@ pub(crate) struct BatchEditState {
     pub(crate) queue_bulk: QueueBulkEdit,
 }
 
-impl Deref for BatchEditState {
-    type Target = OperationEditorState;
-
-    fn deref(&self) -> &Self::Target {
-        &self.editor
-    }
-}
-
-impl DerefMut for BatchEditState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.editor
-    }
-}
-
 impl Application {
     #[cfg(any(windows, test))]
     pub(crate) fn begin_queue_bulk_edit(&mut self, operation: Operation) -> bool {
@@ -158,7 +143,7 @@ impl Application {
     }
 
     #[cfg(any(windows, test))]
-    pub(crate) fn active_batch_editor(&self) -> Option<&BatchEditState> {
+    fn active_batch_editor(&self) -> Option<&BatchEditState> {
         self.batch_edit
             .as_ref()
             .filter(|_| self.navigation() == NavigationState::BatchEdit)
@@ -170,23 +155,17 @@ impl Application {
     }
 
     #[cfg(any(windows, test))]
-    pub(crate) fn batch_editor_mut(&mut self, session: u64) -> Option<&mut OperationEditorState> {
-        if self.is_closing() || self.active_batch_editor()?.session_id != session {
+    pub(crate) fn shared_defaults_editor_mut(
+        &mut self,
+        session: u64,
+    ) -> Option<&mut OperationEditorState> {
+        if self.is_closing() || self.active_batch_editor()?.editor.session_id != session {
             return None;
         }
         let edit = self.batch_edit.as_mut()?;
         edit.editor.error = None;
         edit.editor.error_details_open = false;
         Some(&mut edit.editor)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn shared_defaults_editor_mut(
-        &mut self,
-        session: u64,
-    ) -> Option<&mut OperationEditorState> {
-        self.shared_defaults_editor()?;
-        self.batch_editor_mut(session)
     }
 
     #[cfg(any(windows, test))]
@@ -346,11 +325,11 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
             track_policy: edit.extract_batch_track_policy,
         }),
         Operation::FrameCapture => {
-            let timestamp = edit.frame_capture.timestamp_text().parse().ok()?;
+            let timestamp = edit.frame_capture.selection.timestamp_text().parse().ok()?;
             crate::frame_capture::validation::validate_frame_timestamp(timestamp, None).ok()?;
             Some(BatchDefaults::FrameCapture {
                 timestamp,
-                format: edit.frame_capture.format(),
+                format: edit.frame_capture.selection.format(),
             })
         }
     }
@@ -422,7 +401,7 @@ pub(crate) fn apply_batch_defaults(edit: &mut OperationEditorState, defaults: &B
             edit.frame_capture
                 .selection
                 .set_timestamp_text(media, timestamp.to_string());
-            edit.frame_capture.set_format(*format);
+            edit.frame_capture.selection.set_format(*format);
         }
     }
 }

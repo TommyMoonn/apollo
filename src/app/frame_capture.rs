@@ -23,11 +23,7 @@ use crate::media::{
     error::MediaError, intake::SourceIdentity, model::MediaFile, process::MediaProcessWake,
     tools::MediaTools,
 };
-use std::{
-    collections::VecDeque,
-    ops::{Deref, DerefMut},
-    time::Instant,
-};
+use std::{collections::VecDeque, time::Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionSettle {
     Debounced,
@@ -98,20 +94,6 @@ impl FrameCaptureEditorState {
         request: &crate::frame_capture::model::FrameCaptureRequest,
     ) {
         self.selection = FrameCaptureDraft::from_request(media, request);
-    }
-}
-
-impl Deref for FrameCaptureEditorState {
-    type Target = FrameCaptureDraft;
-
-    fn deref(&self) -> &Self::Target {
-        &self.selection
-    }
-}
-
-impl DerefMut for FrameCaptureEditorState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.selection
     }
 }
 
@@ -403,13 +385,16 @@ impl FrameCaptureEditorState {
         self.source_identity.is_some()
             && !media.video_streams.is_empty()
             && self.queued_steps.len() < MAX_QUEUED_STEPS
-            && self.valid_position(media).is_some_and(|position| {
-                self.pending_step.is_some()
-                    || !matches!(
-                        self.frame_navigator.navigate(position, direction, step),
-                        FrameNavigation::Boundary
-                    )
-            })
+            && self
+                .selection
+                .valid_position(media)
+                .is_some_and(|position| {
+                    self.pending_step.is_some()
+                        || !matches!(
+                            self.frame_navigator.navigate(position, direction, step),
+                            FrameNavigation::Boundary
+                        )
+                })
     }
 
     pub(crate) fn pending_outcome(&mut self) -> Option<FrameNavigation> {
@@ -787,7 +772,7 @@ impl super::Application {
         if text.is_some() || scrub.is_some() {
             editor.playback_error = None;
         }
-        let previous = editor.valid_position(media);
+        let previous = editor.selection.valid_position(media);
         if let Some(milliseconds) = scrub {
             let position =
                 crate::frame_capture::model::FrameTimestamp::from_milliseconds(milliseconds).into();
@@ -800,15 +785,16 @@ impl super::Application {
             {
                 return None;
             }
-            if editor.valid_position(media).is_none()
-                || editor.displayed_position().display_timestamp() != position.display_timestamp()
+            if editor.selection.valid_position(media).is_none()
+                || editor.selection.displayed_position().display_timestamp()
+                    != position.display_timestamp()
             {
-                editor.set_position(media, position);
+                editor.selection.set_position(media, position);
             }
         } else if let Some(text) = text {
-            editor.set_timestamp_text(media, text);
+            editor.selection.set_timestamp_text(media, text);
         }
-        let position = editor.valid_position(media);
+        let position = editor.selection.valid_position(media);
         if previous != position {
             work.cancel_copy();
             editor.copy_status = FrameCopyStatus::Idle;
@@ -881,7 +867,7 @@ impl super::Application {
         let (media, editor) = self.frame_context()?;
         if self.frame_work.playback.active()
             || media.video_streams.is_empty()
-            || editor.valid_position(media).is_none()
+            || editor.selection.valid_position(media).is_none()
             || !matches!(
                 editor.preview.state(),
                 crate::frame_capture::preview::PreviewState::Idle
@@ -1016,7 +1002,7 @@ impl super::Application {
                         ) {
                             editor.schedule_preview(
                                 media,
-                                editor.valid_position(media),
+                                editor.selection.valid_position(media),
                                 PositionSettle::Immediate,
                                 now,
                             );
@@ -1123,7 +1109,7 @@ impl super::Application {
                 editor.session_id == session
                     && editor.source_identity.is_some()
                     && editor.pending_step.is_none()
-                    && editor.valid_position(media).is_some()
+                    && editor.selection.valid_position(media).is_some()
                     && !media.video_streams.is_empty()
             })
     }
@@ -1171,7 +1157,7 @@ impl super::Application {
                     && editor.accepts_copy(session, request)
                     && editor.pending_step.is_none()
                     && request.is_none_or(|request| {
-                        editor.valid_position(media) == Some(request.position)
+                        editor.selection.valid_position(media) == Some(request.position)
                     })
             })
     }
@@ -1233,7 +1219,7 @@ impl super::Application {
                 editor.session_id == session
                     && editor.pending_step.is_none()
                     && editor.source_identity.is_some()
-                    && editor.valid_position(media).is_some()
+                    && editor.selection.valid_position(media).is_some()
                     && !media.video_streams.is_empty()
             })
     }
@@ -1263,7 +1249,7 @@ impl super::Application {
             {
                 editor.schedule_preview(
                     media,
-                    editor.valid_position(media),
+                    editor.selection.valid_position(media),
                     PositionSettle::Immediate,
                     now,
                 );
@@ -1282,7 +1268,7 @@ impl super::Application {
         };
         let (Some(source), Some(position)) = (
             editor.source_identity.as_ref(),
-            editor.valid_position(media),
+            editor.selection.valid_position(media),
         ) else {
             return false;
         };
@@ -1342,7 +1328,7 @@ impl super::Application {
                         ) {
                             editor.schedule_preview(
                                 media,
-                                editor.valid_position(media),
+                                editor.selection.valid_position(media),
                                 PositionSettle::Immediate,
                                 now,
                             );
@@ -1371,7 +1357,7 @@ impl super::Application {
                     ) {
                         editor.schedule_preview(
                             media,
-                            editor.valid_position(media),
+                            editor.selection.valid_position(media),
                             PositionSettle::Immediate,
                             now,
                         );
@@ -1652,10 +1638,10 @@ impl super::Application {
         if retry_forward {
             // An internal cursor advance is not a visible change. Do not rebuild
             // the whole screen for each intermediate decoder batch.
-            let before = editor.valid_position(media);
+            let before = editor.selection.valid_position(media);
             self.advance_frame_step(now, wake.clone());
             changed |= self.frame_context().is_some_and(|(media, editor)| {
-                editor.valid_position(media) != before || editor.pending_step.is_none()
+                editor.selection.valid_position(media) != before || editor.pending_step.is_none()
             });
         }
         // Preserve each click's exact step (including direction changes and

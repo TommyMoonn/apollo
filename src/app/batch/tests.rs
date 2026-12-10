@@ -180,13 +180,15 @@ fn queue_bulk_edit_preserves_per_file_overrides_and_excludes_later_imports() {
         crate::audio_mix::draft::tests::media(),
     );
     let session = app.shared_defaults_editor().unwrap().session_id;
-    let shared = app.batch_editor_mut(session).unwrap();
+    assert!(app.shared_defaults_editor_mut(session + 1).is_none());
+    let shared = app.shared_defaults_editor_mut(session).unwrap();
     shared.mix_track_policy = crate::audio_mix::model::TrackPolicy::First;
     shared
         .audio_mix
         .set_container(&shared.media, OutputContainer::Mkv);
 
     assert!(app.save_batch_edit());
+    assert!(app.shared_defaults_editor_mut(session).is_none());
     for id in [first, second] {
         let editor = app.queue.entry_editor(id).unwrap();
         assert_eq!(editor.audio_mix.container(), OutputContainer::Mkv);
@@ -255,7 +257,7 @@ fn queue_bulk_override_replacement_requires_confirmation_and_clears_only_that_op
     assert!(app.begin_queue_bulk_edit(Operation::AudioMix));
     assert!(app.set_queue_bulk_replace_overrides(true));
     let session = app.shared_defaults_editor().unwrap().session_id;
-    let shared = app.batch_editor_mut(session).unwrap();
+    let shared = app.shared_defaults_editor_mut(session).unwrap();
     shared
         .audio_mix
         .set_container(&shared.media, OutputContainer::Mkv);
@@ -310,7 +312,7 @@ fn queue_bulk_cancel_requires_discard_and_leaves_drafts_unmodified() {
 
     assert!(app.begin_queue_bulk_edit(Operation::Remux));
     let session = app.shared_defaults_editor().unwrap().session_id;
-    app.batch_editor_mut(session)
+    app.shared_defaults_editor_mut(session)
         .unwrap()
         .remux
         .set_container(MediaContainer::Mp4);
@@ -359,7 +361,7 @@ fn queue_bulk_apply_validates_the_whole_snapshot_before_mutating_any_entry() {
     let original = app.queue.entry_editor(first).unwrap().remux.container();
     assert!(app.begin_queue_bulk_edit(Operation::Remux));
     let session = app.shared_defaults_editor().unwrap().session_id;
-    app.batch_editor_mut(session)
+    app.shared_defaults_editor_mut(session)
         .unwrap()
         .remux
         .set_container(MediaContainer::Mp4);
@@ -370,7 +372,7 @@ fn queue_bulk_apply_validates_the_whole_snapshot_before_mutating_any_entry() {
         app.queue.entry_editor(first).unwrap().remux.container(),
         original
     );
-    let error = app.active_batch_editor().unwrap().error.as_ref();
+    let error = app.shared_defaults_editor().unwrap().error.as_ref();
     assert!(
         error.is_some(),
         "bulk apply should explain its stale target"
@@ -480,7 +482,7 @@ fn queue_bulk_reverting_shared_settings_does_not_require_discard_confirmation() 
     let original = app.settings.operations.remux.container;
     assert!(app.begin_queue_bulk_edit(Operation::Remux));
     let session = app.shared_defaults_editor().unwrap().session_id;
-    let shared = app.batch_editor_mut(session).unwrap();
+    let shared = app.shared_defaults_editor_mut(session).unwrap();
     shared.remux.set_container(MediaContainer::Mp4);
     shared.remux.set_container(original);
 

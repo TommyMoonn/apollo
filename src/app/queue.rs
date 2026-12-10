@@ -387,6 +387,18 @@ impl QueueWorkflow {
 
 #[cfg(any(windows, test))]
 impl Application {
+    pub(crate) fn queue(&self) -> &QueueWorkflow {
+        &self.queue
+    }
+
+    pub(crate) fn move_pending_entry(&mut self, id: entries::QueueEntryId, earlier: bool) -> bool {
+        !self.is_closing() && self.queue_origin().is_some() && self.queue.move_pending(id, earlier)
+    }
+
+    pub(crate) fn confirm_queue_removal(&mut self, removal: QueueRemoval) -> bool {
+        !self.is_closing() && self.queue_origin().is_some() && self.queue.confirm_removal(removal)
+    }
+
     pub(crate) fn open_waiting_job(&mut self, id: JobId) -> bool {
         if self.is_closing() || self.queue_origin().is_none() {
             return false;
@@ -438,11 +450,18 @@ pub enum QueueAction {
     None,
 }
 
+/// A request for the recorded, successfully published output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputAction {
+    Open,
+    Reveal,
+}
+
 /// Native and presentation work stays in the adapter.
 pub(crate) enum QueueEffect {
     Handled(bool),
     AddFiles,
-    Output(crate::native::OutputAction, PathBuf),
+    Output(OutputAction, PathBuf),
     Returned,
 }
 
@@ -607,6 +626,11 @@ impl QueueWorkflow {
     #[cfg(test)]
     pub(crate) fn scheduler_mut(&mut self) -> &mut MediaQueue {
         &mut self.scheduler
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn pending_entry_ids(&self) -> impl Iterator<Item = entries::QueueEntryId> + '_ {
+        self.entries.pending_ids()
     }
 
     pub(crate) fn pending_entry_count(&self) -> usize {
@@ -1068,9 +1092,9 @@ impl Application {
                     return Handled(false);
                 };
                 let action = if matches!(action, QueueAction::OpenOutput(_)) {
-                    crate::native::OutputAction::Open
+                    OutputAction::Open
                 } else {
-                    crate::native::OutputAction::Reveal
+                    OutputAction::Reveal
                 };
                 Output(action, output.to_path_buf())
             }
@@ -1101,7 +1125,7 @@ impl Application {
 
     pub(crate) fn settle_output_action(
         &mut self,
-        action: crate::native::OutputAction,
+        action: OutputAction,
         output: &Path,
         result: std::io::Result<()>,
     ) -> bool {
@@ -1110,7 +1134,10 @@ impl Application {
             Err(error) => {
                 self.queue_action_error = Some(format!(
                     "{} failed for {}: {error}. Check that the output still exists and can be opened.",
-                    action.label(),
+                    match action {
+                        OutputAction::Open => "Open output",
+                        OutputAction::Reveal => "Show in folder",
+                    },
                     output.display()
                 ));
                 false

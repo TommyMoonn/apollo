@@ -44,7 +44,6 @@ use crate::{
 };
 
 use super::{
-    MINIMUM_CONTENT_DIMENSIONS,
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, radius_px, ui_px},
     file_intake,
@@ -846,7 +845,7 @@ impl ApolloRoot {
         if !self.can_navigate() || self.core.queue_origin().is_none() {
             return;
         }
-        let Some(controls) = WaitingControls::for_job(self.core.queue.scheduler(), id) else {
+        let Some(controls) = WaitingControls::for_job(self.core.queue().scheduler(), id) else {
             self.core.queue_action_error = Some("This job is no longer waiting.".into());
             window.focus(&self.queue_back_focus, cx);
             cx.notify();
@@ -914,7 +913,7 @@ impl ApolloRoot {
             return;
         }
         let target = WaitingTarget::Pending(id);
-        if !self.core.queue.can_remove(target) {
+        if !self.core.queue().can_remove(target) {
             return;
         }
         match action {
@@ -930,11 +929,10 @@ impl ApolloRoot {
             WaitingAction::Earlier | WaitingAction::Later => {
                 if self
                     .core
-                    .queue
-                    .move_pending(id, action == WaitingAction::Earlier)
+                    .move_pending_entry(id, action == WaitingAction::Earlier)
                 {
                     self.core.queue_action_error = None;
-                    let ids: Vec<_> = self.core.queue.entries.pending_ids().collect();
+                    let ids: Vec<_> = self.core.queue().pending_entry_ids().collect();
                     let Some(index) = ids.iter().position(|entry| *entry == id) else {
                         return;
                     };
@@ -969,22 +967,21 @@ impl ApolloRoot {
             return;
         }
         let (removal, message, index) = if let Some(target) = target {
-            if !self.core.queue.can_remove(target) {
+            if !self.core.queue().can_remove(target) {
                 return;
             }
-            let Some(name) = self.core.queue.waiting_name(target) else {
+            let Some(name) = self.core.queue().waiting_name(target) else {
                 return;
             };
             let index = match target {
                 WaitingTarget::Pending(id) => self
                     .core
-                    .queue
-                    .entries
-                    .pending_ids()
+                    .queue()
+                    .pending_entry_ids()
                     .position(|entry| entry == id),
                 WaitingTarget::Admitted(id) => self
                     .core
-                    .queue
+                    .queue()
                     .scheduler()
                     .waiting_jobs()
                     .position(|job| job.id() == id),
@@ -997,7 +994,7 @@ impl ApolloRoot {
                 index,
             )
         } else {
-            let Some(QueueRemoval::All(targets)) = self.core.queue.removal_all() else {
+            let Some(QueueRemoval::All(targets)) = self.core.queue().removal_all() else {
                 return;
             };
             let message = format!(
@@ -1030,7 +1027,7 @@ impl ApolloRoot {
         let changed = confirmed
             && self.can_navigate()
             && self.core.queue_origin().is_some()
-            && self.core.queue.confirm_removal(removal);
+            && self.core.confirm_queue_removal(removal);
         if confirmed && !changed {
             self.core.queue_action_error =
                 Some("The selected jobs are no longer eligible for removal.".into());
@@ -1039,12 +1036,12 @@ impl ApolloRoot {
         }
         let surviving_focus = match target {
             Some(WaitingTarget::Pending(id)) => {
-                if self.core.queue.can_remove(WaitingTarget::Pending(id)) {
+                if self.core.queue().can_remove(WaitingTarget::Pending(id)) {
                     previous.clone()
                 } else {
-                    let mut ids = self.core.queue.entries.pending_ids();
+                    let mut ids = self.core.queue().pending_entry_ids();
                     ids.nth(index.unwrap_or(0))
-                        .or_else(|| self.core.queue.entries.pending_ids().last())
+                        .or_else(|| self.core.queue().pending_entry_ids().last())
                         .and_then(|id| {
                             self.pending_entry_focus
                                 .get(&(id, WaitingAction::Remove))
@@ -1053,11 +1050,11 @@ impl ApolloRoot {
                 }
             }
             Some(WaitingTarget::Admitted(id)) => {
-                if self.core.queue.can_remove(WaitingTarget::Admitted(id)) {
+                if self.core.queue().can_remove(WaitingTarget::Admitted(id)) {
                     previous.clone()
                 } else {
                     queue::waiting_focus_after(
-                        self.core.queue.scheduler(),
+                        self.core.queue().scheduler(),
                         id,
                         index.unwrap_or(0),
                         WaitingAction::Remove,
@@ -1065,7 +1062,7 @@ impl ApolloRoot {
                     .and_then(|key| self.waiting_focus.get(&key).cloned())
                 }
             }
-            None if !changed && self.core.queue.can_remove_all() => previous,
+            None if !changed && self.core.queue().can_remove_all() => previous,
             None => None,
         };
         window.focus(
@@ -1112,7 +1109,7 @@ impl ApolloRoot {
         }
         let Some(job) = self
             .core
-            .queue
+            .queue()
             .scheduler()
             .jobs()
             .iter()
@@ -1148,8 +1145,11 @@ impl ApolloRoot {
                 match self.core.queue_action(command, || progress.begin()) {
                     QueueEffect::Handled(true) => {}
                     QueueEffect::Output(action, output) => {
-                        self.core
-                            .settle_output_action(action, &output, action.run(&output));
+                        self.core.settle_output_action(
+                            action,
+                            &output,
+                            native::run_output_action(action, &output),
+                        );
                     }
                     _ => {
                         self.core.queue_action_error.get_or_insert_with(|| "The job action is no longer available. Check the queue and try again.".into());
@@ -1170,7 +1170,7 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) {
         let target =
-            queue::waiting_focus_after(self.core.queue.scheduler(), id, previous_index, action);
+            queue::waiting_focus_after(self.core.queue().scheduler(), id, previous_index, action);
         let focus = target
             .and_then(|target| self.waiting_focus.get(&target))
             .unwrap_or(&self.queue_back_focus);
@@ -1194,7 +1194,7 @@ impl ApolloRoot {
                 };
                 let Some(job) = self
                     .core
-                    .queue
+                    .queue()
                     .scheduler()
                     .jobs()
                     .iter()
@@ -1217,7 +1217,7 @@ impl ApolloRoot {
                 )
             }
             QueueAction::CancelQueue if self.queue_controls().cancel_queue => {
-                let target = self.core.queue.cancellation_targets();
+                let target = self.core.queue().cancellation_targets();
                 let QueueConfirmation::CancelQueue { jobs, pending } = &target else {
                     unreachable!()
                 };
@@ -1228,7 +1228,7 @@ impl ApolloRoot {
                 (target, message, self.queue_cancel_focus.clone())
             }
             QueueAction::ClearFinished => {
-                let target = self.core.queue.finished_targets();
+                let target = self.core.queue().finished_targets();
                 let QueueConfirmation::ClearFinished { jobs, pending } = &target else {
                     unreachable!()
                 };
@@ -1272,7 +1272,7 @@ impl ApolloRoot {
             if self.core.confirm_queue_action(target) {
                 self.core.queue_action_error = None;
                 if clearing {
-                    let scheduler = self.core.queue.scheduler();
+                    let scheduler = self.core.queue().scheduler();
                     if self
                         .expanded_failure
                         .is_some_and(|id| !scheduler.jobs().iter().any(|job| job.id() == id))
@@ -1294,7 +1294,7 @@ impl ApolloRoot {
         }
         let survives = if clearing {
             let QueueConfirmation::ClearFinished { jobs, pending } =
-                self.core.queue.finished_targets()
+                self.core.queue().finished_targets()
             else {
                 unreachable!()
             };
@@ -2522,13 +2522,14 @@ impl ApolloRoot {
             );
         };
         let session = editor.session_id;
-        let text = editor.timestamp_text().to_owned();
+        let text = editor.selection.timestamp_text().to_owned();
         let duration = media.duration;
         let value = editor
+            .selection
             .displayed_position()
             .display_timestamp()
             .milliseconds();
-        let valid = editor.valid_position(media).is_some();
+        let valid = editor.selection.valid_position(media).is_some();
         let feedback = if valid {
             None
         } else {
@@ -2898,7 +2899,7 @@ impl ApolloRoot {
         let [minimum_width, minimum_height] = super::layout::FRAME_PREVIEW_MIN_STAGE_SIZE;
         let preview = self.frame_preview.render(
             &editor.preview,
-            editor.valid_position(media),
+            editor.selection.valid_position(media),
             [
                 preview_size[0].max(minimum_width).min(preview_width),
                 preview_size[1].max(minimum_height),
@@ -3357,10 +3358,12 @@ impl ApolloRoot {
                 .iter()
                 .position(|format| *format == edit.audio_extract.format())
                 .expect("supported format"),
-            Operation::FrameCapture => usize::from(edit.frame_capture.format() == FRAME_FORMATS[1]),
+            Operation::FrameCapture => {
+                usize::from(edit.frame_capture.selection.format() == FRAME_FORMATS[1])
+            }
             Operation::VideoUpscale => 0,
         };
-        let timestamp = edit.frame_capture.timestamp_text().to_owned();
+        let timestamp = edit.frame_capture.selection.timestamp_text().to_owned();
         let mut body = div().flex().flex_col().gap(ui_px(M.related)).w_full();
         let mut ready = true;
         if let Some(summary) = bulk_summary {
@@ -3665,16 +3668,16 @@ impl ApolloRoot {
             }),
             Operation::FrameCapture => self.core.frame_context().map(|(media, editor)| {
                 use crate::frame_capture::draft::FrameCaptureReadyError;
-                let feedback = editor.validation(media).err().map(|error| match error {
+                let feedback = editor.selection.validation(media).err().map(|error| match error {
                     FrameCaptureReadyError::Timestamp(error) => error.to_string(),
                     FrameCaptureReadyError::Request(error) => error.to_string(),
                 });
                 (
                     editor.session_id,
-                    usize::from(editor.format() == FRAME_FORMATS[1]),
-                    editor.output_directory().to_path_buf(),
-                    editor.output_filename_stem().to_string_lossy().into_owned(),
-                    editor.output_filename_stem().to_str().is_some(),
+                    usize::from(editor.selection.format() == FRAME_FORMATS[1]),
+                    editor.selection.output_directory().to_path_buf(),
+                    editor.selection.output_filename_stem().to_string_lossy().into_owned(),
+                    editor.selection.output_filename_stem().to_str().is_some(),
                     feedback,
                 )
             }),
@@ -3876,7 +3879,7 @@ impl ApolloRoot {
                     .filter(|_| {
                         operation != Operation::FrameCapture
                             || self.core.frame_context().is_some_and(|(media, editor)| {
-                                editor.valid_position(media).is_some()
+                                editor.selection.valid_position(media).is_some()
                             })
                     })
                     .map(|text| components::inline_message(text, palette)),
@@ -3953,7 +3956,7 @@ impl ApolloRoot {
         }
         if self.core.source_workspace_entry_id().is_some()
             && self.core.source_workspace_is_editable()
-            && self.core.queue.scheduler().can_edit()
+            && self.core.queue().scheduler().can_edit()
         {
             let blocker = self.core.start_blocker();
             let mut start = Button::new("start-processing", self.core.start_label(), Tone::Primary);
@@ -4038,7 +4041,7 @@ impl ApolloRoot {
                 editor.session_id == session
                     && !self.core.frame_work.playback_active()
                     && editor.pending_step.is_none()
-                    && editor.can_capture(media)
+                    && editor.selection.can_capture(media)
             })
     }
 
@@ -4056,7 +4059,7 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) {
         if !self.can_navigate()
-            || self.core.source_entry.is_none()
+            || self.core.source_workspace_entry_id().is_none()
             || !self.core.source_workspace_is_editable()
             || self.operation_session(operation) != Some(session)
             || self.output_composing(session, cx)
@@ -4701,7 +4704,7 @@ impl ApolloRoot {
                     .iter()
                     .find(|(_, handle)| **handle == focused)
             {
-                match WaitingControls::for_job(self.core.queue.scheduler(), id) {
+                match WaitingControls::for_job(self.core.queue().scheduler(), id) {
                     Some(controls) if !controls.allows(action) => {
                         self.focus_waiting_after(id, controls.index, action, window, cx)
                     }
@@ -5143,7 +5146,7 @@ impl Render for ApolloRoot {
             NavigationState::Queue { .. } => {
                 let ids: HashSet<_> = self
                     .core
-                    .queue
+                    .queue()
                     .scheduler()
                     .waiting_jobs()
                     .map(|job| job.id())
@@ -5158,7 +5161,7 @@ impl Render for ApolloRoot {
                 }
                 let finished_ids: HashSet<_> = self
                     .core
-                    .queue
+                    .queue()
                     .scheduler()
                     .jobs()
                     .iter()
@@ -5169,7 +5172,7 @@ impl Render for ApolloRoot {
                     .retain(|(id, _), _| finished_ids.contains(id));
                 for job in self
                     .core
-                    .queue
+                    .queue()
                     .scheduler()
                     .jobs()
                     .iter()
@@ -5186,11 +5189,11 @@ impl Render for ApolloRoot {
                 }
                 let pending_entries = self
                     .core
-                    .queue
+                    .queue()
                     .pending_entry_rows(self.core.discovery.upscale_capabilities());
-                let cancelled_entries = self.core.queue.cancelled_entry_rows();
+                let cancelled_entries = self.core.queue().cancelled_entry_rows();
                 let has_finished = !finished_ids.is_empty() || !cancelled_entries.is_empty();
-                let bulk_edit_groups = self.core.queue.bulk_edit_groups();
+                let bulk_edit_groups = self.core.queue().bulk_edit_groups();
                 let pending_entry_ids: HashSet<_> =
                     pending_entries.iter().map(|entry| entry.id).collect();
                 self.pending_entry_focus
@@ -5221,7 +5224,7 @@ impl Render for ApolloRoot {
                 } else {
                     add
                 };
-                let scheduler = self.core.queue.scheduler();
+                let scheduler = self.core.queue().scheduler();
                 let controls = self.queue_controls();
                 let mut primary =
                     Button::new("queue-primary", controls.primary_label, Tone::Primary);
@@ -5293,7 +5296,7 @@ impl Render for ApolloRoot {
                 } else {
                     cancel_queue
                 };
-                let remove_all_available = self.core.queue.can_remove_all();
+                let remove_all_available = self.core.queue().can_remove_all();
                 let mut remove_all =
                     Button::new("queue-remove-all", "Remove all", Tone::Destructive);
                 if remove_all_available && self.can_navigate() {
@@ -5339,7 +5342,7 @@ impl Render for ApolloRoot {
                     queue::header(
                         scheduler,
                         queue::HeaderState {
-                            pending_entries: self.core.queue.pending_entry_count(),
+                            pending_entries: self.core.queue().pending_entry_count(),
                             cancelled_entries: cancelled_entries.len(),
                             back,
                             add,
@@ -5477,7 +5480,7 @@ impl Render for ApolloRoot {
                 (header, body, actions)
             }
         };
-        let scheduler = self.core.queue.scheduler();
+        let scheduler = self.core.queue().scheduler();
         let progress = queue_progress_state(
             scheduler.run_state(),
             scheduler.is_running(),
@@ -5843,7 +5846,8 @@ async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
             ),
             size: size(px(placement.width), px(placement.height)),
         };
-        let (min_width, min_height) = MINIMUM_CONTENT_DIMENSIONS;
+        let min_width = f32::from(settings::window::MIN_WIDTH);
+        let min_height = f32::from(settings::window::MIN_HEIGHT);
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

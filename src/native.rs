@@ -1,9 +1,8 @@
 //! Native window handles and shell actions shared by presentation adapters.
+use crate::app::queue::OutputAction;
 use raw_window_handle::HasWindowHandle;
 #[cfg(target_os = "windows")]
 use raw_window_handle::RawWindowHandle;
-#[cfg(not(windows))]
-use std::process::Command;
 use std::{io, path::Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,38 +33,24 @@ impl WindowOwner {
     }
 }
 
-/// Outcome actions operate on the recorded published file, never the requested destination.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OutputAction {
-    Open,
-    Reveal,
+/// Validate the recorded path immediately before requesting the native shell effect.
+#[cfg(windows)]
+pub(crate) fn run_output_action(action: OutputAction, path: &Path) -> io::Result<()> {
+    run_output_action_with(action, path, launch_output)
 }
 
-impl OutputAction {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open output",
-            Self::Reveal => "Show in folder",
-        }
+fn run_output_action_with(
+    action: OutputAction,
+    path: &Path,
+    launch: impl FnOnce(OutputAction, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if !path.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The output file is unavailable",
+        ));
     }
-
-    pub(crate) fn run(self, path: &Path) -> io::Result<()> {
-        self.run_with(path, launch_output)
-    }
-
-    fn run_with(
-        self,
-        path: &Path,
-        launch: impl FnOnce(Self, &Path) -> io::Result<()>,
-    ) -> io::Result<()> {
-        if !path.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "The output file is unavailable",
-            ));
-        }
-        launch(self, path)
-    }
+    launch(action, path)
 }
 
 #[cfg(windows)]
@@ -135,25 +120,6 @@ fn launch_output(action: OutputAction, path: &Path) -> io::Result<()> {
     };
     unsafe { CoUninitialize() };
     result
-}
-
-#[cfg(not(windows))]
-fn launch_output(action: OutputAction, path: &Path) -> io::Result<()> {
-    // The retained non-Windows adapter opens the containing folder; Explorer selects the actual file.
-    let path = match action {
-        OutputAction::Open => path,
-        OutputAction::Reveal => path.parent().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "The output directory is unavailable",
-            )
-        })?,
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
-    #[cfg(not(target_os = "macos"))]
-    let mut command = Command::new("xdg-open");
-    command.arg(path).spawn().map(|_| ())
 }
 
 /// Use the executable's existing icon resource for the native GPUI window.
@@ -830,33 +796,32 @@ mod tests {
 
     #[test]
     fn output_actions_validate_at_activation_and_keep_the_published_file() {
-        use super::OutputAction;
+        use super::{OutputAction, run_output_action_with};
         use std::io;
 
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("export (1).mkv");
         std::fs::write(&output, b"published").unwrap();
         for action in [OutputAction::Open, OutputAction::Reveal] {
-            action
-                .run_with(&output, |received, path| {
-                    assert_eq!(received, action);
-                    assert_eq!(path, output);
-                    Ok(())
-                })
-                .unwrap();
-            let failure = action
-                .run_with(&output, |_, _| {
-                    Err(io::Error::other("shell rejected the action"))
-                })
-                .unwrap_err();
+            run_output_action_with(action, &output, |received, path| {
+                assert_eq!(received, action);
+                assert_eq!(path, output);
+                Ok(())
+            })
+            .unwrap();
+            let failure = run_output_action_with(action, &output, |_, _| {
+                Err(io::Error::other("shell rejected the action"))
+            })
+            .unwrap_err();
             assert_eq!(failure.to_string(), "shell rejected the action");
             assert_eq!(std::fs::read(&output).unwrap(), b"published");
             for missing in [root.path().join("missing.mkv"), root.path().to_path_buf()] {
                 assert_eq!(
-                    action
-                        .run_with(&missing, |_, _| panic!("must not launch without a file"))
-                        .unwrap_err()
-                        .kind(),
+                    run_output_action_with(action, &missing, |_, _| panic!(
+                        "must not launch without a file"
+                    ))
+                    .unwrap_err()
+                    .kind(),
                     io::ErrorKind::NotFound
                 );
             }
