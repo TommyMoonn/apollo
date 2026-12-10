@@ -1,6 +1,7 @@
 pub mod audio_extract;
 pub mod audio_mix;
-pub mod batch;
+#[cfg(test)]
+mod batch;
 #[cfg(windows)]
 pub mod components;
 pub mod design;

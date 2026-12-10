@@ -70,7 +70,7 @@ impl ApolloApp {
             QueueEffect::AddFiles => {
                 self.start_file_dialog(FileDialogRequest::OpenSources {
                     initial_directory: None,
-                    target: DialogTarget::BatchInput,
+                    target: DialogTarget::SourceInput,
                 });
                 true
             }

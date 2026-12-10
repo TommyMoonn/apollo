@@ -74,13 +74,13 @@ impl ApolloApp {
         }
         match (target, outcome) {
             (
-                DialogTarget::BatchInput | DialogTarget::BatchAppend,
+                DialogTarget::SourceInput | DialogTarget::BatchAppend,
                 DialogOutcome::Selected(path),
             ) => {
                 self.settle_batch_paths(target, vec![path]);
             }
             (
-                DialogTarget::BatchInput | DialogTarget::BatchAppend,
+                DialogTarget::SourceInput | DialogTarget::BatchAppend,
                 DialogOutcome::SelectedMany(paths),
             ) => {
                 self.settle_batch_paths(target, paths);
@@ -89,7 +89,7 @@ impl ApolloApp {
                 self.core
                     .set_batch_append_error(MediaError::file_picker_unavailable(diagnostic));
             }
-            (DialogTarget::BatchInput, DialogOutcome::Failed(diagnostic)) => {
+            (DialogTarget::SourceInput, DialogOutcome::Failed(diagnostic)) => {
                 self.core
                     .source
                     .set_error(MediaError::file_picker_unavailable(diagnostic));

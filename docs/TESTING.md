@@ -5,6 +5,8 @@
 
 Use the smallest check that proves the change works. Windows x64 is the supported platform and the target of the CI workflows. A Linux check can catch Rust regressions but does not establish native Windows behavior.
 
+Historical U03–U08 sections that refer to standalone Batch setup, Add to queue or individual Save/Cancel describe retained legacy contracts. The current U09.10 native workflow supersedes those routes; use the integrated acceptance below for current GPUI behavior.
+
 ## Local verification
 
 Run commands from the repository root with the pinned Rust toolchain. See [Development](DEVELOPMENT.md) for setup.
@@ -299,3 +301,14 @@ Run `cargo test --locked --lib settings::tests` and `cargo test --locked --lib u
 - At contrast 0, 50 and 100, check built-in and custom theme ink, borders, hover, pressed and persistent selected states (including segments, tabs and dropdowns), unchanged backing opacity and opaque actions/popovers/tooltips/media. Quiet selected controls and dropdown options use a brighter fill without an idle inner outline; keyboard focus remains visible. Check preview accessible state and no tab stop. At normal widths the preview and controls sit side by side, with the preview reserving space for all four rows; with translucency off the remaining two rows stay top-aligned beside the sample. At the default window size and default UI zoom confirm the sample and controls are side by side. Resize until the preview and a complete preference row no longer fit and check that the preview stacks above the rows without clipping or horizontal overflow. Repeat with minimum width, larger font sizes, UI zoom and 100% and 200% DPI. Restart and verify saved window preferences and retained directory history.
 
 Native composition, keyboard/accessibility announcements and layout require Windows acceptance. The modern DWM request reports success or failure; the legacy GPUI material request does not.
+
+## U09.10 integrated queue acceptance
+
+Run `just verify` on Windows using the pinned toolchain, then `just run` for native acceptance. Linux compilation and tests do not verify the Windows GPUI adapter.
+
+- Import one file into the source workspace, multiple files into Queue, and append while Queue is idle, running and stopping. Inspecting entries count immediately; drops anywhere on the queue surface do not shift layout.
+- Edit, duplicate, move and remove pending entries; withdraw a waiting job before editing. The normal workspace preserves individual drafts and Back restores Queue. Start admits the intended set atomically; late imports never auto-start.
+- Edit all captures compatible operation targets; preserve overrides by default, confirm replacement, and discard changed settings only after confirmation. Later imports remain excluded. No standalone Batch setup or individual Save/Cancel route appears.
+- Cancel job, Cancel queue and Clear finished confirm the captured targets and preserve unrelated records and published output. Check focus after dismissal and settlement.
+- Close with only pending or inspecting entries, with active execution, and with unapplied bulk settings. Dismissal preserves work; confirmation cancels pending entries, prevents deferred probes from launching and waits for active inspection, dialogs and execution to settle before closing.
+- Verify shortcut migration with disabled, conflicting and custom legacy bindings. Check keyboard navigation and modal focus, constrained and normal widths, zoom, density, light/dark themes, corner radius, opacity and reduced motion.

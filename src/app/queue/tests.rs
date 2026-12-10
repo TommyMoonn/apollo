@@ -437,3 +437,87 @@ fn idle_waiting_edit_reuses_entry_and_start_admits_updated_draft() {
     assert_eq!(readmitted.operation().output(), output);
     assert!(app.queue.entry_editor_mut(entry).is_none());
 }
+
+#[test]
+fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
+    use crate::media::batch::BatchInspectedMedia;
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = Application::default();
+    assert!(!app.has_unfinished_work());
+    let ready = add_start_entry(&mut app, directory.path(), "ready", 1);
+    let active_path = directory.path().join("inspecting.mkv");
+    let deferred_path = directory.path().join("deferred.mkv");
+    let mut pending = Vec::new();
+    for (session_id, path) in [(2, &active_path), (3, &deferred_path)] {
+        std::fs::write(path, b"source fixture").unwrap();
+        let id = app
+            .queue
+            .entries
+            .import(
+                path.clone(),
+                entries::EntrySeed {
+                    session_id,
+                    operation: Operation::Remux,
+                    defaults: Default::default(),
+                    output_directory: None,
+                },
+            )
+            .unwrap();
+        pending.push(id);
+    }
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    let (wake_tx, wake_rx) = mpsc::channel();
+    let owner = BatchInspectionOwner::spawn_with(
+        vec![active_path.clone()],
+        move || {
+            let _ = wake_tx.send(());
+        },
+        move |path| {
+            started_tx.send(()).unwrap();
+            release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            let mut media = crate::remux::draft::tests::media();
+            media.path = path.to_owned();
+            Ok(BatchInspectedMedia {
+                source_identity: SourceIdentity::read(path).unwrap(),
+                media,
+            })
+        },
+    )
+    .unwrap();
+    app.queue.inspection = Some(QueueInspectionSession {
+        owner: Some(owner),
+        active_entries: vec![pending[0]],
+        pending: VecDeque::from([(deferred_path.clone(), pending[1])]),
+        tools: MediaTools::new(
+            directory.path().join("ffmpeg"),
+            directory.path().join("ffprobe"),
+        ),
+        wake: Arc::new(|| {}),
+    });
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(app.unfinished_work_count(), 3);
+    assert!(app.has_unfinished_work());
+    assert!(app.begin_shutdown());
+    assert_eq!(app.unfinished_work_count(), 0);
+    assert_eq!(
+        app.queue.entries.cancelled_ids().collect::<Vec<_>>(),
+        vec![ready, pending[0], pending[1]]
+    );
+    assert!(app.queue.inspection.as_ref().unwrap().pending.is_empty());
+    assert!(!app.poll_shutdown(Default::default));
+    release_tx.send(()).unwrap();
+    wake_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(app.poll_shutdown(Default::default));
+    assert!(!app.queue.is_inspecting());
+    assert!(app.queue.scheduler().jobs().is_empty());
+    assert_eq!(std::fs::read(active_path).unwrap(), b"source fixture");
+    assert_eq!(std::fs::read(deferred_path).unwrap(), b"source fixture");
+}

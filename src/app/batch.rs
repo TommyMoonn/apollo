@@ -116,13 +116,19 @@ pub(crate) struct BatchInspectionSession {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BatchEditTarget {
     #[cfg_attr(
-        not(any(windows, test)),
-        allow(dead_code, reason = "GPUI entry is Windows-only")
+        not(test),
+        allow(
+            dead_code,
+            reason = "Retained legacy editor contract exercised by tests"
+        )
     )]
     Defaults,
     #[cfg_attr(
-        not(any(windows, test)),
-        allow(dead_code, reason = "GPUI entry is Windows-only")
+        not(test),
+        allow(
+            dead_code,
+            reason = "Retained legacy editor contract exercised by tests"
+        )
     )]
     Item(BatchItemId),
     #[cfg_attr(
@@ -194,12 +200,12 @@ impl DerefMut for BatchEditState {
 }
 
 impl BatchItem {
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn can_toggle_included(&self) -> bool {
         matches!(self.source, BatchSourceState::Ready { .. })
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn can_edit(&self) -> bool {
         self.can_toggle_included()
             && matches!(
@@ -219,7 +225,7 @@ impl BatchItem {
 
 impl BatchSetupState {
     // Shared settings are source-independent, including before inspection settles.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     fn shared_editor_media(&self) -> Option<MediaFile> {
         Some(MediaFile {
             path: self.items.first()?.path.clone(),
@@ -245,14 +251,14 @@ impl BatchSetupState {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn has_custom_settings(&self) -> bool {
         self.items.iter().any(|item| item.overridden)
             || (self.defaults.is_some() && self.defaults != self.initial_defaults())
     }
 
     /// Repeated inputs are intentional independent items; warn rather than discard them.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn has_repeated_sources(&self) -> bool {
         let mut paths = std::collections::HashSet::new();
         let mut inspected_paths = std::collections::HashSet::new();
@@ -266,12 +272,12 @@ impl BatchSetupState {
                 }
         })
     }
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn can_configure(&self) -> bool {
         !self.items.is_empty()
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn enqueue_block_reason(&self) -> Option<&'static str> {
         let mut included = self.items.iter().filter(|item| item.included).peekable();
         if included.peek().is_none() {
@@ -307,7 +313,7 @@ impl BatchSetupState {
         None
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn can_enqueue(&self) -> bool {
         self.enqueue_block_reason().is_none()
     }
@@ -500,7 +506,7 @@ impl Application {
         true
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn begin_batch_edit(&mut self, target: BatchEditTarget) -> bool {
         if self.is_closing() || self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -879,7 +885,7 @@ impl Application {
         self.close_batch_edit()
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn can_reset_batch_override(&self) -> bool {
         let Some(BatchEditTarget::Item(id)) = self.active_batch_editor().map(|edit| edit.target)
         else {
@@ -893,7 +899,7 @@ impl Application {
         })
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn reset_batch_override(&mut self) -> bool {
         if self.is_closing() || !self.can_reset_batch_override() {
             return false;
@@ -920,7 +926,7 @@ impl Application {
         self.finish_batch_edit()
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn finish_batch_setup(&mut self) -> bool {
         if self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -933,7 +939,7 @@ impl Application {
     }
 
     /// Start only when the caller explicitly chose immediate processing on an idle queue.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn submit_batch(
         &mut self,
         start_now: bool,
@@ -965,7 +971,7 @@ impl Application {
         true
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn enqueue_batch(&mut self) -> bool {
         if self.is_closing() || self.navigation() != NavigationState::BatchSetup {
             return false;
@@ -1044,7 +1050,7 @@ impl Application {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn select_batch_operation(&mut self, operation: Operation) {
         if self.navigation() != NavigationState::BatchSetup {
             return;
@@ -1065,7 +1071,7 @@ impl Application {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn toggle_batch_item(&mut self, id: BatchItemId) {
         if self.navigation() != NavigationState::BatchSetup {
             return;
@@ -1155,7 +1161,7 @@ impl Application {
         self.batch_setup = None;
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn batch_availability(&self) -> Option<BatchAvailability> {
         let batch = self.batch_setup.as_ref()?;
         Some(BatchAvailability {

@@ -66,6 +66,7 @@ impl Application {
             active_job: self.queue.scheduler().active_job(),
         });
         self.queue.cancel();
+        self.pending_source_entry = None;
         self.frame_work.begin_shutdown();
         self.cancel_batch_inspection_for_shutdown();
         #[cfg(any(windows, test))]
@@ -130,9 +131,16 @@ impl Application {
 
     /// Count every unfinished scheduler job and every pre-admission queue entry once.
     /// `MediaQueue::pending_count` already includes both Waiting and Running jobs.
-    #[cfg(any(windows, test))]
     pub(crate) fn unfinished_work_count(&self) -> usize {
         self.queue.scheduler().pending_count() + self.queue.pending_entry_count()
+    }
+
+    pub(crate) fn has_unfinished_work(&self) -> bool {
+        #[cfg(any(windows, test))]
+        if self.queue_bulk_edit_dirty() {
+            return true;
+        }
+        self.unfinished_work_count() > 0
     }
 
     pub(crate) fn queue_start_allowed(&self) -> bool {

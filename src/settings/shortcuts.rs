@@ -31,7 +31,6 @@ pub(crate) enum Command {
 const HOME: u8 = 1;
 const SOURCE: u8 = 2;
 const FRAME: u8 = 4;
-const BATCH: u8 = 8;
 const QUEUE: u8 = 16;
 const SETTINGS: u8 = 32;
 const EDIT: u8 = 64;
@@ -59,22 +58,22 @@ impl Command {
 
     const fn scopes(self) -> u8 {
         match self {
-            Self::OpenFiles => HOME | SOURCE | FRAME | BATCH | QUEUE,
-            Self::Settings => HOME | SOURCE | FRAME | BATCH | QUEUE | SETTINGS,
-            Self::OpenQueue => HOME | SOURCE | FRAME | BATCH,
-            Self::Back => BATCH | QUEUE | SETTINGS | EDIT,
+            Self::OpenFiles => HOME | SOURCE | FRAME | QUEUE,
+            Self::Settings => HOME | SOURCE | FRAME | QUEUE | SETTINGS,
+            Self::OpenQueue => HOME | SOURCE | FRAME,
+            Self::Back => QUEUE | SETTINGS | EDIT,
             Self::AudioMix
             | Self::Upscale
             | Self::Remux
             | Self::AudioExtract
-            | Self::FrameCapture => SOURCE | FRAME | BATCH,
-            Self::Start => SOURCE | FRAME | BATCH | QUEUE,
+            | Self::FrameCapture => SOURCE | FRAME,
+            Self::Start => SOURCE | FRAME | QUEUE,
             Self::StopAfterCurrent => QUEUE,
             Self::PreviousFrame
             | Self::NextFrame
             | Self::PreviousFrames
             | Self::NextFrames
-            | Self::PlayPause => FRAME | EDIT,
+            | Self::PlayPause => FRAME,
             Self::CopyFrame => FRAME,
         }
     }
@@ -276,10 +275,10 @@ impl ShortcutPreferences {
                 active_operation: Operation::FrameCapture,
             } => FRAME,
             NavigationState::SourceWorkspace { .. } => SOURCE,
-            NavigationState::BatchSetup => BATCH,
+            NavigationState::BatchSetup | NavigationState::QueueEdit { .. } => return None,
             NavigationState::Queue { .. } => QUEUE,
             NavigationState::Settings { .. } => SETTINGS,
-            NavigationState::QueueEdit { .. } | NavigationState::BatchEdit => EDIT,
+            NavigationState::BatchEdit => EDIT,
         };
         Command::ALL
             .into_iter()
@@ -337,20 +336,15 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
         // Start now spans the former source and queue scopes. Keep unrelated
         // bindings first, and never turn an enqueue-only shortcut into execution.
         // An explicit new key (including null) takes precedence over legacy keys.
-        let candidates: &[&str] = if object.contains_key("start") {
-            &["start"]
+        let key = if object.contains_key("start") {
+            "start"
+        } else if object.contains_key("start_queue") {
+            "start_queue"
         } else {
-            &["start_queue", "process_now"]
+            "process_now"
         };
-        for key in candidates {
-            let Some(value) = object.get(*key) else {
-                continue;
-            };
-            if let Some(binding) = value.as_str()
-                && result.try_assign(Command::Start, Some(binding.to_owned()))
-            {
-                break;
-            }
+        if let Some(binding) = object.get(key).and_then(serde_json::Value::as_str) {
+            result.try_assign(Command::Start, Some(binding.to_owned()));
         }
         Ok(result)
     }
@@ -419,12 +413,12 @@ mod tests {
             origin: ShellOrigin::NoSource,
         };
         assert_eq!(prefs.resolve(source, "ctrl+r"), Some(Command::Remux));
-        assert_eq!(prefs.resolve(source, "ctrl+p"), Some(Command::Start));
-        assert_eq!(prefs.resolve(queue, "ctrl+p"), Some(Command::Start));
+        assert_eq!(prefs.resolve(source, "ctrl+p"), None);
+        assert_eq!(prefs.resolve(queue, "ctrl+p"), None);
         assert_eq!(prefs.resolve(source, "ctrl+j"), None);
         assert_eq!(prefs.binding(Command::NextFrame), Some("ctrl+n"));
         let serialized = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(serialized["start"], "ctrl+p");
+        assert!(serialized.get("start").is_none() || serialized["start"].is_null());
         for key in ["process_now", "start_queue", "add_to_queue"] {
             assert!(serialized.get(key).is_none());
         }
@@ -435,9 +429,22 @@ mod tests {
         for value in [
             serde_json::json!({"add_to_queue": "ctrl+j"}),
             serde_json::json!({"start": null, "start_queue": "ctrl+s"}),
+            serde_json::json!({"start_queue": null, "process_now": "ctrl+p"}),
         ] {
             let prefs: ShortcutPreferences = serde_json::from_value(value).unwrap();
             assert_eq!(prefs.binding(Command::Start), None);
+        }
+        for (value, expected) in [
+            (
+                serde_json::json!({"start_queue": "ctrl+s", "process_now": "ctrl+p"}),
+                "ctrl+s",
+            ),
+            (serde_json::json!({"process_now": "ctrl+p"}), "ctrl+p"),
+        ] {
+            let migrated: ShortcutPreferences = serde_json::from_value(value).unwrap();
+            assert_eq!(migrated.resolve(source, expected), Some(Command::Start));
+            assert_eq!(migrated.resolve(queue, expected), Some(Command::Start));
+            assert_eq!(migrated.resolve(NavigationState::BatchEdit, expected), None);
         }
         let prefs: ShortcutPreferences = serde_json::from_value(serde_json::json!({"start": "ctrl+t", "start_queue": "ctrl+s", "process_now": "ctrl+p"})).unwrap();
         assert_eq!(prefs.binding(Command::Start), Some("ctrl+t"));

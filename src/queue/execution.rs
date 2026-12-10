@@ -771,7 +771,7 @@ mod tests {
                 app.settle_native_dialog(
                     origin,
                     FileDialogCompletion {
-                        target: DialogTarget::BatchInput,
+                        target: DialogTarget::SourceInput,
                         outcome: if from_drop {
                             DialogOutcome::SelectedMany(vec![path.clone()])
                         } else {

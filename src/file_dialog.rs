@@ -610,7 +610,7 @@ mod tests {
     fn open_request() -> FileDialogRequest {
         FileDialogRequest::OpenSources {
             initial_directory: Some(PathBuf::from(r"C:\media")),
-            target: DialogTarget::BatchInput,
+            target: DialogTarget::SourceInput,
         }
     }
 
@@ -628,7 +628,7 @@ mod tests {
         owner.request(open_request()).unwrap();
 
         let completion = wait_for_completion(&mut owner, &wake);
-        assert_eq!(completion.target, DialogTarget::BatchInput);
+        assert_eq!(completion.target, DialogTarget::SourceInput);
         assert_eq!(
             completion.outcome,
             DialogOutcome::SelectedMany(vec![expected])
@@ -648,12 +648,12 @@ mod tests {
         owner
             .request(FileDialogRequest::OpenSources {
                 initial_directory: Some(PathBuf::from(r"C:\media")),
-                target: DialogTarget::BatchInput,
+                target: DialogTarget::SourceInput,
             })
             .unwrap();
 
         let completion = wait_for_completion(&mut owner, &wake);
-        assert_eq!(completion.target, DialogTarget::BatchInput);
+        assert_eq!(completion.target, DialogTarget::SourceInput);
         assert_eq!(completion.outcome, DialogOutcome::SelectedMany(expected));
     }
 

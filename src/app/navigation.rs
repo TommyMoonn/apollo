@@ -414,7 +414,7 @@ impl Application {
         self.set_navigation(NavigationState::BatchEdit);
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn return_from_batch(&mut self, origin: BatchOrigin) {
         match origin {
             BatchOrigin::NoSource => self.show_no_source(),
@@ -425,7 +425,7 @@ impl Application {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn complete_batch(&mut self, origin: BatchOrigin) {
         self.show_queue(match origin {
             BatchOrigin::NoSource => ShellOrigin::NoSource,

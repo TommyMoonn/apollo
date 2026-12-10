@@ -509,7 +509,12 @@ impl super::Application {
     pub(crate) fn can_accept_source_paths(&self) -> bool {
         !self.is_closing()
             && self.discovery.ready().is_some()
-            && self.batch_origin().is_some()
+            && matches!(
+                self.navigation(),
+                super::NavigationState::NoSource
+                    | super::NavigationState::SourceWorkspace { .. }
+                    | super::NavigationState::Queue { .. }
+            )
             && !self.frame_work.copy_active()
             && (self.queue_origin().is_some() || !self.source.is_inspecting())
     }
@@ -531,18 +536,12 @@ impl super::Application {
         let tools = self.discovery.ready().cloned();
         // Queue-origin intake never navigates away. Multi-file intake from any
         // shell is represented by the same queue entries and inspection owner.
-        let queue_origin = self.queue_origin().or_else(|| {
-            if paths.len() > 1 {
-                self.batch_origin().map(|origin| match origin {
-                    super::BatchOrigin::NoSource => super::ShellOrigin::NoSource,
-                    super::BatchOrigin::Queue { origin } => origin,
-                    super::BatchOrigin::SourceWorkspace { active_operation } => {
-                        super::ShellOrigin::SourceWorkspace { active_operation }
-                    }
-                })
-            } else {
-                None
+        let queue_origin = self.queue_origin().or_else(|| match self.navigation() {
+            super::NavigationState::SourceWorkspace { active_operation } => {
+                Some(super::ShellOrigin::SourceWorkspace { active_operation })
             }
+            super::NavigationState::NoSource => Some(super::ShellOrigin::NoSource),
+            _ => None,
         });
         if self.queue_origin().is_some() || paths.len() > 1 {
             let origin = queue_origin.unwrap_or(super::ShellOrigin::NoSource);

@@ -18,7 +18,7 @@ impl ApolloApp {
         if self.exit != ExitPresentation::Open {
             return;
         }
-        if self.core.queue.scheduler().pending_count() > 0 {
+        if self.core.has_unfinished_work() {
             self.exit = ExitPresentation::Confirm;
         } else {
             self.begin_close();

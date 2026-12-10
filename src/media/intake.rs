@@ -61,7 +61,7 @@ pub struct SourceIdentity {
 }
 
 impl SourceIdentity {
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn canonical_path(&self) -> &Path {
         &self.canonical_path
     }

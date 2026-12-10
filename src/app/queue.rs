@@ -779,10 +779,11 @@ impl QueueWorkflow {
 
     #[cfg(any(windows, test))]
     pub(crate) fn cancel_inspection(&mut self) {
-        if let Some(session) = self.inspection.take()
-            && let Some(owner) = session.owner.as_ref()
-        {
-            owner.request_cancel();
+        if let Some(session) = self.inspection.as_mut() {
+            session.pending.clear();
+            if let Some(owner) = session.owner.as_ref() {
+                owner.request_cancel();
+            }
         }
     }
 
@@ -860,7 +861,7 @@ impl QueueWorkflow {
         self.scheduler.enqueue(source_identity, media, operation)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn enqueue_batch(
         &mut self,
         requests: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
@@ -869,9 +870,7 @@ impl QueueWorkflow {
     }
 
     pub(crate) fn cancel(&mut self) -> bool {
-        let changed = self.scheduler.cancel_queue();
-        self.entries.reconcile_scheduler(&self.scheduler);
-        changed
+        self.confirm_destructive(self.cancellation_targets())
     }
 
     fn start(

@@ -159,7 +159,7 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
         app.settle_native_dialog(
             origin,
             FileDialogCompletion {
-                target: DialogTarget::BatchInput,
+                target: DialogTarget::SourceInput,
                 outcome,
             },
             || {},
@@ -312,7 +312,7 @@ fn queue_origin_single_and_rapid_imports_append_without_leaving_queue() {
         app.settle_native_dialog(
             origin,
             FileDialogCompletion {
-                target: DialogTarget::BatchInput,
+                target: DialogTarget::SourceInput,
                 outcome: DialogOutcome::Selected(path.clone()),
             },
             || {},
@@ -389,7 +389,7 @@ fn native_multi_selection_routes_to_queue_and_preserves_order() {
     app.settle_native_dialog(
         origin,
         FileDialogCompletion {
-            target: DialogTarget::BatchInput,
+            target: DialogTarget::SourceInput,
             outcome: DialogOutcome::SelectedMany(paths.clone()),
         },
         || {},

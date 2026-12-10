@@ -63,7 +63,7 @@ impl AudioExtractDraft {
     }
 
     /// Batch review requires a deliberate track choice for unconfigured multi-track sources.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) fn clear_stream_selection(&mut self, media: &MediaFile) {
         self.selected_stream_index = None;
         self.output_name.set_generated_stem(default_output_stem(

@@ -44,7 +44,7 @@ use crate::{
 };
 
 use super::{
-    MINIMUM_CONTENT_DIMENSIONS, batch,
+    MINIMUM_CONTENT_DIMENSIONS,
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
     design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, radius_px, ui_px},
     file_intake,
@@ -92,8 +92,6 @@ enum SurfaceKey {
     Operation(Operation, WorkspaceContent),
     Queue,
     Settings,
-    QueueEdit,
-    BatchSetup,
     BatchEdit,
 }
 
@@ -119,8 +117,7 @@ impl SurfaceKey {
             }
             NavigationState::Queue { .. } => Self::Queue,
             NavigationState::Settings { .. } => Self::Settings,
-            NavigationState::QueueEdit { .. } => Self::QueueEdit,
-            NavigationState::BatchSetup => Self::BatchSetup,
+            NavigationState::QueueEdit { .. } | NavigationState::BatchSetup => Self::Queue,
             NavigationState::BatchEdit => Self::BatchEdit,
         }
     }
@@ -259,7 +256,6 @@ struct ApolloRoot {
     bulk_edit_confirmation: Option<BulkEditConfirmation>,
     queue_cancel_focus: FocusHandle,
     queue_back_focus: FocusHandle,
-    batch_add_focus: FocusHandle,
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
     pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
@@ -271,22 +267,14 @@ struct ApolloRoot {
     output_controls: Option<OutputControls>,
     format_control: Option<FormatControl>,
     shared_timestamp: Option<SharedTimestampControl>,
-    pending_batch_operation: Option<Operation>,
     confirmation_modal: ConfirmationModal,
-    batch_operation_focus: [FocusHandle; Operation::ALL.len()],
     queue_bulk_focus: [FocusHandle; Operation::ALL.len()],
-    batch_defaults_focus: FocusHandle,
-    batch_submit_focus: FocusHandle,
-    batch_start_focus: FocusHandle,
-    batch_item_focus: HashMap<crate::app::BatchItemId, FocusHandle>,
     page_scroll: SmoothScroll,
     scroll_surface: Option<SurfaceKey>,
     settings_scroll: SmoothScroll,
     settings_page: SettingsPage,
     theme_scroll: [SmoothScroll; 2],
     settings_whole_page_scroll: Rc<Cell<bool>>,
-    batch_scroll: SmoothScroll,
-    batch_whole_page_scroll: Rc<Cell<bool>>,
     mixer_controls: Option<MixerControls>,
     operation_defaults_controls: Option<operation_defaults::OperationDefaultsControls>,
     upscale_controls: Option<UpscaleControls>,
@@ -581,26 +569,16 @@ impl ApolloRoot {
             output_controls: None,
             format_control: None,
             shared_timestamp: None,
-            pending_batch_operation: None,
             confirmation_modal: ConfirmationModal::new(cx),
-            batch_operation_focus: std::array::from_fn(|_| {
-                cx.focus_handle().tab_stop(true).tab_index(0)
-            }),
             queue_bulk_focus: std::array::from_fn(|_| {
                 cx.focus_handle().tab_stop(true).tab_index(0)
             }),
-            batch_defaults_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            batch_submit_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            batch_start_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            batch_item_focus: HashMap::new(),
             page_scroll: SmoothScroll::vertical(cx.entity_id()),
             scroll_surface: None,
             settings_scroll: SmoothScroll::vertical(cx.entity_id()),
             settings_page: SettingsPage::Appearance,
             theme_scroll: std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id())),
             settings_whole_page_scroll: Rc::new(Cell::new(false)),
-            batch_scroll: SmoothScroll::vertical(cx.entity_id()),
-            batch_whole_page_scroll: Rc::new(Cell::new(true)),
             mixer_controls: None,
             operation_defaults_controls: None,
             upscale_controls: None,
@@ -663,7 +641,6 @@ impl ApolloRoot {
             bulk_edit_confirmation: None,
             queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             queue_back_focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            batch_add_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             waiting_focus: HashMap::new(),
             finished_focus: HashMap::new(),
             pending_entry_focus: HashMap::new(),
@@ -771,7 +748,7 @@ impl ApolloRoot {
                     root.start_file_dialog(
                         FileDialogRequest::OpenSources {
                             initial_directory: None,
-                            target: DialogTarget::BatchInput,
+                            target: DialogTarget::SourceInput,
                         },
                         window,
                         cx,
@@ -803,31 +780,8 @@ impl ApolloRoot {
         close.render_icon(components::IconRole::Back, palette, window)
     }
 
-    fn can_append_batch_files(&self) -> bool {
-        self.can_navigate()
-            && self.core.navigation() == NavigationState::BatchSetup
-            && self.core.discovery.ready().is_some()
-            && self
-                .core
-                .batch_availability()
-                .is_some_and(|availability| availability.can_add_files)
-    }
-
     fn can_drop_files(&self) -> bool {
-        self.can_open_files() || self.can_add_queue_files() || self.can_append_batch_files()
-    }
-
-    fn add_batch_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_append_batch_files() {
-            self.start_file_dialog(
-                FileDialogRequest::OpenSources {
-                    initial_directory: None,
-                    target: DialogTarget::BatchAppend,
-                },
-                window,
-                cx,
-            );
-        }
+        self.can_open_files() || self.can_add_queue_files()
     }
 
     fn can_add_queue_files(&self) -> bool {
@@ -850,7 +804,7 @@ impl ApolloRoot {
             self.start_file_dialog(
                 FileDialogRequest::OpenSources {
                     initial_directory: None,
-                    target: DialogTarget::BatchInput,
+                    target: DialogTarget::SourceInput,
                 },
                 window,
                 cx,
@@ -1228,32 +1182,6 @@ impl ApolloRoot {
         window.focus(focus, cx);
     }
 
-    fn finish_queue_edit(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_navigate()
-            || !matches!(self.core.navigation(), NavigationState::QueueEdit { .. })
-        {
-            return;
-        }
-        let Some(edit) = self.core.queue_edit() else {
-            return;
-        };
-        let id = edit.job_id;
-        if save && !self.core.save_queue_edit() {
-            cx.notify();
-            return;
-        }
-        if self.core.finish_queue_edit().is_some() {
-            self.invalidate_drag();
-            self.resume_frame_position(cx);
-            if let Some(controls) = WaitingControls::for_job(self.core.queue.scheduler(), id) {
-                self.focus_waiting_after(id, controls.index, WaitingAction::Edit, window, cx);
-            } else {
-                window.focus(&self.queue_back_focus, cx);
-            }
-        }
-        cx.notify();
-    }
-
     fn request_queue_confirmation(
         &mut self,
         action: QueueAction,
@@ -1424,15 +1352,10 @@ impl ApolloRoot {
         let Some(origin) = self.external_drop.take(&self.core, allowed) else {
             return;
         };
-        let target = if self.core.navigation() == NavigationState::BatchSetup {
-            DialogTarget::BatchAppend
-        } else {
-            DialogTarget::BatchInput
-        };
         self.apply_dialog(
             origin,
             FileDialogCompletion {
-                target,
+                target: DialogTarget::SourceInput,
                 outcome: DialogOutcome::SelectedMany(paths.paths().to_vec()),
             },
         );
@@ -1530,7 +1453,6 @@ impl ApolloRoot {
 
     fn can_navigate(&self) -> bool {
         self.exit == ExitState::Open
-            && self.pending_batch_operation.is_none()
             && self.bulk_edit_confirmation.is_none()
             && self.theme_remove_id.is_none()
             && self.shortcut_edit.is_none()
@@ -1543,7 +1465,7 @@ impl ApolloRoot {
         self.can_navigate()
             && match self.core.navigation() {
                 NavigationState::SourceWorkspace { .. } => self.core.source_workspace_is_editable(),
-                NavigationState::QueueEdit { .. } | NavigationState::BatchEdit => true,
+                NavigationState::BatchEdit => self.core.queue_bulk_edit_summary().is_some(),
                 _ => false,
             }
     }
@@ -1585,16 +1507,9 @@ impl ApolloRoot {
                 self.persist_settings();
                 self.core.return_from_settings();
             }
-            NavigationState::QueueEdit { .. } => {
-                self.finish_queue_edit(false, window, cx);
-                return;
-            }
             NavigationState::BatchEdit => {
                 self.finish_batch_edit(false, window, cx);
                 return;
-            }
-            NavigationState::BatchSetup => {
-                self.core.finish_batch_setup();
             }
             _ => return,
         }
@@ -1602,103 +1517,6 @@ impl ApolloRoot {
         self.resume_frame_position(cx);
         window.focus(&self.focus, cx);
         cx.notify();
-    }
-
-    fn request_batch_operation(
-        &mut self,
-        operation: Operation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_navigate() || self.core.navigation() != NavigationState::BatchSetup {
-            return;
-        }
-        let Some(batch) = self.core.batch_setup.as_ref() else {
-            return;
-        };
-        if batch.operation == operation {
-            return;
-        }
-        if batch.has_custom_settings() {
-            self.invalidate_drag();
-            self.pending_batch_operation = Some(operation);
-            self.confirmation_modal.focus_cancel(window, cx);
-        } else {
-            let before = self.core.settings.clone();
-            self.core.select_batch_operation(operation);
-            self.persist_changed_settings(&before);
-        }
-        cx.notify();
-    }
-
-    fn resolve_batch_operation(
-        &mut self,
-        confirmed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(operation) = self.pending_batch_operation.take() else {
-            return;
-        };
-        if self.can_navigate() && self.core.navigation() == NavigationState::BatchSetup {
-            if confirmed {
-                let before = self.core.settings.clone();
-                self.core.select_batch_operation(operation);
-                self.persist_changed_settings(&before);
-            }
-            if let Some(index) = Operation::ALL.iter().position(|item| *item == operation) {
-                window.focus(&self.batch_operation_focus[index], cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn enqueue_batch(&mut self, start_now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_navigate() || self.core.navigation() != NavigationState::BatchSetup {
-            return;
-        }
-
-        let progress = &mut self.progress_wake;
-        if self.core.submit_batch(start_now, || progress.begin()) {
-            self.invalidate_drag();
-            self.resume_frame_position(cx);
-            window.focus(&self.queue_back_focus, cx);
-        } else if let Some(id) = self.core.batch_setup.as_ref().and_then(|batch| {
-            batch
-                .items
-                .iter()
-                .find(|item| item.included && item.readiness != crate::app::BatchReadiness::Ready)
-                .map(|item| item.id)
-        }) && let Some(focus) = self.batch_item_focus.get(&id)
-        {
-            window.focus(focus, cx);
-        }
-        cx.notify();
-    }
-
-    fn batch_operation_view(
-        &self,
-        operation: Operation,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Deferred {
-        let mut cancel = Button::new("keep-batch-operation", "Cancel", Tone::Standard);
-        cancel.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-            root.resolve_batch_operation(false, window, cx);
-        })));
-        let mut change = Button::new("change-batch-operation", "Change operation", Tone::Primary);
-        change.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-            root.resolve_batch_operation(true, window, cx);
-        })));
-        self.confirmation_modal.render(
-            &format!("Switch to {}?", operation.label()),
-            "Changing operation discards your custom shared or individual settings for this batch.",
-            cancel,
-            change,
-            palette,
-            window,
-        )
     }
 
     fn select_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
@@ -3338,7 +3156,7 @@ impl ApolloRoot {
         if !self.can_navigate() {
             return;
         }
-        let Some(target) = self.core.active_batch_editor().map(|edit| edit.target) else {
+        let Some(summary) = self.core.queue_bulk_edit_summary() else {
             return;
         };
         if !apply && self.core.queue_bulk_edit_dirty() {
@@ -3355,32 +3173,24 @@ impl ApolloRoot {
             self.core.finish_batch_edit()
         };
         if done {
-            self.restore_batch_focus(target, window, cx);
+            self.restore_bulk_focus(summary.operation, window, cx);
         }
         cx.notify();
     }
 
-    fn restore_batch_focus(
+    fn restore_bulk_focus(
         &mut self,
-        target: crate::app::batch::BatchEditTarget,
+        operation: Operation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.invalidate_drag();
         self.resume_frame_position(cx);
-        let focus = match target {
-            crate::app::batch::BatchEditTarget::Defaults => &self.batch_defaults_focus,
-            crate::app::batch::BatchEditTarget::Item(id) => {
-                self.batch_item_focus.get(&id).unwrap_or(&self.focus)
-            }
-            crate::app::batch::BatchEditTarget::QueueBulk(operation) => {
-                let index = Operation::ALL
-                    .iter()
-                    .position(|candidate| *candidate == operation)
-                    .expect("queue bulk operation is supported");
-                &self.queue_bulk_focus[index]
-            }
-        };
+        let focus = Operation::ALL
+            .iter()
+            .position(|candidate| *candidate == operation)
+            .map(|index| &self.queue_bulk_focus[index])
+            .unwrap_or(&self.queue_back_focus);
         window.focus(focus, cx);
     }
 
@@ -3757,9 +3567,6 @@ impl ApolloRoot {
             text_input::{Changed, TextInput},
         };
         use crate::app::dialogs::OutputDraft;
-        let batch_editing = self.core.navigation() == NavigationState::BatchEdit;
-        let editing =
-            batch_editing || matches!(self.core.navigation(), NavigationState::QueueEdit { .. });
         let mixer_sections = if operation == Operation::AudioMix {
             Some([
                 self.mixer_tracks(palette, window, cx),
@@ -3788,7 +3595,7 @@ impl ApolloRoot {
                 .frame_context()
                 .is_some_and(|(media, _)| !media.video_streams.is_empty());
             let form = self.frame_form(palette, window, cx);
-            if !has_video && !editing {
+            if !has_video {
                 return (form, div());
             }
             Some(form)
@@ -4040,19 +3847,12 @@ impl ApolloRoot {
             .when(browse_enabled, |button| {
                 button.track_focus(&self.browse_focus)
             });
-        let error = if batch_editing {
-            self.core
-                .active_batch_editor()
-                .and_then(|edit| edit.error.as_ref())
-        } else if editing {
-            self.core.queue_edit().and_then(|edit| edit.error.as_ref())
-        } else {
-            self.core
-                .operation_action_error
-                .as_ref()
-                .filter(|(owner, _)| *owner == operation)
-                .map(|(_, error)| error)
-        };
+        let error = self
+            .core
+            .operation_action_error
+            .as_ref()
+            .filter(|(owner, _)| *owner == operation)
+            .map(|(_, error)| error);
         let body = div()
             .flex()
             .flex_col()
@@ -4112,156 +3912,81 @@ impl ApolloRoot {
             && (operation != Operation::VideoUpscale || self.upscale_fields_valid(session, cx))
             && (operation != Operation::FrameCapture || self.frame_fields_ready(session, cx));
         let mut actions = Vec::new();
-        if editing {
-            let mut cancel = Button::new(
-                "cancel-queue-edit",
-                if batch_editing {
-                    super::CANCEL_BATCH_EDIT_LABEL
+        if operation == Operation::FrameCapture {
+            use crate::app::frame_capture::FrameCopyStatus;
+            let status = self
+                .core
+                .frame_context()
+                .map(|(_, editor)| editor.copy_status)
+                .unwrap_or_default();
+            let mut copy = Button::new(
+                "copy-frame",
+                if status == FrameCopyStatus::Copied {
+                    "Copied"
                 } else {
-                    super::CANCEL_QUEUE_EDIT_LABEL
+                    "Copy frame"
                 },
                 Tone::Standard,
             );
-            if self.can_navigate() {
-                cancel.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                        if batch_editing {
-                            root.finish_batch_edit(false, window, cx);
-                        } else {
-                            root.finish_queue_edit(false, window, cx);
-                        }
-                    })));
-            }
-            let mut save = Button::new(
-                "save-queue-edit",
-                if batch_editing {
-                    super::SAVE_BATCH_OVERRIDE_LABEL
-                } else {
-                    super::SAVE_QUEUE_CHANGES_LABEL
-                },
-                Tone::Primary,
-            );
-            if ready && (batch_editing || self.core.queue.scheduler().can_edit()) {
-                save.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                        if root.operation_session(operation) == Some(session)
-                            && !root.output_composing(session, cx)
-                            && (operation != Operation::FrameCapture
-                                || root.frame_fields_ready(session, cx))
-                            && (operation != Operation::VideoUpscale
-                                || root.upscale_fields_valid(session, cx))
-                        {
-                            if batch_editing {
-                                root.finish_batch_edit(true, window, cx);
-                            } else {
-                                root.finish_queue_edit(true, window, cx);
-                            }
-                        }
-                    })));
-            }
-            if batch_editing && self.core.can_reset_batch_override() {
-                let mut reset = Button::new(
-                    "reset-batch-override",
-                    "Use shared settings",
-                    Tone::Standard,
-                );
-                if self.can_navigate() {
-                    reset.state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                            if !root.can_navigate()
-                                || root.operation_session(operation) != Some(session)
-                            {
-                                return;
-                            }
-                            if let Some(target) =
-                                root.core.active_batch_editor().map(|edit| edit.target)
-                                && root.core.reset_batch_override()
-                            {
-                                root.restore_batch_focus(target, window, cx);
-                                cx.notify();
-                            }
-                        })));
-                }
-                actions.push(components::with_help_tooltip(reset.render(palette, window), "Discard individual settings and use the current shared settings for this file.", false, palette));
-            }
-            actions.extend([cancel.render(palette, window), save.render(palette, window)]);
-        } else {
-            if operation == Operation::FrameCapture {
-                use crate::app::frame_capture::FrameCopyStatus;
-                let status = self
-                    .core
-                    .frame_context()
-                    .map(|(_, editor)| editor.copy_status)
-                    .unwrap_or_default();
-                let mut copy = Button::new(
-                    "copy-frame",
-                    if status == FrameCopyStatus::Copied {
-                        "Copied"
-                    } else {
-                        "Copy frame"
-                    },
-                    Tone::Standard,
-                );
-                copy.alternate_labels = &["Copy frame", "Copied"];
-                if !self.core.frame_work.copy_active()
-                    && self.can_navigate()
-                    && !self.core.source_workspace_is_inspecting()
-                    && self.frame_position_committed(session, cx)
-                    && self.core.frame_copy_allowed(session)
-                {
-                    copy.state = ActionState::Enabled(self.shortcut_click(
-                        Command::CopyFrame,
-                        cx,
-                        move |root, _, cx| {
-                            if root.can_navigate() && root.frame_position_committed(session, cx) {
-                                let wake = root.wake.clone();
-                                root.core.start_frame_copy(
-                                    session,
-                                    crate::media::process::MediaProcessWake::new(move |_| {
-                                        background::notify(&wake)
-                                    }),
-                                );
-                                cx.notify();
-                            }
-                        },
-                    ));
-                }
-                actions.push(
-                    copy.render_leading_icon(components::IconRole::Copy, palette, window)
-                        .aria_label("Copy frame")
-                        .when(status == FrameCopyStatus::Copied, |button| {
-                            button.aria_description("Copied")
-                        }),
-                );
-            }
-            if self.core.source_workspace_entry_id().is_some()
-                && self.core.source_workspace_is_editable()
-                && self.core.queue.scheduler().can_edit()
+            copy.alternate_labels = &["Copy frame", "Copied"];
+            if !self.core.frame_work.copy_active()
+                && self.can_navigate()
+                && !self.core.source_workspace_is_inspecting()
+                && self.frame_position_committed(session, cx)
+                && self.core.frame_copy_allowed(session)
             {
-                let blocker = self.core.start_blocker();
-                let mut start = Button::new("process-now", self.core.start_label(), Tone::Primary);
-                start.alternate_labels = &["Start processing", "Start queue"];
-                if ready && blocker.is_none() {
-                    start.state = ActionState::Enabled(self.shortcut_click(
-                        Command::Start,
-                        cx,
-                        move |root, window, cx| {
-                            root.start_source_workspace(operation, session, window, cx)
-                        },
-                    ));
-                }
-                let start = start.render(palette, window);
-                let tooltip = if !ready {
-                    Some("Complete the operation settings before processing.".to_owned())
-                } else {
-                    blocker
-                };
-                actions.push(if let Some(tooltip) = tooltip {
-                    components::with_tooltip(start, tooltip, palette)
-                } else {
-                    start
-                });
+                copy.state = ActionState::Enabled(self.shortcut_click(
+                    Command::CopyFrame,
+                    cx,
+                    move |root, _, cx| {
+                        if root.can_navigate() && root.frame_position_committed(session, cx) {
+                            let wake = root.wake.clone();
+                            root.core.start_frame_copy(
+                                session,
+                                crate::media::process::MediaProcessWake::new(move |_| {
+                                    background::notify(&wake)
+                                }),
+                            );
+                            cx.notify();
+                        }
+                    },
+                ));
             }
+            actions.push(
+                copy.render_leading_icon(components::IconRole::Copy, palette, window)
+                    .aria_label("Copy frame")
+                    .when(status == FrameCopyStatus::Copied, |button| {
+                        button.aria_description("Copied")
+                    }),
+            );
+        }
+        if self.core.source_workspace_entry_id().is_some()
+            && self.core.source_workspace_is_editable()
+            && self.core.queue.scheduler().can_edit()
+        {
+            let blocker = self.core.start_blocker();
+            let mut start = Button::new("start-processing", self.core.start_label(), Tone::Primary);
+            start.alternate_labels = &["Start processing", "Start queue"];
+            if ready && blocker.is_none() {
+                start.state = ActionState::Enabled(self.shortcut_click(
+                    Command::Start,
+                    cx,
+                    move |root, window, cx| {
+                        root.start_source_workspace(operation, session, window, cx)
+                    },
+                ));
+            }
+            let start = start.render(palette, window);
+            let tooltip = if !ready {
+                Some("Complete the operation settings before processing.".to_owned())
+            } else {
+                blocker
+            };
+            actions.push(if let Some(tooltip) = tooltip {
+                components::with_tooltip(start, tooltip, palette)
+            } else {
+                start
+            });
         }
         (body, components::action_bar(palette, actions))
     }
@@ -4926,16 +4651,7 @@ impl ApolloRoot {
         if let Some(focus) = self.picker_focus.take() {
             if self.exit == ExitState::Open {
                 // Restore the initiating control when still actionable; otherwise use the root.
-                if self.core.navigation() == NavigationState::BatchSetup {
-                    if self.can_append_batch_files() {
-                        window.focus(&self.batch_add_focus, cx);
-                    } else {
-                        window.focus(&self.focus, cx);
-                    }
-                } else if self.can_open_files()
-                    || self.can_add_queue_files()
-                    || focus != self.open_focus
-                {
+                if self.can_open_files() || self.can_add_queue_files() || focus != self.open_focus {
                     window.focus(&focus, cx);
                 } else {
                     window.focus(&self.focus, cx);
@@ -5025,11 +4741,8 @@ impl ApolloRoot {
         if self.bulk_edit_confirmation.is_some() {
             self.resolve_bulk_edit_confirmation(false, window, cx);
         }
-        if self.pending_batch_operation.is_some() {
-            self.resolve_batch_operation(false, window, cx);
-        }
         self.invalidate_drag();
-        if self.core.queue.scheduler().pending_count() == 0 && !self.core.queue_bulk_edit_dirty() {
+        if !self.core.has_unfinished_work() {
             self.begin_close(window, cx);
         } else {
             self.previous_focus = window.focused(cx);
@@ -5171,7 +4884,6 @@ impl Render for ApolloRoot {
         let scroll_surface = SurfaceKey::current(&self.core);
         if self.scroll_surface != Some(scroll_surface) || !self.can_navigate() {
             self.page_scroll.stop();
-            self.batch_scroll.stop();
             self.settings_scroll.stop();
             for scroll in &self.theme_scroll {
                 scroll.stop();
@@ -5219,14 +4931,6 @@ impl Render for ApolloRoot {
                 .is_none_or(|edit| edit.session_id != field.session)
         }) {
             self.shared_timestamp = None;
-        }
-        if self.core.navigation() != NavigationState::BatchSetup {
-            self.pending_batch_operation = None;
-        }
-        if self.core.batch_setup.is_none() {
-            self.batch_item_focus.clear();
-            self.batch_scroll.jump(0.);
-            self.batch_whole_page_scroll.set(true);
         }
         if self.mixer_controls.as_ref().is_some_and(|controls| {
             self.core.audio_mix_context().map(|context| context.0) != Some(controls.session)
@@ -5446,216 +5150,6 @@ impl Render for ApolloRoot {
                     (header, body, actions)
                 } else {
                     (header, self.discovery_view(palette, window, cx), div())
-                }
-            }
-            NavigationState::BatchSetup => {
-                let interactive = self.can_navigate();
-                let mut add = Button::new("batch-add-files", "Add files", Tone::Standard);
-                add.alternate_labels = &["Add files"];
-                if self.file_dialog.is_pending() {
-                    add.state = ActionState::Busy;
-                } else if self.can_append_batch_files() {
-                    add.state = ActionState::Enabled(self.shortcut_click(
-                        Command::OpenFiles,
-                        cx,
-                        |root, window, cx| {
-                            window.focus(&root.batch_add_focus, cx);
-                            root.add_batch_files(window, cx);
-                        },
-                    ));
-                }
-                let add = add.render(palette, window);
-                let add = if self.can_append_batch_files() {
-                    add.track_focus(&self.batch_add_focus)
-                } else {
-                    add
-                };
-                let identity = shell::header_row(
-                    Some(back.render_icon(components::IconRole::Back, palette, window)),
-                    "Batch setup",
-                    TextRole::PageTitle,
-                    None,
-                    None,
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui_px(M.action_gap))
-                        .child(add)
-                        .child(queue.render(palette, window)),
-                    palette,
-                );
-                if let Some(batch) = self.core.batch_setup.as_ref() {
-                    for item in &batch.items {
-                        if item.can_edit() {
-                            self.batch_item_focus
-                                .entry(item.id)
-                                .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
-                        }
-                    }
-                    let selector =
-                        components::selector(Operation::ALL.into_iter().enumerate().map(
-                            |(index, operation)| {
-                                let mut button = Button::new(
-                                    operation.label(),
-                                    operation.label(),
-                                    Tone::Standard,
-                                );
-                                if interactive {
-                                    let select = self.shortcut_click(
-                                        Command::for_operation(operation),
-                                        cx,
-                                        move |root, window, cx| {
-                                            root.request_batch_operation(operation, window, cx);
-                                        },
-                                    );
-                                    button.state = if operation == batch.operation {
-                                        ActionState::Selected(select)
-                                    } else {
-                                        ActionState::Enabled(select)
-                                    };
-                                }
-                                self.render_operation_button(button, operation, palette, window)
-                                    .when(interactive, |button| {
-                                        button.track_focus(&self.batch_operation_focus[index])
-                                    })
-                            },
-                        ));
-                    let mut defaults =
-                        Button::new("batch-defaults", "Edit shared settings", Tone::Standard);
-                    let can_configure = interactive && batch.can_configure();
-                    if can_configure {
-                        defaults.state =
-                            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                                if root.can_navigate()
-                                    && root.core.begin_batch_edit(
-                                        crate::app::batch::BatchEditTarget::Defaults,
-                                    )
-                                {
-                                    root.invalidate_drag();
-                                    window.focus(&root.focus, cx);
-                                    cx.notify();
-                                }
-                            })));
-                    }
-                    let defaults = defaults
-                        .render_leading_icon(components::IconRole::Edit, palette, window)
-                        .when(can_configure, |button| {
-                            button.track_focus(&self.batch_defaults_focus)
-                        });
-                    let start_now = self.core.process_now_allowed();
-                    let can_enqueue = interactive && batch.can_enqueue();
-                    let action_state = |start| {
-                        if can_enqueue && start {
-                            ActionState::Enabled(self.shortcut_click(
-                                Command::Start,
-                                cx,
-                                |root, window, cx| root.enqueue_batch(true, window, cx),
-                            ))
-                        } else if can_enqueue {
-                            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                                root.enqueue_batch(false, window, cx);
-                            })))
-                        } else {
-                            ActionState::Disabled
-                        }
-                    };
-                    let enqueue = batch::submission_button(
-                        batch,
-                        false,
-                        !start_now,
-                        action_state(false),
-                        palette,
-                        window,
-                    )
-                    .when(can_enqueue, |button| {
-                        button.track_focus(&self.batch_submit_focus)
-                    });
-                    let start = start_now.then(|| {
-                        batch::submission_button(
-                            batch,
-                            true,
-                            true,
-                            action_state(true),
-                            palette,
-                            window,
-                        )
-                        .when(can_enqueue, |button| {
-                            button.track_focus(&self.batch_start_focus)
-                        })
-                    });
-                    let toolbar = div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui_px(M.related))
-                        .child(selector)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .items_center()
-                                .gap(ui_px(M.action_gap))
-                                .ml_auto()
-                                .child(defaults)
-                                .child(enqueue)
-                                .children(start),
-                        );
-                    (
-                        shell::header(identity, Some(toolbar), palette),
-                        batch::body(
-                            batch,
-                            interactive,
-                            palette,
-                            window,
-                            |id| {
-                                (
-                                    ActionState::Enabled(Box::new(cx.listener(
-                                        move |root, _, window, cx| {
-                                            if root.can_navigate()
-                                                && root.core.begin_batch_edit(
-                                                    crate::app::batch::BatchEditTarget::Item(id),
-                                                )
-                                            {
-                                                root.invalidate_drag();
-                                                root.resume_frame_position(cx);
-                                                window.focus(&root.focus, cx);
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))),
-                                    self.batch_item_focus.get(&id).cloned(),
-                                )
-                            },
-                            |id| {
-                                ActionState::Enabled(Box::new(cx.listener(
-                                    move |root, _, _, cx| {
-                                        if !root.can_navigate()
-                                            || root.core.navigation() != NavigationState::BatchSetup
-                                        {
-                                            return;
-                                        }
-                                        root.core.toggle_batch_item(id);
-                                        cx.notify();
-                                    },
-                                )))
-                            },
-                        ),
-                        div(),
-                    )
-                } else {
-                    (
-                        shell::header(identity, None, palette),
-                        components::centered_state(
-                            components::StateIcon::Unavailable,
-                            "No batch",
-                            "Return to file selection and choose multiple files.",
-                            None,
-                            palette,
-                        ),
-                        div(),
-                    )
                 }
             }
             NavigationState::Queue { .. } => {
@@ -5969,128 +5463,34 @@ impl Render for ApolloRoot {
                 },
                 div(),
             ),
-            NavigationState::QueueEdit { .. } => {
-                let edit = self.core.queue_edit();
-                let subtitle = edit.map(|edit| {
-                    let presentation = super::workspace::WorkspacePresentation::with_metadata(
-                        &edit.media,
-                        self.core.settings.interface.show_source_metadata,
-                    );
-                    match presentation.metadata {
-                        Some(metadata) => format!("{} · {metadata}", presentation.file_name),
-                        None => presentation.file_name,
-                    }
-                });
-                let header = shell::header(
-                    shell::header_row(
-                        Some(back.render_icon(components::IconRole::Back, palette, window)),
-                        "Edit settings",
-                        TextRole::PageTitle,
-                        subtitle,
-                        None,
-                        div(),
-                        palette,
-                    ),
-                    edit.map(|edit| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(components::heading(edit.active_operation.label()))
-                    }),
-                    palette,
-                );
-                if let Some(operation) = edit.map(|edit| edit.active_operation) {
-                    let (body, actions) = self.operation_form(operation, palette, window, cx);
-                    (header, body, actions)
-                } else {
-                    let mut cancel = Button::new(
-                        "cancel-queue-edit",
-                        super::CANCEL_QUEUE_EDIT_LABEL,
-                        Tone::Standard,
-                    );
-                    if self.can_navigate() {
-                        cancel.state =
-                            ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                                root.finish_queue_edit(false, window, cx)
-                            })));
-                    }
-                    (
-                        header,
-                        components::centered_state(
-                            components::StateIcon::Unavailable,
-                            "Job editor unavailable",
-                            "Return to Queue and choose a waiting job.",
-                            None,
-                            palette,
-                        ),
-                        components::action_bar(palette, [cancel.render(palette, window)]),
-                    )
-                }
-            }
             NavigationState::BatchEdit => {
-                let edit = self.core.active_batch_editor();
-                let shared = self.core.shared_defaults_editor().is_some();
-                let bulk_summary = self.core.queue_bulk_edit_summary();
-                let operation = edit.map(|edit| edit.active_operation);
-                let subtitle = bulk_summary
-                    .map(|summary| {
-                        format!(
-                            "{} compatible files · {}",
-                            summary.total,
-                            summary.operation.label()
-                        )
-                    })
-                    .or_else(|| {
-                        edit.filter(|_| !shared).map(|edit| {
-                            let presentation =
-                                super::workspace::WorkspacePresentation::with_metadata(
-                                    &edit.media,
-                                    self.core.settings.interface.show_source_metadata,
-                                );
-                            match presentation.metadata {
-                                Some(metadata) => {
-                                    format!("{} · {metadata}", presentation.file_name)
-                                }
-                                None => presentation.file_name,
-                            }
-                        })
-                    });
+                let summary = self.core.queue_bulk_edit_summary();
                 let header = shell::header(
                     shell::header_row(
                         Some(back.render_icon(components::IconRole::Back, palette, window)),
-                        if bulk_summary.is_some() {
-                            "Edit all"
-                        } else if shared {
-                            "Edit shared settings"
-                        } else {
-                            "Edit settings"
-                        },
+                        "Edit all",
                         TextRole::PageTitle,
-                        subtitle,
+                        summary.map(|summary| {
+                            format!(
+                                "{} compatible files · {}",
+                                summary.total,
+                                summary.operation.label()
+                            )
+                        }),
                         None,
                         div(),
                         palette,
                     ),
-                    operation.map(|operation| div().child(components::heading(operation.label()))),
+                    summary
+                        .map(|summary| div().child(components::heading(summary.operation.label()))),
                     palette,
                 );
-                let (body, actions) = if shared {
-                    self.shared_defaults_form(palette, window, cx)
-                } else if let Some(operation) = operation {
-                    self.operation_form(operation, palette, window, cx)
-                } else {
-                    (
-                        components::centered_state(
-                            components::StateIcon::Unavailable,
-                            "Item editor unavailable",
-                            "Return to Batch setup and choose a file.",
-                            None,
-                            palette,
-                        ),
-                        div(),
-                    )
-                };
+                let (body, actions) = self.shared_defaults_form(palette, window, cx);
                 (header, body, actions)
+            }
+            // These routes are retained only for the egui regression adapter.
+            NavigationState::BatchSetup | NavigationState::QueueEdit { .. } => {
+                unreachable!("legacy editor routes are not entered by GPUI")
             }
         };
         let scheduler = self.core.queue.scheduler();
@@ -6103,12 +5503,10 @@ impl Render for ApolloRoot {
                 .and_then(|progress| progress.fraction),
         );
         // Queue owns its actions and progress in the header and job sections.
-        // Settings and Batch setup need no footer when the queue is idle.
+        // Settings needs no footer when the queue is idle.
         let footer = if matches!(route, NavigationState::Queue { .. })
-            || (matches!(
-                route,
-                NavigationState::Settings { .. } | NavigationState::BatchSetup
-            ) && progress == ProgressState::Idle)
+            || (matches!(route, NavigationState::Settings { .. })
+                && progress == ProgressState::Idle)
         {
             None
         } else {
@@ -6182,12 +5580,10 @@ impl Render for ApolloRoot {
                 surface,
                 footer,
                 match route {
-                    NavigationState::BatchSetup => self.batch_whole_page_scroll.clone(),
                     NavigationState::Settings { .. } => self.settings_whole_page_scroll.clone(),
                     _ => self.whole_page_scroll.clone(),
                 },
                 match route {
-                    NavigationState::BatchSetup => &self.batch_scroll,
                     NavigationState::Settings { .. } => &self.settings_scroll,
                     _ => &self.page_scroll,
                 },
@@ -6219,7 +5615,6 @@ impl Render for ApolloRoot {
                 route,
                 NavigationState::NoSource
                     | NavigationState::SourceWorkspace { .. }
-                    | NavigationState::BatchSetup
                     | NavigationState::Queue { .. }
             ) {
             ActionState::Enabled(
@@ -6259,7 +5654,6 @@ impl Render for ApolloRoot {
                     // Capture Space before a focused modal button records it
                     // as an activation. Enter remains available for actions.
                     if root.exit == ExitState::Open
-                        && root.pending_batch_operation.is_none()
                         && root.bulk_edit_confirmation.is_none()
                         && root.queue_confirmation.is_none()
                         && root.queue_removal.is_none()
@@ -6277,17 +5671,14 @@ impl Render for ApolloRoot {
                 }
             }))
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if root.pending_batch_operation.is_some()
-                    || root.exit == ExitState::Confirming
+                if root.exit == ExitState::Confirming
                     || root.bulk_edit_confirmation.is_some()
                     || root.queue_confirmation.is_some()
                     || root.queue_removal.is_some()
                     || root.theme_remove_id.is_some()
                 {
                     if event.keystroke.key == "escape" {
-                        if root.pending_batch_operation.is_some() {
-                            root.resolve_batch_operation(false, window, cx);
-                        } else if root.bulk_edit_confirmation.is_some() {
+                        if root.bulk_edit_confirmation.is_some() {
                             root.resolve_bulk_edit_confirmation(false, window, cx);
                         } else if root.exit == ExitState::Confirming {
                             root.dismiss_close(window, cx);
@@ -6369,9 +5760,7 @@ impl Render for ApolloRoot {
                     } else if self.shortcut_edit.is_some() {
                         self.shortcut_edit_view(palette, window, cx)
                     } else {
-                        self.pending_batch_operation.map(|operation| {
-                            self.batch_operation_view(operation, palette, window, cx)
-                        })
+                        None
                     }),
             )
             .border(px(M.rule))

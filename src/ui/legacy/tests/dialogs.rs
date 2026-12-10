@@ -20,13 +20,13 @@ fn dialog_requests_prefer_remembered_input_and_draft_output_directory() {
         .core
         .prepare_file_dialog_request(FileDialogRequest::OpenSources {
             initial_directory: None,
-            target: DialogTarget::BatchInput,
+            target: DialogTarget::SourceInput,
         });
     assert_eq!(
         open,
         FileDialogRequest::OpenSources {
             initial_directory: Some(source_directory.clone()),
-            target: DialogTarget::BatchInput,
+            target: DialogTarget::SourceInput,
         }
     );
 
@@ -53,7 +53,7 @@ fn dialog_cancel_does_not_change_directory_memory() {
     let before = app.core.settings.clone();
 
     app.settle_file_dialog(FileDialogCompletion {
-        target: DialogTarget::BatchInput,
+        target: DialogTarget::SourceInput,
         outcome: DialogOutcome::Cancelled,
     });
     app.settle_file_dialog(FileDialogCompletion {
@@ -75,7 +75,7 @@ fn successful_dialog_selections_update_only_their_directory_history() {
         MediaToolsDiscovery::with_state(MediaToolsState::Unavailable(MediaToolsError::MissingBoth));
 
     app.settle_file_dialog(FileDialogCompletion {
-        target: DialogTarget::BatchInput,
+        target: DialogTarget::SourceInput,
         outcome: DialogOutcome::Selected(source_path),
     });
     assert_eq!(
@@ -345,7 +345,7 @@ fn pending_dialog_blocks_conflicting_app_actions_and_a_second_request() {
     app.file_dialog
         .request(FileDialogRequest::OpenSources {
             initial_directory: None,
-            target: DialogTarget::BatchInput,
+            target: DialogTarget::SourceInput,
         })
         .unwrap();
 
@@ -354,7 +354,7 @@ fn pending_dialog_blocks_conflicting_app_actions_and_a_second_request() {
     assert_eq!(
         app.file_dialog.request(FileDialogRequest::OpenSources {
             initial_directory: None,
-            target: DialogTarget::BatchInput,
+            target: DialogTarget::SourceInput,
         }),
         Err(FileDialogStartError::AlreadyPending)
     );
@@ -616,7 +616,7 @@ fn late_input_completion_cannot_change_a_returned_route_or_directory_history() {
     );
     app.start_file_dialog(FileDialogRequest::OpenSources {
         initial_directory: None,
-        target: DialogTarget::BatchInput,
+        target: DialogTarget::SourceInput,
     });
     assert!(app.file_dialog.is_pending());
     // The UI blocks navigation during a picker; a forced core route change still retires it.

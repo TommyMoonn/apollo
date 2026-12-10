@@ -133,7 +133,7 @@ fn closing_waits_for_native_dialog_without_applying_its_result() {
     );
     app.start_file_dialog(FileDialogRequest::OpenSources {
         initial_directory: None,
-        target: DialogTarget::BatchInput,
+        target: DialogTarget::SourceInput,
     });
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let commands = close_tick(&mut app, true);

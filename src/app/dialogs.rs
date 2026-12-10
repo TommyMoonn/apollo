@@ -17,7 +17,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DialogTarget {
-    BatchInput,
+    SourceInput,
     BatchAppend,
     #[cfg(any(windows, test))]
     ThemeImport,
@@ -193,7 +193,7 @@ impl DialogTarget {
             Self::RemuxOutput { session_id } => (Operation::Remux, session_id),
             Self::AudioExtractOutput { session_id } => (Operation::AudioExtract, session_id),
             Self::FrameCaptureOutput { session_id } => (Operation::FrameCapture, session_id),
-            Self::BatchInput | Self::BatchAppend => return None,
+            Self::SourceInput | Self::BatchAppend => return None,
             #[cfg(any(windows, test))]
             Self::ThemeImport | Self::ThemeExport | Self::OutputFolder => return None,
         })
@@ -451,9 +451,7 @@ impl Application {
         if !origin.is_current(self) {
             return;
         }
-        if target == DialogTarget::BatchAppend
-            && (self.navigation() != NavigationState::BatchSetup || self.batch_setup.is_none())
-        {
+        if target != DialogTarget::SourceInput {
             return;
         }
         let paths = match outcome {
@@ -462,21 +460,10 @@ impl Application {
             DialogOutcome::Cancelled => return,
             DialogOutcome::Failed(diagnostic) => {
                 let error = MediaError::file_picker_unavailable(diagnostic);
-                if target == DialogTarget::BatchAppend {
-                    self.set_batch_append_error(error);
-                } else {
-                    self.source.set_error(error);
-                }
+                self.source.set_error(error);
                 return;
             }
         };
-        if target == DialogTarget::BatchAppend {
-            if let Some(path) = paths.first() {
-                self.settings.remember_source(path);
-                self.append_batch_paths(paths, wake);
-            }
-            return;
-        }
         self.accept_source_paths(origin, paths, wake);
     }
 
