@@ -3,11 +3,13 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
 };
 
-#[cfg(any(target_os = "windows", test))]
-use crate::app::dialogs::OutputFormat;
-use crate::app::dialogs::{DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest};
 #[cfg(windows)]
 use crate::native::WindowOwner;
+#[cfg(any(target_os = "windows", test))]
+use app_core::app::dialogs::OutputFormat;
+use app_core::app::dialogs::{
+    DialogOutcome, DialogTarget, FileDialogCompletion, FileDialogRequest,
+};
 #[cfg(any(windows, test))]
 use std::{path::PathBuf, sync::mpsc};
 #[cfg(test)]
@@ -26,8 +28,16 @@ const ALL_FILES_FILTER_NAME: &str = "All files";
 const ALL_FILES_FILTER_PATTERN: &str = "*.*";
 
 #[cfg(any(target_os = "windows", test))]
-impl OutputFormat {
-    pub(crate) const fn extension(self) -> &'static str {
+trait OutputFormatExt {
+    fn extension(self) -> &'static str;
+    #[cfg(target_os = "windows")]
+    fn filter_name(self) -> &'static str;
+    fn filter_pattern(self) -> &'static str;
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl OutputFormatExt for OutputFormat {
+    fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::Mkv => "mkv",
@@ -41,7 +51,7 @@ impl OutputFormat {
     }
 
     #[cfg(target_os = "windows")]
-    const fn filter_name(self) -> &'static str {
+    fn filter_name(self) -> &'static str {
         match self {
             Self::Mp4 => "MP4 video (*.mp4)",
             Self::Mkv => "Matroska video (*.mkv)",
@@ -54,7 +64,7 @@ impl OutputFormat {
         }
     }
 
-    const fn filter_pattern(self) -> &'static str {
+    fn filter_pattern(self) -> &'static str {
         match self {
             Self::Mp4 => "*.mp4",
             Self::Mkv => "*.mkv",
@@ -354,9 +364,9 @@ mod native_windows {
 
     use super::{
         ALL_FILES_FILTER_NAME, ALL_FILES_FILTER_PATTERN, FileDialogRequest, MEDIA_FILTER_NAME,
-        MEDIA_FILTER_PATTERN, WindowOwner,
+        MEDIA_FILTER_PATTERN, OutputFormatExt, WindowOwner,
     };
-    use crate::app::dialogs::SaveDialogOptions;
+    use app_core::app::dialogs::SaveDialogOptions;
 
     struct ComApartment;
 
@@ -481,7 +491,7 @@ mod native_windows {
             unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)? };
         unsafe {
             dialog.SetTitle(&HSTRING::from(
-                if options.format == crate::app::dialogs::OutputFormat::Json {
+                if options.format == app_core::app::dialogs::OutputFormat::Json {
                     "Export theme"
                 } else {
                     "Choose output destination"
@@ -578,10 +588,10 @@ mod tests {
 
     use super::{
         DialogBackend, DialogOutcome, DialogTarget, FileDialogOwner, FileDialogRequest,
-        FileDialogStartError, OutputFormat,
+        FileDialogStartError, OutputFormat, OutputFormatExt,
     };
 
-    use crate::app::dialogs::SaveDialogOptions;
+    use app_core::app::dialogs::SaveDialogOptions;
 
     struct MultiSelectBackend(Vec<PathBuf>);
 

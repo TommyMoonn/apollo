@@ -11,8 +11,8 @@ use super::{
     motion::PointerDrag,
     slider::slider_track,
 };
-use crate::app::frame_capture::PositionSettle;
 use ::media::frame_capture::model::FrameTimestamp;
+use app_core::app::frame_capture::PositionSettle;
 
 pub(super) struct Scrubbed(pub i64, pub PositionSettle);
 

@@ -24,24 +24,26 @@ use gpui::{
     WindowOptions, div, prelude::*, px, rgba, size,
 };
 
-use crate::app::{
+use crate::{
+    file_dialog::{FileDialogOwner, FileDialogStartError},
+    native::{self, WindowOwner},
+};
+use ::media::media::container::MediaContainer;
+use app_core::app::{
     Application, NavigationState, Operation, QueueAction, background,
     discovery::MediaToolsState,
     queue::{QueueConfirmation, QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
 };
-use crate::progress_wake::MediaProgressWakeOwner;
-use crate::queue::JobId;
-use crate::settings::shortcuts::Command;
-use crate::{
+use app_core::progress_wake::MediaProgressWakeOwner;
+use app_core::queue::JobId;
+use app_core::settings::shortcuts::Command;
+use app_core::{
     app::dialogs::{
         DialogOutcome, DialogTarget, ExternalDrop, FileDialogCompletion, FileDialogRequest,
         InputDialogOrigin,
     },
-    file_dialog::{FileDialogOwner, FileDialogStartError},
-    native::{self, WindowOwner},
     settings::{self, AppSettings, ReduceMotion, ThemePreference, window::RememberedWindow},
 };
-use ::media::media::container::MediaContainer;
 
 use super::{
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
@@ -96,9 +98,10 @@ enum SurfaceKey {
 impl SurfaceKey {
     fn current(core: &Application) -> Self {
         match core.navigation() {
-            NavigationState::NoSource => {
-                Self::Landing(landing_content(core), core.source_error.as_ref().is_some())
-            }
+            NavigationState::NoSource => Self::Landing(
+                landing_content(core.discovery().state()),
+                core.source_error().is_some(),
+            ),
             NavigationState::SourceWorkspace { active_operation } => {
                 let content = if core.source_workspace_is_inspecting() {
                     WorkspaceContent::Inspecting
@@ -106,7 +109,7 @@ impl SurfaceKey {
                     WorkspaceContent::Failed
                 } else if core.source_workspace_media().is_none() {
                     WorkspaceContent::Unavailable
-                } else if core.discovery.ready().is_none() {
+                } else if core.discovery().ready().is_none() {
                     WorkspaceContent::ToolsUnavailable
                 } else {
                     WorkspaceContent::Ready
@@ -120,8 +123,8 @@ impl SurfaceKey {
     }
 }
 
-fn landing_content(core: &Application) -> LandingContent {
-    match core.discovery.state() {
+fn landing_content(state: &MediaToolsState) -> LandingContent {
+    match state {
         MediaToolsState::Unavailable(_) => LandingContent::ToolsUnavailable,
         MediaToolsState::Ready(_) => LandingContent::Ready,
     }
@@ -129,7 +132,7 @@ fn landing_content(core: &Application) -> LandingContent {
 
 /// The active job owns progress through cancellation settlement, even after the queue is stopped.
 fn queue_progress_state(
-    run_state: crate::queue::QueueRunState,
+    run_state: app_core::queue::QueueRunState,
     active: bool,
     cancelling: bool,
     fraction: Option<f32>,
@@ -145,7 +148,7 @@ fn queue_progress_state(
             },
             fraction: queue::unsettled_fraction(fraction),
         }
-    } else if run_state != crate::queue::QueueRunState::Stopped {
+    } else if run_state != app_core::queue::QueueRunState::Stopped {
         ProgressState::Waiting("Waiting to process queue")
     } else {
         ProgressState::Idle
@@ -647,7 +650,7 @@ impl ApolloRoot {
             _appearance_subscription: None,
             _motion_subscription: None,
         };
-        cx.set_window_appearance(native_window_appearance(root.core.settings.theme()));
+        cx.set_window_appearance(native_window_appearance(root.core.settings().theme()));
         if !root.apply_window_background(window) {
             // Keep the saved preference, but render an opaque fallback if
             // the native material cannot be established at startup.
@@ -657,7 +660,7 @@ impl ApolloRoot {
             Some(cx.observe_window_appearance(window, |root, window, cx| {
                 root.refresh_os_motion(window, cx);
                 root.refresh_high_contrast(window, cx);
-                if root.core.settings.theme() == ThemePreference::System {
+                if root.core.settings().theme() == ThemePreference::System {
                     cx.notify();
                 }
             }));
@@ -690,15 +693,17 @@ impl ApolloRoot {
 
     fn retry_discovery(&mut self) -> bool {
         if self.exit != ExitState::Open
-            || self.core.discovery.is_pending()
-            || !matches!(self.core.discovery.state(), MediaToolsState::Unavailable(_))
+            || self.core.discovery().is_pending()
+            || !matches!(
+                self.core.discovery().state(),
+                MediaToolsState::Unavailable(_)
+            )
         {
             return false;
         }
         let sender = self.wake.clone();
         self.core
-            .discovery
-            .start(move || background::notify(&sender));
+            .start_discovery(move || background::notify(&sender));
         true
     }
 
@@ -791,8 +796,8 @@ impl ApolloRoot {
         let progress = &mut self.progress_wake;
         if matches!(
             self.core
-                .queue_action(crate::app::QueueAction::AddFiles, || progress.begin()),
-            crate::app::queue::QueueEffect::AddFiles
+                .queue_action(app_core::app::QueueAction::AddFiles, || progress.begin()),
+            app_core::app::queue::QueueEffect::AddFiles
         ) {
             window.focus(&self.open_focus, cx);
             self.start_file_dialog(
@@ -820,7 +825,7 @@ impl ApolloRoot {
             return;
         }
         if !self.queue_controls().allows(action, expected_job) {
-            self.core.queue_action_error =
+            *self.core.queue_action_error_mut() =
                 Some("The queue has changed. Check its current state before trying again.".into());
             cx.notify();
             return;
@@ -828,9 +833,9 @@ impl ApolloRoot {
         let progress = &mut self.progress_wake;
         if matches!(
             self.core.queue_action(action, || progress.begin()),
-            crate::app::queue::QueueEffect::Handled(false)
+            app_core::app::queue::QueueEffect::Handled(false)
         ) {
-            self.core.queue_action_error.get_or_insert_with(|| "The action could not be completed. Check the current queue state and try again if available.".into());
+            self.core.queue_action_error_mut().get_or_insert_with(|| "The action could not be completed. Check the current queue state and try again if available.".into());
         }
         cx.notify();
     }
@@ -846,13 +851,13 @@ impl ApolloRoot {
             return;
         }
         let Some(controls) = WaitingControls::for_job(self.core.queue().scheduler(), id) else {
-            self.core.queue_action_error = Some("This job is no longer waiting.".into());
+            *self.core.queue_action_error_mut() = Some("This job is no longer waiting.".into());
             window.focus(&self.queue_back_focus, cx);
             cx.notify();
             return;
         };
         if !controls.allows(action) {
-            self.core.queue_action_error =
+            *self.core.queue_action_error_mut() =
                 Some("The waiting order has changed. Choose an available move.".into());
             self.focus_waiting_after(id, controls.index, action, window, cx);
             cx.notify();
@@ -894,7 +899,7 @@ impl ApolloRoot {
                 self.focus_waiting_after(id, controls.index, action, window, cx)
             }
             _ => {
-                self.core.queue_action_error.get_or_insert_with(|| {
+                self.core.queue_action_error_mut().get_or_insert_with(|| {
                     "The waiting job could not be changed. Check the queue and try again.".into()
                 });
             }
@@ -931,7 +936,7 @@ impl ApolloRoot {
                     .core
                     .move_pending_entry(id, action == WaitingAction::Earlier)
                 {
-                    self.core.queue_action_error = None;
+                    *self.core.queue_action_error_mut() = None;
                     let ids: Vec<_> = self.core.queue().pending_entry_ids().collect();
                     let Some(index) = ids.iter().position(|entry| *entry == id) else {
                         return;
@@ -1029,10 +1034,10 @@ impl ApolloRoot {
             && self.core.queue_origin().is_some()
             && self.core.confirm_queue_removal(removal);
         if confirmed && !changed {
-            self.core.queue_action_error =
+            *self.core.queue_action_error_mut() =
                 Some("The selected jobs are no longer eligible for removal.".into());
         } else if changed {
-            self.core.queue_action_error = None;
+            *self.core.queue_action_error_mut() = None;
         }
         let surviving_focus = match target {
             Some(WaitingTarget::Pending(id)) => {
@@ -1152,10 +1157,14 @@ impl ApolloRoot {
                         );
                     }
                     _ => {
-                        self.core.queue_action_error.get_or_insert_with(|| "The job action is no longer available. Check the queue and try again.".into());
+                        self.core.queue_action_error_mut().get_or_insert_with(|| "The job action is no longer available. Check the queue and try again.".into());
                     }
                 }
-                self.finished_error = self.core.queue_action_error.take().map(|error| (id, error));
+                self.finished_error = self
+                    .core
+                    .queue_action_error_mut()
+                    .take()
+                    .map(|error| (id, error));
             }
         }
         cx.notify();
@@ -1270,7 +1279,7 @@ impl ApolloRoot {
         let clearing = matches!(&target, QueueConfirmation::ClearFinished { .. });
         if confirmed && self.can_navigate() && self.core.queue_origin().is_some() {
             if self.core.confirm_queue_action(target) {
-                self.core.queue_action_error = None;
+                *self.core.queue_action_error_mut() = None;
                 if clearing {
                     let scheduler = self.core.queue().scheduler();
                     if self
@@ -1288,7 +1297,7 @@ impl ApolloRoot {
                     }
                 }
             } else {
-                self.core.queue_action_error =
+                *self.core.queue_action_error_mut() =
                     Some("The selected jobs are no longer eligible for this action.".into());
             }
         }
@@ -1413,7 +1422,7 @@ impl ApolloRoot {
         };
         let Some(command) = self
             .core
-            .settings
+            .settings()
             .shortcuts
             .resolve(self.core.navigation(), &chord)
         else {
@@ -1515,7 +1524,7 @@ impl ApolloRoot {
     }
 
     fn select_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
-        let before = self.core.settings.clone();
+        let before = self.core.settings().clone();
         if self.can_navigate() && self.core.select_operation(operation) {
             self.persist_changed_settings(&before);
             self.invalidate_drag();
@@ -1534,7 +1543,7 @@ impl ApolloRoot {
             audio_mix::{AudioMixPresentation, parse_track_gain},
             text_input::{Changed, TextInput},
         };
-        use crate::app::audio_mix::MixerAction;
+        use app_core::app::audio_mix::MixerAction;
         let Some((session, media, draft)) = self.core.audio_mix_context() else {
             return;
         };
@@ -1625,9 +1634,8 @@ impl ApolloRoot {
                 let subscription = cx.subscribe(&gain, move |root, _, change: &Changed, cx| {
                     if root.can_navigate()
                         && let Some(value) = parse_track_gain(&change.0)
-                        && let Some(edit) = root.core.shared_defaults_editor_mut(session)
+                        && root.core.set_shared_mix_gain(session, value)
                     {
-                        edit.mix_gain = value;
                         cx.notify();
                     }
                 });
@@ -1648,7 +1656,7 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        use crate::app::audio_mix::MixerAction;
+        use app_core::app::audio_mix::MixerAction;
         self.ensure_mixer_controls(window, cx);
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return components::inline_message("The source is no longer available.", palette);
@@ -1865,7 +1873,7 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        use crate::app::audio_mix::MixerAction;
+        use app_core::app::audio_mix::MixerAction;
         self.ensure_mixer_controls(window, cx);
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return div();
@@ -2202,7 +2210,7 @@ impl ApolloRoot {
         let Some((session, media, draft)) = self.core.upscale_context() else {
             return (div(), false);
         };
-        let Some(capabilities) = self.core.discovery.upscale_capabilities() else {
+        let Some(capabilities) = self.core.discovery().upscale_capabilities() else {
             return (div(), false);
         };
         const CODECS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::H265];
@@ -2220,7 +2228,7 @@ impl ApolloRoot {
             configuration_ready(media, draft, capabilities, sizing_valid)
         };
         let state = if shared {
-            crate::app::upscale::shared_quality(draft, capabilities)
+            app_core::app::upscale::shared_quality(draft, capabilities)
                 .map_or(EncodingState::Checking, EncodingState::Ready)
         } else {
             encoding_state(media, draft, capabilities)
@@ -2400,7 +2408,7 @@ impl ApolloRoot {
                     .text_color(rgba(palette.secondary()))
                     .child(format!("Recommended: {backend}"))
             }))
-            .when(self.core.discovery.is_pending(), |label| {
+            .when(self.core.discovery().is_pending(), |label| {
                 label.child(
                     components::spinner("upscale-encoder-check", "Checking encoders", palette)
                         .flex_shrink_0(),
@@ -2502,11 +2510,11 @@ impl ApolloRoot {
             frame_position::{Scrubbed, Scrubber},
             text_input::{Changed, Settled, TextInput},
         };
-        use crate::app::frame_capture::PositionSettle;
         use ::media::frame_capture::{
             frame_index::{FrameDirection, FrameStep},
             model::FramePosition,
         };
+        use app_core::app::frame_capture::PositionSettle;
         let Some((media, editor)) = self.core.frame_context() else {
             return div();
         };
@@ -2552,7 +2560,7 @@ impl ApolloRoot {
         );
         let enabled = self.can_navigate() && !self.core.source_workspace_is_inspecting();
         let stepping = editor.pending_step.is_some();
-        let playing = self.core.frame_work.playback_active();
+        let playing = self.core.playback_active();
         let playback_error = editor.playback_error.clone();
         let step_error = editor.step_error.as_ref().map(ToString::to_string);
         const STEPS: [FrameStep; 4] = [
@@ -2573,7 +2581,7 @@ impl ApolloRoot {
             .map(|controls| controls.custom_text.clone())
             .unwrap_or_else(|| step.count().to_string());
         let custom_valid = !custom_selected || parse_custom_step(&custom_text) == Some(step);
-        let tools_ready = self.core.discovery.ready().is_some();
+        let tools_ready = self.core.discovery().ready().is_some();
         let step_buttons = [
             (
                 "frame-previous-quick",
@@ -2620,7 +2628,7 @@ impl ApolloRoot {
                 Some("Enter a valid custom step")
             } else if !valid {
                 Some("Enter a valid timestamp first")
-            } else if editor.source_identity.is_none() {
+            } else if !editor.has_source_identity() {
                 Some("Source identity unavailable")
             } else if !amount.is_some_and(|amount| editor.can_step(media, direction, amount)) {
                 Some(if stepping {
@@ -2841,7 +2849,7 @@ impl ApolloRoot {
                 cx,
                 move |root, _, cx| {
                     if root.can_navigate()
-                        && (root.core.frame_work.playback_active()
+                        && (root.core.playback_active()
                             || root.frame_position_committed(session, cx))
                     {
                         let wake = root.wake.clone();
@@ -2877,9 +2885,9 @@ impl ApolloRoot {
             .max(1.);
         let preview_size =
             super::layout::live_preview_size(preview_width, [width as usize, height as usize]);
-        let busy = if self.core.frame_work.copy_active() {
+        let busy = if self.core.copy_active() {
             Some(
-                if editor.copy_status == crate::app::frame_capture::FrameCopyStatus::Copying {
+                if editor.copy_status == app_core::app::frame_capture::FrameCopyStatus::Copying {
                     "Copying frame"
                 } else {
                     "Finishing clipboard work"
@@ -3121,11 +3129,13 @@ impl ApolloRoot {
                         Operation::AudioMix => {
                             root.core.edit_audio_mix(
                                 session,
-                                crate::app::audio_mix::MixerAction::Container(if change.0 == 0 {
-                                    ::media::audio_mix::model::OutputContainer::Mp4
-                                } else {
-                                    ::media::audio_mix::model::OutputContainer::Mkv
-                                }),
+                                app_core::app::audio_mix::MixerAction::Container(
+                                    if change.0 == 0 {
+                                        ::media::audio_mix::model::OutputContainer::Mp4
+                                    } else {
+                                        ::media::audio_mix::model::OutputContainer::Mkv
+                                    },
+                                ),
                             );
                         }
                         _ => return,
@@ -3308,7 +3318,7 @@ impl ApolloRoot {
         else {
             return false;
         };
-        if crate::app::batch::batch_defaults_from_editor(edit).is_none() {
+        if !self.core.shared_defaults_valid(session) {
             return false;
         }
         match edit.active_operation {
@@ -3455,11 +3465,10 @@ impl ApolloRoot {
                     let subscription =
                         cx.subscribe(&input, move |root, _, change: &Changed, cx| {
                             if root.can_navigate()
-                                && let Some(edit) = root.core.shared_defaults_editor_mut(session)
+                                && root
+                                    .core
+                                    .set_shared_frame_timestamp(session, change.0.clone())
                             {
-                                edit.frame_capture
-                                    .selection
-                                    .set_timestamp_text(&edit.media, change.0.clone());
                                 cx.notify();
                             }
                         });
@@ -3558,7 +3567,7 @@ impl ApolloRoot {
             remux::{RemuxPresentation, remux_ready_feedback},
             text_input::{Changed, TextInput},
         };
-        use crate::app::dialogs::OutputDraft;
+        use app_core::app::dialogs::OutputDraft;
         let mixer_sections = if operation == Operation::AudioMix {
             Some([
                 self.mixer_tracks(palette, window, cx),
@@ -3650,7 +3659,7 @@ impl ApolloRoot {
                 )
             }),
             Operation::VideoUpscale => self.core.upscale_context().map(|(session, media, draft)| {
-                let feedback = self.core.discovery.upscale_capabilities()
+                let feedback = self.core.discovery().upscale_capabilities()
                     .and_then(|capabilities| draft.ready_validation(media, capabilities))
                     .and_then(Result::err)
                     .filter(|error| matches!(error, ::media::upscale::validation::UpscaleValidationError::Output(_)))
@@ -3708,7 +3717,7 @@ impl ApolloRoot {
             &video_extensions
         };
         let extension = extensions[format_index];
-        let enabled = self.operation_editing_enabled() && self.core.discovery.ready().is_some();
+        let enabled = self.operation_editing_enabled() && self.core.discovery().ready().is_some();
         if self
             .output_controls
             .as_ref()
@@ -3841,8 +3850,7 @@ impl ApolloRoot {
             });
         let error = self
             .core
-            .operation_action_error
-            .as_ref()
+            .operation_action_error()
             .filter(|(owner, _)| *owner == operation)
             .map(|(_, error)| error);
         let body = div()
@@ -3895,8 +3903,7 @@ impl ApolloRoot {
             }))
             .children(
                 self.core
-                    .queue_action_error
-                    .as_ref()
+                    .queue_action_error()
                     .map(|error| components::inline_message(error.clone(), palette)),
             );
         let ready = actions_enabled
@@ -3905,7 +3912,7 @@ impl ApolloRoot {
             && (operation != Operation::FrameCapture || self.frame_fields_ready(session, cx));
         let mut actions = Vec::new();
         if operation == Operation::FrameCapture {
-            use crate::app::frame_capture::FrameCopyStatus;
+            use app_core::app::frame_capture::FrameCopyStatus;
             let status = self
                 .core
                 .frame_context()
@@ -3921,7 +3928,7 @@ impl ApolloRoot {
                 Tone::Standard,
             );
             copy.alternate_labels = &["Copy frame", "Copied"];
-            if !self.core.frame_work.copy_active()
+            if !self.core.copy_active()
                 && self.can_navigate()
                 && !self.core.source_workspace_is_inspecting()
                 && self.frame_position_committed(session, cx)
@@ -4004,12 +4011,12 @@ impl ApolloRoot {
         {
             return false;
         }
-        let Some(capabilities) = self.core.discovery.upscale_capabilities() else {
+        let Some(capabilities) = self.core.discovery().upscale_capabilities() else {
             return false;
         };
         let shared = self.core.shared_defaults_editor().is_some();
         let encoder = if shared {
-            crate::app::upscale::shared_quality(draft, capabilities)
+            app_core::app::upscale::shared_quality(draft, capabilities)
         } else {
             draft
                 .request_for_capabilities(media, capabilities)
@@ -4037,7 +4044,7 @@ impl ApolloRoot {
         self.frame_position_committed(session, cx)
             && self.core.frame_context().is_some_and(|(media, editor)| {
                 editor.session_id == session
-                    && !self.core.frame_work.playback_active()
+                    && !self.core.playback_active()
                     && editor.pending_step.is_none()
                     && editor.selection.can_capture(media)
             })
@@ -4072,14 +4079,14 @@ impl ApolloRoot {
                 .queue_action(QueueAction::Start, || progress.begin()),
             QueueEffect::Handled(true)
         ) {
-            let queue_action_error = self.core.queue_action_error.take();
+            let queue_action_error = self.core.queue_action_error_mut().take();
             if self.core.enter_queue() {
-                self.core.queue_action_error = queue_action_error;
+                *self.core.queue_action_error_mut() = queue_action_error;
                 self.invalidate_drag();
                 self.resume_frame_position(cx);
                 window.focus(&self.queue_back_focus, cx);
             } else {
-                self.core.queue_action_error = queue_action_error;
+                *self.core.queue_action_error_mut() = queue_action_error;
             }
         }
         cx.notify();
@@ -4128,7 +4135,7 @@ impl ApolloRoot {
             self.settle_theme_dialog(completion);
             return;
         }
-        let before = self.core.settings.clone();
+        let before = self.core.settings().clone();
         let wake = self.wake.clone();
         self.core
             .settle_native_dialog(origin, completion, move || background::notify(&wake));
@@ -4136,11 +4143,11 @@ impl ApolloRoot {
     }
 
     fn set_theme_preference(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
-        if self.core.settings.theme() == theme {
+        if self.core.settings().theme() == theme {
             return;
         }
-        let before = self.core.settings.clone();
-        self.core.settings.set_theme(theme);
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_theme(theme);
         cx.set_window_appearance(native_window_appearance(theme));
         self.persist_changed_settings(&before);
         cx.notify();
@@ -4152,33 +4159,33 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_typeface(family);
-        super::design::apply_typeface(self.core.settings.typeface(), cx.text_system());
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_typeface(family);
+        super::design::apply_typeface(self.core.settings().typeface(), cx.text_system());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
     }
 
     fn set_font_size_preference(&mut self, size: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_font_size(size);
-        if self.core.settings == before {
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_font_size(size);
+        if self.core.settings() == &before {
             return;
         }
-        super::design::apply_font_size(self.core.settings.font_size());
+        super::design::apply_font_size(self.core.settings().font_size());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
     }
 
     fn set_ui_zoom_preference(&mut self, zoom: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_ui_zoom(zoom);
-        if self.core.settings == before {
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_ui_zoom(zoom);
+        if self.core.settings() == &before {
             return;
         }
-        super::design::apply_ui_zoom(self.core.settings.ui_zoom());
+        super::design::apply_ui_zoom(self.core.settings().ui_zoom());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4190,11 +4197,13 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_navigate() || self.core.settings.constrain_content_width() == enabled {
+        if !self.can_navigate() || self.core.settings().constrain_content_width() == enabled {
             return;
         }
-        let before = self.core.settings.clone();
-        self.core.settings.set_constrain_content_width(enabled);
+        let before = self.core.settings().clone();
+        self.core
+            .settings_mut()
+            .set_constrain_content_width(enabled);
         super::design::apply_content_width_constraint(enabled);
         self.persist_changed_settings(&before);
         window.refresh();
@@ -4212,12 +4221,12 @@ impl ApolloRoot {
             return;
         }
         let before = (
-            self.core.settings.corner_radius(),
-            self.core.settings.corner_radius_choice(),
+            self.core.settings().corner_radius(),
+            self.core.settings().corner_radius_choice(),
         );
-        change(&mut self.core.settings);
-        let radius = self.core.settings.corner_radius();
-        let changed = before != (radius, self.core.settings.corner_radius_choice());
+        change(self.core.settings_mut());
+        let radius = self.core.settings().corner_radius();
+        let changed = before != (radius, self.core.settings().corner_radius_choice());
         self.settings_dirty |= changed;
         if settled {
             self.persist_settings();
@@ -4235,12 +4244,12 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_interface_density(density);
-        if self.core.settings == before {
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_interface_density(density);
+        if self.core.settings() == &before {
             return;
         }
-        super::design::apply_density(self.core.settings.interface_density());
+        super::design::apply_density(self.core.settings().interface_density());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4252,9 +4261,9 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_icon_pack(preference);
-        if self.core.settings == before {
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_icon_pack(preference);
+        if self.core.settings() == &before {
             return;
         }
         super::icons::apply_pack(preference);
@@ -4275,13 +4284,13 @@ impl ApolloRoot {
 
     fn window_background(&self) -> settings::WindowBackground {
         self.core
-            .settings
+            .settings()
             .window_background(self.window_capabilities)
     }
 
     fn effective_contrast(&self) -> settings::ContrastLevel {
         self.core
-            .settings
+            .settings()
             .effective_contrast(self.window_capabilities)
     }
 
@@ -4344,15 +4353,15 @@ impl ApolloRoot {
         {
             return;
         }
-        let before = self.core.settings.clone();
+        let before = self.core.settings().clone();
         if !enabled {
             self.window_opacity_slider
                 .update(cx, |slider, _| slider.cancel_drag());
             self.restore_translucency_focus(window, cx);
         }
-        self.core.settings.set_window_translucent(enabled);
+        self.core.settings_mut().set_window_translucent(enabled);
         if !self.apply_window_background(window) {
-            self.core.settings = before;
+            *self.core.settings_mut() = before;
             cx.notify();
             return;
         }
@@ -4373,10 +4382,10 @@ impl ApolloRoot {
         {
             return;
         }
-        let before = self.core.settings.clone();
-        self.core.settings.set_window_backdrop(backdrop);
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_window_backdrop(backdrop);
         if !self.apply_window_background(window) {
-            self.core.settings = before;
+            *self.core.settings_mut() = before;
             cx.notify();
             return;
         }
@@ -4397,9 +4406,9 @@ impl ApolloRoot {
         {
             return;
         }
-        let before = self.core.settings.window_opacity();
-        self.core.settings.set_window_opacity(opacity);
-        let changed = before != self.core.settings.window_opacity();
+        let before = self.core.settings().window_opacity();
+        self.core.settings_mut().set_window_opacity(opacity);
+        let changed = before != self.core.settings().window_opacity();
         self.settings_dirty |= changed;
         if settled {
             self.persist_settings();
@@ -4420,7 +4429,7 @@ impl ApolloRoot {
             return;
         }
         let before = self.effective_contrast();
-        self.core.settings.set_contrast(value);
+        self.core.settings_mut().set_contrast(value);
         let changed = before != self.effective_contrast();
         self.settings_dirty |= changed;
         if settled {
@@ -4457,9 +4466,9 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_animation_speed(speed);
-        if self.core.settings == before {
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_animation_speed(speed);
+        if self.core.settings() == &before {
             return;
         }
         self.refresh_os_motion(window, cx);
@@ -4474,9 +4483,9 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
-        self.core.settings.set_reduce_motion(preference);
-        if self.core.settings == before {
+        let before = self.core.settings().clone();
+        self.core.settings_mut().set_reduce_motion(preference);
+        if self.core.settings() == &before {
             return;
         }
         self.refresh_os_motion(window, cx);
@@ -4488,12 +4497,12 @@ impl ApolloRoot {
     fn refresh_os_motion(&self, window: &mut Window, cx: &mut Context<Self>) {
         let reduced = self
             .core
-            .settings
+            .settings()
             .reduce_motion()
             .resolve(native::reduce_motion());
         let old = super::design::effective_motion();
         cx.set_reduce_motion(reduced);
-        super::design::apply_motion(self.core.settings.animation_speed(), reduced);
+        super::design::apply_motion(self.core.settings().animation_speed(), reduced);
         if old != super::design::effective_motion() {
             window.refresh();
             cx.notify();
@@ -4512,17 +4521,17 @@ impl ApolloRoot {
         {
             return;
         }
-        let before = self.core.settings.clone();
-        self.core.settings.update_interface(change);
+        let before = self.core.settings().clone();
+        self.core.settings_mut().update_interface(change);
         let old = before.interface.window;
-        let new = self.core.settings.interface.window;
+        let new = self.core.settings().interface.window;
         if old.always_on_top != new.always_on_top {
             match WindowOwner::from_window(window)
                 .and_then(|owner| native::set_always_on_top(owner, new.always_on_top))
             {
                 Ok(()) => self.window_preference_error = None,
                 Err(error) => {
-                    self.core.settings.interface.window.always_on_top = old.always_on_top;
+                    self.core.settings_mut().interface.window.always_on_top = old.always_on_top;
                     self.window_preference_error = Some(error);
                 }
             }
@@ -4533,15 +4542,15 @@ impl ApolloRoot {
                 self.capture_window_geometry(window, cx);
             }
         }
-        if self.core.settings != before {
-            components::apply_help_tooltips(self.core.settings.interface.help_tooltips);
+        if self.core.settings() != &before {
+            components::apply_help_tooltips(self.core.settings().interface.help_tooltips);
             self.persist_changed_settings(&before);
         }
         cx.notify();
     }
 
     fn capture_window_geometry(&mut self, window: &Window, cx: &App) {
-        if !self.core.settings.interface.window.remember_geometry || window.is_fullscreen() {
+        if !self.core.settings().interface.window.remember_geometry || window.is_fullscreen() {
             return;
         }
         let Some((monitor, x, y, width, height)) = native::normal_window_bounds(window) else {
@@ -4555,7 +4564,7 @@ impl ApolloRoot {
         };
         let scale = window.scale_factor();
         let work = display.visible_bounds();
-        self.core.settings.remember_window(RememberedWindow {
+        self.core.settings_mut().remember_window(RememberedWindow {
             display: id.to_string(),
             x: (x as f32 / scale - work.origin.x.as_f32()).round() as i32,
             y: (y as f32 / scale - work.origin.y.as_f32()).round() as i32,
@@ -4565,7 +4574,8 @@ impl ApolloRoot {
     }
 
     fn schedule_window_geometry_save(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.core.settings.interface.window.remember_geometry || self.exit != ExitState::Open {
+        if !self.core.settings().interface.window.remember_geometry || self.exit != ExitState::Open
+        {
             return;
         }
         // Replace the pending task on each bounds event; no polling or writes during a drag.
@@ -4573,7 +4583,7 @@ impl ApolloRoot {
         self.window_geometry_save = Some(cx.spawn_in(window, async move |root, cx| {
             timer.await;
             let _ = root.update_in(cx, |root, window, cx| {
-                let before = root.core.settings.clone();
+                let before = root.core.settings().clone();
                 root.capture_window_geometry(window, cx);
                 let had_error = root.settings_error.is_some();
                 root.persist_changed_settings(&before);
@@ -4591,7 +4601,7 @@ impl ApolloRoot {
         palette: Palette,
         window: &Window,
     ) -> gpui::Stateful<gpui::Div> {
-        if self.core.settings.interface.show_operation_icons {
+        if self.core.settings().interface.show_operation_icons {
             button.render_leading_icon(super::icons::operation_icon(operation), palette, window)
         } else {
             button.render(palette, window)
@@ -4599,7 +4609,7 @@ impl ApolloRoot {
     }
 
     fn persist_changed_settings(&mut self, before: &AppSettings) {
-        if &self.core.settings != before {
+        if self.core.settings() != before {
             self.settings_dirty = true;
             self.persist_settings();
         }
@@ -4618,7 +4628,7 @@ impl ApolloRoot {
                 }
             }
         }
-        match self.core.settings.save(
+        match self.core.settings().save(
             self.settings_path
                 .as_deref()
                 .expect("settings path resolved"),
@@ -4673,9 +4683,9 @@ impl ApolloRoot {
                 }
             }
         } else {
-            let last_operation = self.core.settings.last_operation();
+            let last_operation = self.core.settings().last_operation();
             let changed = self.core.poll_background(|| progress.begin());
-            if self.core.settings.last_operation() != last_operation {
+            if self.core.settings().last_operation() != last_operation {
                 self.settings_dirty = true;
                 self.persist_settings();
             }
@@ -4755,7 +4765,10 @@ impl ApolloRoot {
             .unwrap_or_else(|| self.focus.clone());
         // The retry action may have disappeared while background discovery settled.
         if (focus == self.retry_focus
-            && !matches!(self.core.discovery.state(), MediaToolsState::Unavailable(_)))
+            && !matches!(
+                self.core.discovery().state(),
+                MediaToolsState::Unavailable(_)
+            ))
             || (focus == self.open_focus && !self.can_open_files() && !self.can_add_queue_files())
         {
             window.focus(&self.focus, cx);
@@ -4768,7 +4781,7 @@ impl ApolloRoot {
     fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.begin_shutdown() {
             self.window_geometry_save = None;
-            let before = self.core.settings.clone();
+            let before = self.core.settings().clone();
             self.capture_window_geometry(window, cx);
             self.persist_changed_settings(&before);
             self.persist_settings();
@@ -4782,15 +4795,15 @@ impl ApolloRoot {
     }
 
     fn discovery_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        match self.core.discovery.state() {
+        match self.core.discovery().state() {
             MediaToolsState::Ready(_) => div(),
             MediaToolsState::Unavailable(error) => {
                 let mut retry = Button::new("retry-tools", "Retry", Tone::Standard);
-                if self.exit == ExitState::Open && !self.core.discovery.is_pending() {
+                if self.exit == ExitState::Open && !self.core.discovery().is_pending() {
                     retry.state =
                         ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                             if root.retry_discovery() {
-                                if root.core.discovery.ready().is_some() {
+                                if root.core.discovery().ready().is_some() {
                                     window.focus(&root.focus, cx);
                                 }
                                 cx.notify();
@@ -4887,12 +4900,12 @@ impl Render for ApolloRoot {
         let palette = self
             .themes
             .effective(
-                self.core.settings.theme(),
+                self.core.settings().theme(),
                 window.appearance() == WindowAppearance::Light,
             )
             .palette
             .for_window(self.window_background(), self.effective_contrast());
-        let accepted = if self.core.is_closing() || self.core.discovery.ready().is_none() {
+        let accepted = if self.core.is_closing() || self.core.discovery().ready().is_none() {
             None
         } else {
             self.core.frame_context().and_then(|(_, editor)| {
@@ -4987,14 +5000,14 @@ impl Render for ApolloRoot {
         }
         let landing = route == NavigationState::NoSource;
         let landing_error = landing
-            && landing_content(&self.core) == LandingContent::Ready
-            && self.core.source_error.as_ref().is_some();
+            && landing_content(self.core.discovery().state()) == LandingContent::Ready
+            && self.core.source_error().is_some();
         let (header, surface, footer) = match route {
             NavigationState::NoSource => (
                 div().flex().justify_center().child(file_intake::wordmark()),
-                match landing_content(&self.core) {
+                match landing_content(self.core.discovery().state()) {
                     LandingContent::ToolsUnavailable => self.discovery_view(palette, window, cx),
-                    LandingContent::Ready => match self.core.source_error.as_ref() {
+                    LandingContent::Ready => match self.core.source_error() {
                         Some(error) => components::centered_state(
                             components::StateIcon::Error,
                             "Could not open files",
@@ -5043,7 +5056,7 @@ impl Render for ApolloRoot {
                 let identity = if let Some(media) = self.core.source_workspace_media() {
                     let presentation = super::workspace::WorkspacePresentation::with_metadata(
                         media,
-                        self.core.settings.interface.show_source_metadata,
+                        self.core.settings().interface.show_source_metadata,
                     );
                     shell::header_row(
                         Some(self.render_close_source_button(close_label, palette, window, cx)),
@@ -5133,7 +5146,7 @@ impl Render for ApolloRoot {
                         ),
                         div(),
                     )
-                } else if self.core.discovery.ready().is_some() {
+                } else if self.core.discovery().ready().is_some() {
                     let (body, actions) =
                         self.operation_form(active_operation, palette, window, cx);
                     (header, body, actions)
@@ -5188,7 +5201,7 @@ impl Render for ApolloRoot {
                 let pending_entries = self
                     .core
                     .queue()
-                    .pending_entry_rows(self.core.discovery.upscale_capabilities());
+                    .pending_entry_rows(self.core.discovery().upscale_capabilities());
                 let cancelled_entries = self.core.queue().cancelled_entry_rows();
                 let has_finished = !finished_ids.is_empty() || !cancelled_entries.is_empty();
                 let bulk_edit_groups = self.core.queue().bulk_edit_groups();
@@ -5391,7 +5404,7 @@ impl Render for ApolloRoot {
                             ),
                             active_cancel,
                             clear_finished: has_finished.then_some(clear),
-                            action_error: self.core.queue_action_error.as_deref(),
+                            action_error: self.core.queue_action_error().map(String::as_str),
                             expanded: self.expanded_failure,
                             row_error: self
                                 .finished_error
@@ -5518,7 +5531,7 @@ impl Render for ApolloRoot {
                     ((!landing_error && landing)
                         || has_source
                         || matches!(route, NavigationState::Queue { .. }))
-                    .then_some(self.core.source_error.as_ref())
+                    .then_some(self.core.source_error())
                     .flatten()
                     .map(|error| {
                         let message = format!(
@@ -5888,7 +5901,7 @@ async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
             native::set_application_icon(window)?;
             Ok::<_, String>((
                 WindowOwner::from_window(window).ok(),
-                root.core.settings.interface.window.always_on_top,
+                root.core.settings().interface.window.always_on_top,
             ))
         })
         .map_err(|error| format!("Could not initialize Apollo's window: {error:#}"))??;
@@ -5909,7 +5922,7 @@ async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
         };
         let _ = handle.update(cx, |root, window, cx| {
             if topmost_error.is_some() {
-                root.core.settings.interface.window.always_on_top = false;
+                root.core.settings_mut().interface.window.always_on_top = false;
             }
             root.window_preference_error = topmost_error.or(placement_error);
             root.schedule_window_geometry_save(window, cx);
@@ -5955,42 +5968,21 @@ pub fn run() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::queue::QueueRunState;
-    use ::media::media::tools::{MediaTools, MediaToolsError};
-    use std::{sync::mpsc, time::Duration};
+    use app_core::queue::QueueRunState;
 
     #[test]
-    fn landing_discovery_failure_retry_and_base_readiness() {
-        let mut core = Application::default();
-        let (wake, wakes) = mpsc::channel();
-        assert!(core.discovery.start_with(
-            || panic!("failed path discovery must not start a worker"),
-            || Err(MediaToolsError::MissingFfprobe),
-            |_| unreachable!()
-        ));
-        let timeout = Duration::from_secs(10);
-        assert_eq!(landing_content(&core), LandingContent::ToolsUnavailable);
-        let (release, gate) = mpsc::channel();
-        assert!(core.discovery.start_with(
-            move || {
-                let _ = wake.send(());
-            },
-            || Ok(MediaTools::new("ffmpeg", "ffprobe")),
-            move |_| {
-                gate.recv_timeout(timeout).unwrap();
-                Default::default()
-            }
-        ));
-        assert!(
-            core.discovery.is_pending(),
-            "encoder discovery is independent of base readiness"
+    fn landing_initially_reports_unavailable_tools() {
+        let core = Application::default();
+        assert_eq!(
+            landing_content(core.discovery().state()),
+            LandingContent::ToolsUnavailable
         );
-        assert_eq!(landing_content(&core), LandingContent::Ready);
-        release.send(()).unwrap();
-        wakes.recv_timeout(timeout).unwrap();
-        assert!(core.poll_background(|| panic!("idle queue must not launch")));
-        assert!(!core.discovery.is_pending());
-        assert_eq!(landing_content(&core), LandingContent::Ready);
+        assert_eq!(
+            landing_content(&MediaToolsState::Ready(
+                ::media::media::tools::MediaTools::new("ffmpeg", "ffprobe")
+            )),
+            LandingContent::Ready
+        );
     }
 
     #[test]

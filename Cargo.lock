@@ -130,6 +130,7 @@ name = "apollo"
 version = "0.7.0"
 dependencies = [
  "async-channel",
+ "core",
  "embed-resource",
  "gpui",
  "gpui_platform",
@@ -650,6 +651,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
 dependencies = [
  "unicode-segmentation",
+]
+
+[[package]]
+name = "core"
+version = "0.7.0"
+dependencies = [
+ "async-channel",
+ "image",
+ "media",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]

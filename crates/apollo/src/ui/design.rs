@@ -1,6 +1,6 @@
 //! Semantic roles for GPUI.
 
-use crate::settings::ThemePolarity;
+use app_core::settings::ThemePolarity;
 
 #[cfg(any(windows, test))]
 pub(super) mod themes;
@@ -140,11 +140,11 @@ impl Palette {
             return self;
         }
 
-        let opacity = opacity.clamp(crate::settings::MIN_WINDOW_OPACITY, 100);
+        let opacity = opacity.clamp(app_core::settings::MIN_WINDOW_OPACITY, 100);
         // Darken semantic text progressively against a darker blurred desktop.
         // Do not fade foreground text or change the user's actual backing alpha.
         let strength =
-            f32::from(100 - opacity) / f32::from(100 - crate::settings::MIN_WINDOW_OPACITY);
+            f32::from(100 - opacity) / f32::from(100 - app_core::settings::MIN_WINDOW_OPACITY);
         let darken = |color, original, builtin, target| {
             // Preserve the exact built-in glass treatment. Custom colors darken
             // toward black instead of turning into the built-in hue.
@@ -192,11 +192,11 @@ impl Palette {
     #[cfg(any(windows, test))]
     pub(crate) fn for_window(
         self,
-        background: crate::settings::WindowBackground,
-        level: crate::settings::ContrastLevel,
+        background: app_core::settings::WindowBackground,
+        level: app_core::settings::ContrastLevel,
     ) -> Self {
         let adjusted = self.with_contrast(level);
-        if background.mode == crate::settings::BackgroundMode::Opaque {
+        if background.mode == app_core::settings::BackgroundMode::Opaque {
             return adjusted;
         }
         let target = level.target();
@@ -271,7 +271,7 @@ impl Palette {
     }
 
     #[cfg(any(windows, test))]
-    fn with_contrast(mut self, level: crate::settings::ContrastLevel) -> Self {
+    fn with_contrast(mut self, level: app_core::settings::ContrastLevel) -> Self {
         if level.value() == 0 {
             return self;
         }
@@ -505,7 +505,7 @@ fn contrast(foreground: u32, background: u32) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-pub const FONT_FAMILY: &str = crate::settings::DEFAULT_TYPEFACE;
+pub const FONT_FAMILY: &str = app_core::settings::DEFAULT_TYPEFACE;
 pub const WORDMARK_FAMILY: &str = "Fira Code";
 
 // Apollo has one GPUI window on its foreground thread. The derived family lives
@@ -517,12 +517,12 @@ static BRAND_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| WORDMARK_FAMILY.into(
 
 #[cfg(any(windows, test))]
 thread_local! {
-    static EFFECTIVE_MOTION: std::cell::Cell<MotionPolicy> = const { std::cell::Cell::new(MotionPolicy::resolve(crate::settings::DEFAULT_ANIMATION_SPEED, false)) };
-    static EFFECTIVE_DENSITY: std::cell::Cell<crate::settings::InterfaceDensity> = const { std::cell::Cell::new(crate::settings::InterfaceDensity::Standard) };
-    static EFFECTIVE_CORNER_RADIUS: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_CORNER_RADIUS) };
+    static EFFECTIVE_MOTION: std::cell::Cell<MotionPolicy> = const { std::cell::Cell::new(MotionPolicy::resolve(app_core::settings::DEFAULT_ANIMATION_SPEED, false)) };
+    static EFFECTIVE_DENSITY: std::cell::Cell<app_core::settings::InterfaceDensity> = const { std::cell::Cell::new(app_core::settings::InterfaceDensity::Standard) };
+    static EFFECTIVE_CORNER_RADIUS: std::cell::Cell<u8> = const { std::cell::Cell::new(app_core::settings::DEFAULT_CORNER_RADIUS) };
     static CONSTRAIN_CONTENT_WIDTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_UI_ZOOM) };
-    static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(crate::settings::DEFAULT_FONT_SIZE) };
+    static EFFECTIVE_UI_ZOOM: std::cell::Cell<u8> = const { std::cell::Cell::new(app_core::settings::DEFAULT_UI_ZOOM) };
+    static EFFECTIVE_FONT_SIZE: std::cell::Cell<u8> = const { std::cell::Cell::new(app_core::settings::DEFAULT_FONT_SIZE) };
     static EFFECTIVE_TYPEFACE: std::cell::RefCell<Arc<str>> =
         std::cell::RefCell::new(Arc::clone(&DEFAULT_FAMILY));
 }
@@ -565,7 +565,7 @@ pub(super) fn apply_corner_radius(radius: u8) {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_density(density: crate::settings::InterfaceDensity) {
+pub(super) fn apply_density(density: app_core::settings::InterfaceDensity) {
     EFFECTIVE_DENSITY.with(|current| current.set(density));
 }
 
@@ -581,8 +581,8 @@ pub(super) struct DensityMetrics {
 
 #[cfg(any(windows, test))]
 impl DensityMetrics {
-    pub(super) const fn for_density(density: crate::settings::InterfaceDensity) -> Self {
-        use crate::settings::InterfaceDensity::*;
+    pub(super) const fn for_density(density: app_core::settings::InterfaceDensity) -> Self {
+        use app_core::settings::InterfaceDensity::*;
         match density {
             Compact => Self {
                 row_gap: METRICS.tight,
@@ -682,7 +682,7 @@ fn font_scale() -> f32 {
     #[cfg(any(windows, test))]
     {
         EFFECTIVE_FONT_SIZE
-            .with(|size| f32::from(size.get()) / f32::from(crate::settings::DEFAULT_FONT_SIZE))
+            .with(|size| f32::from(size.get()) / f32::from(app_core::settings::DEFAULT_FONT_SIZE))
     }
     #[cfg(not(any(windows, test)))]
     {
@@ -1387,25 +1387,25 @@ mod tests {
             }
         }
         apply_ui_zoom(100);
-        apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
+        apply_corner_radius(app_core::settings::DEFAULT_CORNER_RADIUS);
     }
 
     #[test]
     fn corner_radius_scales_independently_of_typography() {
         for zoom in [80, 100, 150] {
             apply_ui_zoom(zoom);
-            for radius in 0..=crate::settings::MAX_CORNER_RADIUS {
+            for radius in 0..=app_core::settings::MAX_CORNER_RADIUS {
                 apply_corner_radius(radius);
                 assert_eq!(scaled_corner_radius(radius), effective_corner_radius());
             }
         }
-        apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
-        apply_ui_zoom(crate::settings::DEFAULT_UI_ZOOM);
+        apply_corner_radius(app_core::settings::DEFAULT_CORNER_RADIUS);
+        apply_ui_zoom(app_core::settings::DEFAULT_UI_ZOOM);
     }
 
     #[test]
     fn density_preserves_standard_spacing_and_does_not_scale_typography() {
-        use crate::settings::InterfaceDensity::*;
+        use app_core::settings::InterfaceDensity::*;
         let standard = DensityMetrics::for_density(Standard);
         assert_eq!(standard.row_gap, METRICS.compact);
         assert_eq!(standard.detail_gap, METRICS.tight);
@@ -1434,7 +1434,7 @@ mod tests {
             }
         }
         apply_density(Standard);
-        apply_ui_zoom(crate::settings::DEFAULT_UI_ZOOM);
+        apply_ui_zoom(app_core::settings::DEFAULT_UI_ZOOM);
     }
 
     #[test]
@@ -1453,7 +1453,7 @@ mod tests {
                 assert_eq!(TextRole::Control.resolve(), text);
             }
         }
-        apply_corner_radius(crate::settings::DEFAULT_CORNER_RADIUS);
+        apply_corner_radius(app_core::settings::DEFAULT_CORNER_RADIUS);
         apply_ui_zoom(100);
     }
 
@@ -1505,7 +1505,7 @@ mod tests {
 
     #[test]
     fn window_contrast_preserves_opaque_content_and_backing() {
-        use crate::settings::{BackgroundMode, ContrastLevel, WindowBackground};
+        use app_core::settings::{BackgroundMode, ContrastLevel, WindowBackground};
         for base in [Palette::DARK, Palette::LIGHT] {
             assert_eq!(
                 base.for_window(
@@ -1517,7 +1517,8 @@ mod tests {
                 ),
                 base
             );
-            for opacity in crate::settings::MIN_WINDOW_OPACITY..=crate::settings::MAX_WINDOW_OPACITY
+            for opacity in
+                app_core::settings::MIN_WINDOW_OPACITY..=app_core::settings::MAX_WINDOW_OPACITY
             {
                 let background = WindowBackground {
                     opacity,
@@ -1563,7 +1564,7 @@ mod tests {
 
     #[test]
     fn section_separators_are_muted_and_preserve_increased_contrast() {
-        use crate::settings::ContrastLevel;
+        use app_core::settings::ContrastLevel;
         for base in [Palette::DARK, Palette::LIGHT] {
             let mut previous_alpha = 0;
             for level in 0..=100 {
@@ -1585,7 +1586,7 @@ mod tests {
 
     #[test]
     fn contrast_increases_readability_without_changing_theme_surfaces() {
-        use crate::settings::{BackgroundMode, ContrastLevel, WindowBackground};
+        use app_core::settings::{BackgroundMode, ContrastLevel, WindowBackground};
         let window = WindowBackground {
             opacity: 100,
             mode: BackgroundMode::Opaque,
@@ -1657,7 +1658,7 @@ mod tests {
 
     #[test]
     fn persistent_choices_are_distinct_and_keep_readable_labels() {
-        use crate::settings::{BackgroundMode, ContrastLevel, WindowBackground};
+        use app_core::settings::{BackgroundMode, ContrastLevel, WindowBackground};
         for base in [Palette::DARK, Palette::LIGHT] {
             for (mode, opacity) in [
                 (BackgroundMode::Opaque, 100),

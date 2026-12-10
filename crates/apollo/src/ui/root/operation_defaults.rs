@@ -1,20 +1,13 @@
 //! Source-independent operation preference controls.
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*};
 
-use crate::{
-    app::{
-        NavigationState,
-        dialogs::{DialogOutcome, FileDialogRequest},
-    },
-    settings::operations::OutputDestination,
-    ui::{
-        audio_mix::{GAIN_SPEC, TARGET_FIELDS},
-        components::{self, ActionState, Button, Tone},
-        design::{METRICS as M, Palette, ui_px},
-        number::{NumberSpec, step_even_dimension},
-        text_input::{Changed, Settled, TextInput},
-        upscale::{codec_label, encoder_option_label, target_label},
-    },
+use crate::ui::{
+    audio_mix::{GAIN_SPEC, TARGET_FIELDS},
+    components::{self, ActionState, Button, Tone},
+    design::{METRICS as M, Palette, ui_px},
+    number::{NumberSpec, step_even_dimension},
+    text_input::{Changed, Settled, TextInput},
+    upscale::{codec_label, encoder_option_label, target_label},
 };
 use ::media::{
     audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
@@ -30,6 +23,13 @@ use ::media::{
         },
         sizing::validate_target_boundary,
     },
+};
+use app_core::{
+    app::{
+        NavigationState,
+        dialogs::{DialogOutcome, FileDialogRequest},
+    },
+    settings::operations::OutputDestination,
 };
 
 use super::{
@@ -114,7 +114,7 @@ fn number_fields(prefs: AudioMixDefaults) -> [(&'static str, NumberSpec, i16); 4
 impl ApolloRoot {
     fn change_operation_defaults(
         &mut self,
-        change: impl FnOnce(&mut crate::settings::operations::OperationDefaults),
+        change: impl FnOnce(&mut app_core::settings::operations::OperationDefaults),
         cx: &mut Context<Self>,
     ) {
         if !self.can_navigate()
@@ -123,8 +123,8 @@ impl ApolloRoot {
         {
             return;
         }
-        let before = self.core.settings.clone();
-        change(&mut self.core.settings.operations);
+        let before = self.core.settings().clone();
+        change(&mut self.core.settings_mut().operations);
         self.persist_changed_settings(&before);
         cx.notify();
     }
@@ -149,7 +149,7 @@ impl ApolloRoot {
         if self.operation_defaults_controls.is_some() {
             return;
         }
-        let fields = number_fields(self.core.settings.operations.audio_mix);
+        let fields = number_fields(self.core.settings().operations.audio_mix);
         let numbers = std::array::from_fn(|index| {
             let (label, spec, value) = fields[index];
             let input = cx.new(|cx| TextInput::new_stepper(value, label.into(), spec, window, cx));
@@ -174,7 +174,7 @@ impl ApolloRoot {
             });
             (input, subscription)
         });
-        let prefs = self.core.settings.operations.upscale;
+        let prefs = self.core.settings().operations.upscale;
         let upscale_quality = std::array::from_fn(|index| {
             let (codec, nvenc) = QUALITY_FIELDS[index];
             let spec = quality_spec(nvenc);
@@ -224,7 +224,7 @@ impl ApolloRoot {
                 field
             });
             let subscription = cx.subscribe(&input, move |root, input, _: &Settled, cx| {
-                let target = root.core.settings.operations.upscale.target;
+                let target = root.core.settings().operations.upscale.target;
                 if !target.is_custom() {
                     return;
                 }
@@ -250,7 +250,7 @@ impl ApolloRoot {
                 if let Some(controls) = root.operation_defaults_controls.as_mut() {
                     controls.dimension_error = valid.is_none().then_some(index);
                 }
-                let (width, height) = root.core.settings.operations.upscale.target.boundary();
+                let (width, height) = root.core.settings().operations.upscale.target.boundary();
                 input.update(cx, |field, cx| {
                     field.restore_text(&[width, height][index].to_string());
                     cx.notify();
@@ -261,7 +261,7 @@ impl ApolloRoot {
         });
         let frame_step = cx.new(|cx| {
             TextInput::new_stepper(
-                self.core.settings.operations.frame_capture.step.count() as i16,
+                self.core.settings().operations.frame_capture.step.count() as i16,
                 "Default frame step".into(),
                 FRAME_STEP_SPEC,
                 window,
@@ -331,7 +331,7 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> Div {
         self.ensure_operation_defaults_controls(window, cx);
-        let prefs = self.core.settings.operations.audio_mix;
+        let prefs = self.core.settings().operations.audio_mix;
         let tracks = self.operation_default_choices(
             "default-mix-tracks",
             [
@@ -453,7 +453,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = &self.core.settings.output_defaults;
+        let prefs = &self.core.settings().output_defaults;
         let destinations = self.operation_default_choices(
             "default-output-destination",
             [
@@ -469,10 +469,10 @@ impl ApolloRoot {
                 {
                     return;
                 }
-                let before = root.core.settings.clone();
-                root.core.settings.output_defaults.destination = destination;
+                let before = root.core.settings().clone();
+                root.core.settings_mut().output_defaults.destination = destination;
                 root.output_folder_error = None;
-                root.resolved_output_folder = root.core.settings.output_seed();
+                root.resolved_output_folder = root.core.settings().output_seed();
                 root.persist_changed_settings(&before);
                 cx.notify();
             },
@@ -503,14 +503,14 @@ impl ApolloRoot {
                         if !root.can_navigate()
                             || !matches!(root.core.navigation(), NavigationState::Settings { .. })
                             || root.settings_page != SettingsPage::Operations
-                            || root.core.settings.output_defaults.destination
+                            || root.core.settings().output_defaults.destination
                                 != OutputDestination::Custom
                         {
                             return;
                         }
                         root.start_file_dialog(
                             FileDialogRequest::ChooseOutputFolder {
-                                initial_directory: root.core.settings.output_seed(),
+                                initial_directory: root.core.settings().output_seed(),
                             },
                             window,
                             cx,
@@ -557,10 +557,10 @@ impl ApolloRoot {
         }
         match outcome {
             DialogOutcome::Selected(path) => {
-                let before = self.core.settings.clone();
-                if self.core.settings.choose_output_directory(path) {
+                let before = self.core.settings().clone();
+                if self.core.settings_mut().choose_output_directory(path) {
                     self.output_folder_error = None;
-                    self.resolved_output_folder = self.core.settings.output_seed();
+                    self.resolved_output_folder = self.core.settings().output_seed();
                     self.persist_changed_settings(&before);
                 } else {
                     self.output_folder_error = Some("Choose an existing absolute folder.".into());
@@ -572,7 +572,7 @@ impl ApolloRoot {
     }
 
     fn step_upscale_dimension(&mut self, index: usize, increase: bool, cx: &mut Context<Self>) {
-        let target = self.core.settings.operations.upscale.target;
+        let target = self.core.settings().operations.upscale.target;
         if !target.is_custom() || !self.can_navigate() {
             return;
         }
@@ -608,7 +608,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = self.core.settings.operations.upscale;
+        let prefs = self.core.settings().operations.upscale;
         let (max_width, max_height) = prefs.target.boundary();
         let target_options = [
             UpscaleTarget::Qhd1440,
@@ -674,7 +674,7 @@ impl ApolloRoot {
         );
         let reason = self
             .core
-            .discovery
+            .discovery()
             .settled_capabilities()
             .and_then(|caps| capability_for_codec(caps, prefs.codec).unavailable_reason());
         let encoder_hint = match selection {
@@ -815,7 +815,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = self.core.settings.operations.remux;
+        let prefs = self.core.settings().operations.remux;
         let container = self.operation_default_choices(
             "default-remux-container",
             [MediaContainer::Mp4, MediaContainer::Matroska]
@@ -843,7 +843,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = self.core.settings.operations.audio_extract;
+        let prefs = self.core.settings().operations.audio_extract;
         let formats = self.operation_default_choices(
             "default-extract-format",
             [
@@ -899,7 +899,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = self.core.settings.operations.frame_capture;
+        let prefs = self.core.settings().operations.frame_capture;
         let formats = self.operation_default_choices(
             "default-frame-format",
             [FrameCaptureFormat::Png, FrameCaptureFormat::Jpeg]
@@ -957,10 +957,8 @@ impl ApolloRoot {
             EXTRACT_TRACK_POLICIES,
             edit.extract_batch_track_policy,
             move |root, value, cx| {
-                if root.can_navigate()
-                    && let Some(edit) = root.core.shared_defaults_editor_mut(session)
+                if root.can_navigate() && root.core.set_shared_extract_track_policy(session, value)
                 {
-                    edit.extract_batch_track_policy = value;
                     cx.notify();
                 }
             },
@@ -990,10 +988,7 @@ impl ApolloRoot {
             ],
             edit.mix_track_policy,
             move |root, value, cx| {
-                if root.can_navigate()
-                    && let Some(edit) = root.core.shared_defaults_editor_mut(session)
-                {
-                    edit.mix_track_policy = value;
+                if root.can_navigate() && root.core.set_shared_mix_track_policy(session, value) {
                     cx.notify();
                 }
             },

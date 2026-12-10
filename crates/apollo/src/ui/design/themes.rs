@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Deserializer, de};
 
-use crate::settings::{
+use app_core::settings::{
     AppSettings, BUILTIN_THEME_ID, ThemePolarity, ThemePreference, valid_theme_id,
 };
 
@@ -872,7 +872,7 @@ mod tests {
         for opacity in [60, 80, 100] {
             let glass = light.for_window(
                 test_window(opacity),
-                crate::settings::ContrastLevel::default(),
+                app_core::settings::ContrastLevel::default(),
             );
             assert_eq!(glass.chrome_fill(), 0);
             assert_eq!(glass.primary, light.primary);
@@ -884,14 +884,17 @@ mod tests {
             assert_eq!(glass.control_hover() & 255, glass.control & 255);
         }
         assert_eq!(
-            dark.for_window(test_window(60), crate::settings::ContrastLevel::default())
-                .chrome_fill(),
+            dark.for_window(
+                test_window(60),
+                app_core::settings::ContrastLevel::default()
+            )
+            .chrome_fill(),
             dark.background
         );
     }
 
-    fn test_window(opacity: u8) -> crate::settings::WindowBackground {
-        use crate::settings::{BackgroundMode, WindowBackground};
+    fn test_window(opacity: u8) -> app_core::settings::WindowBackground {
+        use app_core::settings::{BackgroundMode, WindowBackground};
         WindowBackground {
             opacity,
             mode: if opacity == 100 {
@@ -904,7 +907,7 @@ mod tests {
 
     #[test]
     fn custom_palette_contrast_preserves_opaque_surfaces() {
-        use crate::settings::ContrastLevel;
+        use app_core::settings::ContrastLevel;
         let mut custom = example();
         let colors = &mut custom["variants"]["dark"]["colors"];
         colors["control_surface"] = json!("#282828");

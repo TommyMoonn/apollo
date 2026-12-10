@@ -5,6 +5,13 @@ use gpui::{
 };
 
 use crate::{
+    native,
+    ui::{
+        components::{self, ActionState, Button, IconRole, Tone},
+        design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
+    },
+};
+use app_core::{
     app::{
         NavigationState,
         dialogs::{
@@ -12,12 +19,7 @@ use crate::{
             SaveDialogOptions,
         },
     },
-    native,
     settings::{self, ThemePolarity, ThemePreference},
-    ui::{
-        components::{self, ActionState, Button, IconRole, Tone},
-        design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
-    },
 };
 
 use super::{ApolloRoot, native_window_appearance};
@@ -232,7 +234,7 @@ impl ApolloRoot {
         if self.settings_path.is_none() {
             self.settings_path = settings::settings_path().ok();
         }
-        self.themes = ResolvedThemes::load(&self.core.settings, self.settings_path.as_deref());
+        self.themes = ResolvedThemes::load(self.core.settings(), self.settings_path.as_deref());
     }
 
     fn can_manage_themes(&self) -> bool {
@@ -243,11 +245,11 @@ impl ApolloRoot {
         if !self.can_manage_themes() {
             return;
         }
-        let before = self.core.settings.clone();
-        if !self.themes.select(&mut self.core.settings, id, polarity) {
+        let before = self.core.settings().clone();
+        if !self.themes.select(self.core.settings_mut(), id, polarity) {
             return;
         }
-        cx.set_window_appearance(native_window_appearance(self.core.settings.theme()));
+        cx.set_window_appearance(native_window_appearance(self.core.settings().theme()));
         self.persist_changed_settings(&before);
         self.theme_message = None;
         cx.notify();
@@ -440,7 +442,7 @@ impl ApolloRoot {
                     .iter()
                     .map(|warning| components::inline_message(warning.clone(), palette)),
             );
-        let active_mode = self.core.settings.theme();
+        let active_mode = self.core.settings().theme();
         let follows_system = active_mode == ThemePreference::System;
         let system_switch = components::toggle_switch(
             "theme-system",
@@ -449,7 +451,7 @@ impl ApolloRoot {
             if enabled {
                 Some(Box::new(cx.listener(|root, _, window, cx| {
                     if root.can_manage_themes() {
-                        let mode = if root.core.settings.theme() == ThemePreference::System {
+                        let mode = if root.core.settings().theme() == ThemePreference::System {
                             match ThemePreference::System
                                 .polarity(window.appearance() == gpui::WindowAppearance::Light)
                             {
@@ -491,7 +493,7 @@ impl ApolloRoot {
             .enumerate()
         {
             let label = polarity_label(polarity);
-            let selected_id = self.core.settings.theme_id(polarity);
+            let selected_id = self.core.settings().theme_id(polarity);
             let mode = match polarity {
                 ThemePolarity::Dark => ThemePreference::Dark,
                 ThemePolarity::Light => ThemePreference::Light,

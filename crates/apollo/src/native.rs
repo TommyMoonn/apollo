@@ -1,5 +1,5 @@
 //! Native window handles and shell actions shared by presentation adapters.
-use crate::app::queue::OutputAction;
+use app_core::app::queue::OutputAction;
 use raw_window_handle::HasWindowHandle;
 #[cfg(target_os = "windows")]
 use raw_window_handle::RawWindowHandle;
@@ -215,7 +215,7 @@ pub(crate) fn high_contrast_enabled() -> bool {
 /// an opaque window must not keep an unused backdrop installed.
 #[cfg(any(windows, test))]
 pub(crate) struct BackdropLifecycle {
-    applied: crate::settings::BackgroundMode,
+    applied: app_core::settings::BackgroundMode,
     release: Option<ReleasePhase>,
 }
 
@@ -230,7 +230,7 @@ enum ReleasePhase {
 impl Default for BackdropLifecycle {
     fn default() -> Self {
         Self {
-            applied: crate::settings::BackgroundMode::Opaque,
+            applied: app_core::settings::BackgroundMode::Opaque,
             release: None,
         }
     }
@@ -240,13 +240,13 @@ impl Default for BackdropLifecycle {
 impl BackdropLifecycle {
     pub(crate) fn reconcile(
         &mut self,
-        desired: crate::settings::BackgroundMode,
+        desired: app_core::settings::BackgroundMode,
         apply: impl FnOnce(
-            crate::settings::BackgroundMode,
-            crate::settings::BackgroundMode,
+            app_core::settings::BackgroundMode,
+            app_core::settings::BackgroundMode,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
-        use crate::settings::BackgroundMode::Opaque;
+        use app_core::settings::BackgroundMode::Opaque;
         if self.applied == desired {
             self.release = None;
         } else if desired == Opaque {
@@ -275,13 +275,13 @@ impl BackdropLifecycle {
 
     pub(crate) fn release_after_frame(
         &mut self,
-        desired: crate::settings::BackgroundMode,
+        desired: app_core::settings::BackgroundMode,
         apply: impl FnOnce(
-            crate::settings::BackgroundMode,
-            crate::settings::BackgroundMode,
+            app_core::settings::BackgroundMode,
+            app_core::settings::BackgroundMode,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
-        use crate::settings::BackgroundMode::Opaque;
+        use app_core::settings::BackgroundMode::Opaque;
         if desired != Opaque || self.release != Some(ReleasePhase::AwaitingPresentation) {
             return Ok(());
         }
@@ -299,13 +299,13 @@ impl BackdropLifecycle {
 /// legacy accent and DWM APIs can expose the unfiltered desktop during cleanup.
 #[cfg(any(windows, test))]
 pub(crate) fn transition_background(
-    previous: crate::settings::BackgroundMode,
-    next: crate::settings::BackgroundMode,
+    previous: app_core::settings::BackgroundMode,
+    next: app_core::settings::BackgroundMode,
     system_backdrops: bool,
-    mut set_renderer: impl FnMut(crate::settings::BackgroundMode),
-    mut set_system: impl FnMut(crate::settings::BackgroundMode) -> Result<(), String>,
+    mut set_renderer: impl FnMut(app_core::settings::BackgroundMode),
+    mut set_system: impl FnMut(app_core::settings::BackgroundMode) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::settings::BackgroundMode::{Mica, Opaque};
+    use app_core::settings::BackgroundMode::{Mica, Opaque};
     if previous == next {
         return Ok(());
     }
@@ -341,11 +341,11 @@ pub(crate) fn transition_background(
 #[cfg(windows)]
 pub(crate) fn apply_window_background(
     window: &gpui::Window,
-    previous: crate::settings::BackgroundMode,
-    next: crate::settings::BackgroundMode,
+    previous: app_core::settings::BackgroundMode,
+    next: app_core::settings::BackgroundMode,
     system_backdrops: bool,
 ) -> Result<(), String> {
-    use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+    use app_core::settings::BackgroundMode::{Blurred, Mica, Opaque};
     use gpui::WindowBackgroundAppearance;
     use windows::Win32::Graphics::Dwm::DwmFlush;
 
@@ -387,9 +387,9 @@ pub(crate) fn apply_window_background(
 #[cfg(windows)]
 pub(crate) fn set_system_backdrop(
     owner: WindowOwner,
-    mode: crate::settings::BackgroundMode,
+    mode: app_core::settings::BackgroundMode,
 ) -> Result<(), String> {
-    use crate::settings::BackgroundMode;
+    use app_core::settings::BackgroundMode;
     use windows::Win32::{
         Foundation::HWND,
         Graphics::Dwm::{
@@ -473,7 +473,7 @@ pub(crate) fn fit_startup_window(
     owner: WindowOwner,
     display: u64,
     work_width: f32,
-    placement: crate::settings::window::Placement,
+    placement: app_core::settings::window::Placement,
 ) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{HWND, POINT, RECT},
@@ -602,7 +602,7 @@ pub(crate) fn set_always_on_top(owner: WindowOwner, enabled: bool) -> Result<(),
 mod tests {
     #[test]
     fn backdrop_switch_uses_one_system_request_without_touching_renderer() {
-        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use app_core::settings::BackgroundMode::{Blurred, Mica, Opaque};
         use std::cell::RefCell;
 
         for (previous, next, expected) in [
@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn opaque_windows_only_release_backdrops_after_the_replacement_frame() {
         use super::BackdropLifecycle;
-        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use app_core::settings::BackgroundMode::{Blurred, Mica, Opaque};
         use std::cell::RefCell;
 
         for material in [Blurred, Mica] {
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn reenable_supersedes_pending_backdrop_release() {
         use super::BackdropLifecycle;
-        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use app_core::settings::BackgroundMode::{Blurred, Mica, Opaque};
         use std::cell::RefCell;
 
         let mut lifecycle = BackdropLifecycle::default();
@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn failed_release_preserves_applied_material_for_explicit_retry() {
         use super::BackdropLifecycle;
-        use crate::settings::BackgroundMode::{Blurred, Opaque};
+        use app_core::settings::BackgroundMode::{Blurred, Opaque};
 
         let mut lifecycle = BackdropLifecycle::default();
         lifecycle.reconcile(Blurred, |_, _| Ok(())).unwrap();
@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn legacy_blur_does_not_request_unsupported_system_backdrops() {
-        use crate::settings::BackgroundMode::{Blurred, Opaque};
+        use app_core::settings::BackgroundMode::{Blurred, Opaque};
         let mut modes = Vec::new();
         for (previous, next) in [(Opaque, Blurred), (Blurred, Opaque)] {
             super::transition_background(
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn failed_system_switch_never_clears_the_existing_material() {
-        use crate::settings::BackgroundMode::{Blurred, Mica, Opaque};
+        use app_core::settings::BackgroundMode::{Blurred, Mica, Opaque};
         let mut requests = Vec::new();
         let result = super::transition_background(
             Blurred,

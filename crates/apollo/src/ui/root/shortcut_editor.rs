@@ -1,11 +1,11 @@
 //! Settings-only keyboard capture and explicit conflict resolution.
 use gpui::{Context, Div, KeyDownEvent, Pixels, Window, div, prelude::*};
 
-use crate::settings::shortcuts::{AssignmentError, BindingError, Command, binding_error};
 use crate::ui::{
     components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, ui_px},
 };
+use app_core::settings::shortcuts::{AssignmentError, BindingError, Command, binding_error};
 
 use super::{
     ApolloRoot,
@@ -114,7 +114,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = &self.core.settings.shortcuts;
+        let prefs = &self.core.settings().shortcuts;
         // Reserve the largest displayed binding, keeping a compact baseline
         // and allowing the rows to wrap at narrow window sizes.
         let binding_width = Command::ALL.into_iter().fold(
@@ -161,7 +161,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = &self.core.settings.shortcuts;
+        let prefs = &self.core.settings().shortcuts;
         let enabled = self.can_navigate() && command != Command::Back;
         let label = binding_label(prefs.binding(command));
         let mut bind = Button::new(("shortcut-bind", command as u64), &label, Tone::Standard);
@@ -204,10 +204,10 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.core.settings.clone();
+        let before = self.core.settings().clone();
         match self
             .core
-            .settings
+            .settings_mut()
             .shortcuts
             .assign(command, binding.clone(), confirmed)
         {

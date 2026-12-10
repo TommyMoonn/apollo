@@ -78,24 +78,24 @@ impl NumberSpec {
 }
 #[cfg(any(windows, test))]
 pub(super) const FONT_SIZE_SPEC: NumberSpec = NumberSpec {
-    minimum: crate::settings::MIN_FONT_SIZE as i16,
-    maximum: crate::settings::MAX_FONT_SIZE as i16,
+    minimum: app_core::settings::MIN_FONT_SIZE as i16,
+    maximum: app_core::settings::MAX_FONT_SIZE as i16,
     step: 1,
     unit: "px",
     whole_units: true,
 };
 #[cfg(any(windows, test))]
 pub(super) const UI_ZOOM_SPEC: NumberSpec = NumberSpec {
-    minimum: crate::settings::MIN_UI_ZOOM as i16,
-    maximum: crate::settings::MAX_UI_ZOOM as i16,
-    step: crate::settings::UI_ZOOM_STEP as i16,
+    minimum: app_core::settings::MIN_UI_ZOOM as i16,
+    maximum: app_core::settings::MAX_UI_ZOOM as i16,
+    step: app_core::settings::UI_ZOOM_STEP as i16,
     unit: "%",
     whole_units: true,
 };
 #[cfg(any(windows, test))]
 pub(super) const WINDOW_OPACITY_SPEC: NumberSpec = NumberSpec {
-    minimum: crate::settings::MIN_WINDOW_OPACITY as i16,
-    maximum: crate::settings::MAX_WINDOW_OPACITY as i16,
+    minimum: app_core::settings::MIN_WINDOW_OPACITY as i16,
+    maximum: app_core::settings::MAX_WINDOW_OPACITY as i16,
     step: 1,
     unit: "%",
     whole_units: true,
@@ -110,8 +110,8 @@ pub(super) const CONTRAST_SPEC: NumberSpec = NumberSpec {
 };
 #[cfg(any(windows, test))]
 pub(super) const CORNER_RADIUS_SPEC: NumberSpec = NumberSpec {
-    minimum: crate::settings::MIN_CORNER_RADIUS as i16,
-    maximum: crate::settings::MAX_CORNER_RADIUS as i16,
+    minimum: app_core::settings::MIN_CORNER_RADIUS as i16,
+    maximum: app_core::settings::MAX_CORNER_RADIUS as i16,
     step: 1,
     unit: "px",
     whole_units: true,
@@ -122,15 +122,15 @@ pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) 
 
 #[cfg(windows)]
 pub(super) const WINDOW_WIDTH_SPEC: NumberSpec = NumberSpec {
-    minimum: crate::settings::window::MIN_WIDTH as i16,
-    maximum: crate::settings::window::MAX_DIMENSION as i16,
+    minimum: app_core::settings::window::MIN_WIDTH as i16,
+    maximum: app_core::settings::window::MAX_DIMENSION as i16,
     step: 1,
     unit: "px",
     whole_units: true,
 };
 #[cfg(windows)]
 pub(super) const WINDOW_HEIGHT_SPEC: NumberSpec = NumberSpec {
-    minimum: crate::settings::window::MIN_HEIGHT as i16,
+    minimum: app_core::settings::window::MIN_HEIGHT as i16,
     ..WINDOW_WIDTH_SPEC
 };
 

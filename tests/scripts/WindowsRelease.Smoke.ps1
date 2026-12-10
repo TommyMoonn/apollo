@@ -112,7 +112,7 @@ function Get-SmokeHarness {
     }
     Push-Location $ProjectRoot
     try {
-        $artifacts = @(& cargo test --locked -p apollo --test bundled_media_tools --no-run --message-format=json |
+        $artifacts = @(& cargo test --locked -p core --test bundled_media_tools --no-run --message-format=json |
             ForEach-Object { $_ | ConvertFrom-Json } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'bundled_media_tools' -and $_.executable })
         if ($LASTEXITCODE -ne 0 -or $artifacts.Count -ne 1) { throw 'Discovery harness build failed.' }

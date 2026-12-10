@@ -3,7 +3,7 @@
 //! Feature views never select pack paths. The default artwork is Lucide 0.468.0.
 use std::{cell::RefCell, sync::OnceLock};
 
-use crate::settings::IconPackPreference;
+use app_core::settings::IconPackPreference;
 
 #[derive(Clone, Copy)]
 struct IconAsset {
@@ -66,8 +66,8 @@ lucide_icons! {
 }
 
 #[cfg(windows)]
-pub(super) fn operation_icon(operation: crate::app::Operation) -> IconRole {
-    use crate::app::Operation;
+pub(super) fn operation_icon(operation: app_core::app::Operation) -> IconRole {
+    use app_core::app::Operation;
     match operation {
         Operation::AudioMix => IconRole::AudioMix,
         Operation::VideoUpscale => IconRole::VideoUpscale,

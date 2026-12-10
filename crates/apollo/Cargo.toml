@@ -7,13 +7,12 @@ description = "A lightweight native desktop media utility."
 license.workspace = true
 publish = false
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
+app_core.workspace = true
 image.workspace = true
 media.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(windows)'.dependencies]
 async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
 tempfile.workspace = true
@@ -26,11 +25,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_System_Com",
-    "Win32_System_DataExchange",
-    "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_UI_Accessibility",
-    "Win32_UI_ColorSystem",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
@@ -42,7 +38,11 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-async-channel = "2.5.0"
+app_core.workspace = true
+image.workspace = true
+media.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 raw-window-handle = "0.6.2"
 tempfile.workspace = true
 

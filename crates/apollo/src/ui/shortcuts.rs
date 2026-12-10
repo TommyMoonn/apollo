@@ -1,5 +1,5 @@
 //! Adapt GPUI keyboard events using the same spelling for recording and dispatch.
-use crate::settings::shortcuts::binding_error;
+use app_core::settings::shortcuts::binding_error;
 
 /// Local input owners opt out of global shortcuts without consuming printable
 /// key-down events (Windows must still translate them into character input).

@@ -1135,10 +1135,10 @@ struct TooltipContent {
 type TooltipState = Rc<RefCell<TooltipContent>>;
 
 thread_local! {
-    static HELP_TOOLTIPS: Cell<crate::settings::HelpTooltips> = const { Cell::new(crate::settings::HelpTooltips::Default) };
+    static HELP_TOOLTIPS: Cell<app_core::settings::HelpTooltips> = const { Cell::new(app_core::settings::HelpTooltips::Default) };
 }
 
-pub(super) fn apply_help_tooltips(preference: crate::settings::HelpTooltips) {
+pub(super) fn apply_help_tooltips(preference: app_core::settings::HelpTooltips) {
     HELP_TOOLTIPS.set(preference);
 }
 

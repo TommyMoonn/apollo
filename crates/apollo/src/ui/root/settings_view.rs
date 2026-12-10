@@ -4,10 +4,6 @@ use gpui::{
     relative, rgba, svg,
 };
 
-use crate::settings::{
-    self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, RadiusChoice,
-    ReduceMotion, StartupView, WindowBackdrop, window::WindowSizePreset,
-};
 use crate::ui::{
     self,
     components::{self, ActionState, Button, IconRole, Tone},
@@ -21,6 +17,10 @@ use crate::ui::{
         WINDOW_HEIGHT_SPEC, WINDOW_OPACITY_SPEC, WINDOW_WIDTH_SPEC,
     },
     shell,
+};
+use app_core::settings::{
+    self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, RadiusChoice,
+    ReduceMotion, StartupView, WindowBackdrop, window::WindowSizePreset,
 };
 
 use super::ApolloRoot;
@@ -477,7 +477,7 @@ fn choice_group(label: &'static str, count: u16, window: &Window) -> Stateful<Di
 
 impl ApolloRoot {
     fn icon_pack_choices(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
-        let requested = self.core.settings.icon_pack();
+        let requested = self.core.settings().icon_pack();
         let selected = icons::effective_preference(requested);
         let packs = icons::available_packs();
         let cards = choice_group("Icon pack", packs.len() as u16, window).children(
@@ -573,7 +573,7 @@ impl ApolloRoot {
                 palette,
             ));
         if translucent {
-            let opacity = self.core.settings.window_opacity();
+            let opacity = self.core.settings().window_opacity();
             self.window_opacity_slider
                 .update(cx, |slider, _| slider.sync(opacity, enabled, palette));
             let choices = [
@@ -721,8 +721,8 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let radius = self.core.settings.corner_radius();
-        let selected = self.core.settings.corner_radius_choice();
+        let radius = self.core.settings().corner_radius();
+        let selected = self.core.settings().corner_radius_choice();
         choice_group("Corner radius", 4, window).children(
             [
                 (RadiusChoice::Square, "Square"),
@@ -773,7 +773,7 @@ impl ApolloRoot {
                     format!("density-choice-{label}"),
                     label,
                     density_sample(density, palette),
-                    self.core.settings.interface_density() == density,
+                    self.core.settings().interface_density() == density,
                     Some(Box::new(cx.listener(move |root, _, window, cx| {
                         root.set_density_preference(density, window, cx);
                     }))),
@@ -847,7 +847,7 @@ impl ApolloRoot {
                         }
                         root.settings_page = page;
                         if page == SettingsPage::Operations {
-                            root.resolved_output_folder = root.core.settings.output_seed();
+                            root.resolved_output_folder = root.core.settings().output_seed();
                             root.output_folder_error = None;
                         }
                         root.settings_scroll.jump(0.);
@@ -948,7 +948,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = self.core.settings.interface.window;
+        let prefs = self.core.settings().interface.window;
         let enabled = self.can_navigate();
         let remember = components::toggle_switch(
             "remember-window",
@@ -1043,7 +1043,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let preferences = self.core.settings.interface;
+        let preferences = self.core.settings().interface;
         let startup = self.interface_choices(
             "startup-view",
             [(StartupView::Home, "Home"), (StartupView::Queue, "Queue")],
@@ -1187,18 +1187,18 @@ impl ApolloRoot {
         let font_size_row = stepper_row(
             "Font size",
             FONT_SIZE_SPEC,
-            self.core.settings.font_size(),
+            self.core.settings().font_size(),
             &self.font_size_input,
             cx,
         );
         let ui_zoom_row = stepper_row(
             "UI zoom",
             UI_ZOOM_SPEC,
-            self.core.settings.ui_zoom(),
+            self.core.settings().ui_zoom(),
             &self.ui_zoom_input,
             cx,
         );
-        let constrained = self.core.settings.constrain_content_width();
+        let constrained = self.core.settings().constrain_content_width();
         let content_width_switch = components::toggle_switch(
             "constrain-content-width",
             "Constrain content width",
@@ -1213,7 +1213,7 @@ impl ApolloRoot {
         let corner_radius_row = slider_row(
             "Corner radius",
             CORNER_RADIUS_SPEC,
-            self.core.settings.corner_radius(),
+            self.core.settings().corner_radius(),
             &self.corner_radius_slider,
             cx,
         );
@@ -1227,7 +1227,7 @@ impl ApolloRoot {
             let callback = cx.listener(move |root, _, window, cx| {
                 root.set_reduce_motion_preference(preference, window, cx);
             });
-            let selected = self.core.settings.reduce_motion() == preference;
+            let selected = self.core.settings().reduce_motion() == preference;
             button.state = if selected {
                 ActionState::Selected(Box::new(callback))
             } else {
@@ -1248,7 +1248,7 @@ impl ApolloRoot {
             let callback = cx.listener(move |root, _, window, cx| {
                 root.set_animation_speed_preference(speed, window, cx);
             });
-            let selected = self.core.settings.animation_speed() == speed;
+            let selected = self.core.settings().animation_speed() == speed;
             button.state = if selected {
                 ActionState::Selected(Box::new(callback))
             } else {
@@ -1263,7 +1263,7 @@ impl ApolloRoot {
                     gpui::Toggled::False
                 })
         });
-        let requested = self.core.settings.typeface();
+        let requested = self.core.settings().typeface();
         let effective = ui::design::effective_typeface();
         let warning_slot_size = components::warning_slot_size(window);
         let fallback_warning = (requested != effective.as_ref()).then(|| {
