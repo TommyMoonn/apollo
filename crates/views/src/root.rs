@@ -258,15 +258,11 @@ impl Render for ApolloRoot {
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
                         .into_owned();
-                    let subtitle = self
-                        .core
-                        .source_workspace_is_inspecting()
-                        .then(|| "Checking file".to_owned());
                     shell::header_row(
                         Some(self.render_close_source_button(close_label, palette, window, cx)),
                         title,
                         TextRole::SectionHeading,
-                        subtitle,
+                        None,
                         None,
                         div()
                             .flex()
