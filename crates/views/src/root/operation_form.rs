@@ -172,31 +172,7 @@ impl ApolloRoot {
             Operation::Remux => crate::remux::output_snapshot(&self.core),
             Operation::AudioMix => crate::audio_mix::output_snapshot(&mut self.core),
             Operation::AudioExtract => crate::audio_extract::output_snapshot(&self.core),
-            Operation::VideoUpscale => {
-                self.core.upscale_context().map(|(session, media, draft)| {
-                    let feedback = self
-                        .core
-                        .discovery()
-                        .upscale_capabilities()
-                        .and_then(|capabilities| draft.ready_validation(media, capabilities))
-                        .and_then(Result::err)
-                        .filter(|error| {
-                            matches!(
-                                error,
-                                ::media::upscale::validation::UpscaleValidationError::Output(_)
-                            )
-                        })
-                        .map(|error| error.to_string());
-                    (
-                        session,
-                        0,
-                        draft.output_directory().to_path_buf(),
-                        draft.output_filename_stem().to_string_lossy().into_owned(),
-                        draft.output_filename_stem().to_str().is_some(),
-                        feedback,
-                    )
-                })
-            }
+            Operation::VideoUpscale => crate::upscale::output_snapshot(&self.core),
             Operation::FrameCapture => self.core.frame_context().map(|(media, editor)| {
                 use ::media::frame_capture::draft::FrameCaptureReadyError;
                 let feedback = editor

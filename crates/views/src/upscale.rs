@@ -241,6 +241,35 @@ pub(super) fn step_even_dimension(value: u32, increase: bool) -> Option<u32> {
     (next > 0 && next.is_multiple_of(2)).then_some(next)
 }
 
+/// Project Upscale output validation into the shared filename and Browse row.
+#[cfg(windows)]
+pub(super) fn output_snapshot(
+    core: &app_core::app::Application,
+) -> Option<crate::output::OutputSnapshot> {
+    core.upscale_context().map(|(session, media, draft)| {
+        let feedback = core
+            .discovery()
+            .upscale_capabilities()
+            .and_then(|capabilities| draft.ready_validation(media, capabilities))
+            .and_then(Result::err)
+            .filter(|error| {
+                matches!(
+                    error,
+                    ::media::upscale::validation::UpscaleValidationError::Output(_)
+                )
+            })
+            .map(|error| error.to_string());
+        (
+            session,
+            0,
+            draft.output_directory().to_path_buf(),
+            draft.output_filename_stem().to_string_lossy().into_owned(),
+            draft.output_filename_stem().to_str().is_some(),
+            feedback,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
