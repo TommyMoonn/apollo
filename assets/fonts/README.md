@@ -13,7 +13,7 @@ The Geist file's `wght` axis spans 100 to 900, with a default of 400. Its docume
 Invoke-WebRequest -Uri 'https://unpkg.com/geist@1.7.2/dist/fonts/geist-sans/Geist-Variable.ttf' -OutFile 'assets/fonts/Geist-Variable.ttf'
 ```
 
-Verify replacement files against the SHA-256 values in [third-party notices](../../THIRD_PARTY_NOTICES.md). The current embedded files' metadata and hashes have been inspected; an independent comparison of Geist against the upstream npm package remains pending. No font binaries were modified in U01.7.
+Verify replacement files against the SHA-256 values in [third-party notices](../../THIRD_PARTY_NOTICES.md). The current embedded files' metadata and hashes have been inspected; an independent comparison of Geist against the upstream npm package remains pending. Both embedded font SHA-256 values were rechecked against the repository notices; no font binaries were changed.
 
 Fira Code ([upstream](https://github.com/tonsky/FiraCode)) remains embedded. IBM Plex Sans was removed with its last retired renderer consumer in C01.2; its historical attribution remains in the notices. Both current assets carry SIL OFL 1.1; copyright notices and the license text are in the third-party notices. Switzer is not bundled.
 

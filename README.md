@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A native Windows media utility.
+  A local-first Windows media utility.
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/docs/apollo-preview.png" alt="Apollo file intake screen" width="620" />
+  <img src="assets/docs/apollo-preview.png" alt="Apollo file intake screen (earlier release)" width="620" />
 </p>
 
 # About Apollo
@@ -36,7 +36,7 @@ This is entirely vibecoded and as of currently I have no goal to continue develo
 - **[Windows installer](https://github.com/TommyMoonn/apollo/releases/latest/download/Apollo-Setup-x64.exe)** (recommended)
 - **[Portable Windows ZIP](https://github.com/TommyMoonn/apollo/releases/latest/download/Apollo-windows-x64.zip)**
 
-The installer adds Apollo to the Start Menu and Windows uninstall list. The portable ZIP runs without installation.
+The installer adds Apollo to the Start Menu and Windows uninstall list. For the portable version, extract the entire ZIP to a folder and run `Apollo.exe`. Both distributions include FFmpeg and FFprobe; keep the bundled files together.
 
 See the [latest release notes](https://github.com/TommyMoonn/apollo/releases/latest) or browse [all releases](https://github.com/TommyMoonn/apollo/releases).
 
@@ -45,14 +45,15 @@ See the [latest release notes](https://github.com/TommyMoonn/apollo/releases/lat
 - **Audio mixing:** Select embedded audio tracks and mix them into one AAC stream while keeping the video unchanged. Output MP4 or MKV.
 - **Video upscaling:** Fit video within 1440p, 4K, 8K, or custom dimensions while preserving its aspect ratio. Use H.264 or H.265 with CPU or NVIDIA encoding.
 - **Remuxing:** Copy compatible streams into MP4 or MKV without re-encoding.
-- **Audio extraction:** Export a selected audio track as MKA, AAC, or FLAC.
-- **Frame capture:** Save a frame at a timestamp as PNG or JPEG.
-- **Queue and batch processing:** Queue jobs, reorder or edit waiting jobs, and process batches with shared settings and per-file overrides.
+- **Audio extraction:** Copy a selected audio track into MKA, or encode it as AAC or FLAC.
+- **Frame capture:** Seek, step through or play the source preview, then copy a frame to the clipboard or save it as PNG or JPEG.
+- **Queue and batch processing:** Every imported file becomes a pending queue entry. A single file opens its workspace; multiple files open Queue. Start validates and admits the unfinished set together, then processes jobs sequentially. Edit waiting entries individually or use Edit all for compatible operations, preserving per-file overrides by default.
+- **Appearance and preferences:** Choose light, dark or system appearance, themes, fonts, icon packs, UI size and motion, and customize operation defaults and shortcuts. Preferences persist locally.
 - **Output handling:** Choose the output filename and destination. Apollo publishes the final file only after processing succeeds, adding a numbered suffix if the name is already in use.
 
 ## Requirements
 
-Apollo supports Windows x64. CPU H.264 and H.265 encoders are included. NVIDIA encoding is optional and requires a compatible GPU and driver.
+Apollo supports Windows x64. Media processing takes place on your machine without an account or upload. CPU H.264 and H.265 encoders are included. NVIDIA encoding is optional and requires a compatible GPU and driver.
 
 See the [pinned media-tool manifest](distribution/media-tools.json), [compatibility notes](distribution/media-tools-acceptance.md), and [third-party notices](THIRD_PARTY_NOTICES.md#bundled-ffmpeg-and-ffprobe).
 
