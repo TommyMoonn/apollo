@@ -15,6 +15,8 @@ mod file_dialog;
 #[cfg(any(windows, test))]
 mod native;
 #[cfg(any(windows, test))]
+mod platform;
+#[cfg(any(windows, test))]
 mod progress_wake;
 #[cfg(any(windows, test))]
 mod settings;

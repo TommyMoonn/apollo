@@ -664,6 +664,52 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
 }
 
 #[test]
+fn shutdown_retires_clipboard_work_and_drains_its_completion() {
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ffprobe/complete_inventory.json");
+    let identity = SourceIdentity::read(&path).unwrap();
+    let media = parse_ffprobe_json(
+        &path,
+        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+    )
+    .unwrap();
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
+            "unused-ffmpeg",
+            "unused-ffprobe",
+        ))),
+        ..Application::default()
+    };
+    app.open_test_source(identity, media.clone(), Operation::FrameCapture);
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
+    let session = editor.session_id;
+    let request = editor.copy_request(&media).unwrap().unwrap();
+    editor.copy_status = FrameCopyStatus::Copying;
+    let (wake_tx, wake_rx) = mpsc::channel();
+    // An invalid PNG exercises the actual worker without touching the host clipboard.
+    app.frame_work
+        .start_copy_publication(session, request, Vec::new(), None, move || {
+            wake_tx.send(()).unwrap();
+        })
+        .unwrap();
+    assert!(app.begin_shutdown());
+    assert!(app.frame_work.copy_active());
+    assert!(!app.frame_copy_allowed(session));
+    assert!(!app.queue_start_allowed());
+    wake_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(app.poll_shutdown(MediaProcessWake::default));
+    assert!(!app.frame_work.copy_active());
+    assert!(app.operation_action_error.is_none());
+    assert!(app.queue.scheduler().jobs().is_empty());
+}
+
+#[test]
 fn clipboard_preflight_reports_missing_dimensions_without_launch() {
     use crate::app::{
         Application, Operation,

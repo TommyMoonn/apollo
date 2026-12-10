@@ -1,9 +1,6 @@
 //! Renderer-independent interactive frame state and worker ownership.
 use crate::frame_capture::{
-    clipboard::{
-        CopyFrameCompletion, CopyFrameError, CopyFrameExtractionOwner, CopyFrameRequest,
-        CopyFrameWorker,
-    },
+    clipboard::{CopyFrameCompletion, CopyFrameError, CopyFrameExtractionOwner, CopyFrameRequest},
     draft::FrameCaptureDraft,
     frame_index::{
         FrameDirection, FrameIndexCompletion, FrameIndexError, FrameIndexQueryOwner,
@@ -23,6 +20,7 @@ use crate::media::{
     error::MediaError, intake::SourceIdentity, model::MediaFile, process::MediaProcessWake,
     tools::MediaTools,
 };
+use crate::platform::clipboard::CopyFrameWorker;
 use std::{collections::VecDeque, time::Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionSettle {
