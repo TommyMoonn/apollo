@@ -9,20 +9,16 @@ pub(crate) mod entries;
 use super::batch::BatchDefaults;
 use super::{Application, NavigationState, Operation, editor::OperationEditorState};
 #[cfg(any(windows, test))]
-use crate::media::batch::{BatchInspectionOwner, BatchInspectionResult};
+use ::media::media::batch::{BatchInspectionOwner, BatchInspectionResult};
 
 #[cfg(test)]
-use crate::{
-    media::{intake::SourceIdentity, model::MediaFile},
-    queue::QueuedOperation,
+use crate::queue::QueuedOperation;
+use crate::queue::{
+    JobId, MediaQueue, QueueJobState, QueueMutationError, QueueRunState, QueuedJob, WaitingJobMove,
 };
-use crate::{
-    media::{process::MediaProcessWake, tools::MediaTools},
-    queue::{
-        JobId, MediaQueue, QueueJobState, QueueMutationError, QueueRunState, QueuedJob,
-        WaitingJobMove,
-    },
-};
+#[cfg(test)]
+use ::media::media::{intake::SourceIdentity, model::MediaFile};
+use ::media::media::{process::MediaProcessWake, tools::MediaTools};
 #[cfg(any(windows, test))]
 use std::{collections::VecDeque, sync::Arc};
 use std::{
@@ -496,7 +492,7 @@ impl QueueInspectionSession {
             let count = self
                 .pending
                 .len()
-                .min(crate::media::batch::MAX_BATCH_INSPECTIONS);
+                .min(::media::media::batch::MAX_BATCH_INSPECTIONS);
             let batch: Vec<_> = self.pending.drain(..count).collect();
             let paths = batch.iter().map(|(path, _)| path.clone()).collect();
             self.active_entries = batch.iter().map(|(_, id)| *id).collect();
@@ -640,7 +636,7 @@ impl QueueWorkflow {
     #[cfg(any(windows, test))]
     pub(crate) fn pending_entry_rows(
         &self,
-        capabilities: Option<crate::upscale::draft::UpscaleEncoderCapabilities<'_>>,
+        capabilities: Option<::media::upscale::draft::UpscaleEncoderCapabilities<'_>>,
     ) -> Vec<entries::PendingEntryRow> {
         let readiness = self.entries.readiness(&self.scheduler, capabilities);
         self.pending_rows_from_readiness(&readiness)

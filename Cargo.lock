@@ -134,6 +134,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "media",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -2560,6 +2561,17 @@ checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest",
+]
+
+[[package]]
+name = "media"
+version = "0.7.0"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

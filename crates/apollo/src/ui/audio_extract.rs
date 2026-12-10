@@ -1,9 +1,9 @@
 #[cfg(test)]
-use crate::audio_extract::draft::AudioExtractDraft;
-use crate::audio_extract::draft::AudioExtractReadyError;
+use ::media::audio_extract::draft::AudioExtractDraft;
+use ::media::audio_extract::draft::AudioExtractReadyError;
 #[cfg(windows)]
-use crate::audio_extract::model::AudioExtractFormat;
-use crate::{
+use ::media::audio_extract::model::AudioExtractFormat;
+use ::media::{
     audio_extract::validation::AudioExtractValidationError,
     media::{model::MediaFile, output::MediaOutputError},
 };
@@ -50,7 +50,7 @@ pub(super) struct AudioTrackPresentation {
     pub(super) title: String,
     pub(super) metadata: String,
 }
-fn track_metadata(stream: &crate::media::model::AudioStream) -> String {
+fn track_metadata(stream: &::media::media::model::AudioStream) -> String {
     let mut parts = vec![format!("stream {}", stream.stream_index)];
     if let Some(channel) = stream
         .channel_layout
@@ -115,11 +115,11 @@ pub(super) fn format_label(format: AudioExtractFormat) -> &'static str {
 #[cfg(test)]
 mod tests {
 
-    use crate::media::model::StreamKind;
+    use ::media::media::model::StreamKind;
 
     use super::{AudioExtractDraft, NO_AUDIO_FEEDBACK, ready_feedback};
 
-    use crate::audio_extract::draft::tests::media;
+    use crate::test_fixtures::audio_extract::media;
 
     #[test]
     fn duplicate_titles_keep_distinct_absolute_stream_metadata() {

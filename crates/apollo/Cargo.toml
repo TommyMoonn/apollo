@@ -8,14 +8,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+image.workspace = true
+media.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
-tempfile = "3.27.0"
+tempfile.workspace = true
 gpui = { version = "=0.3.0", git = "https://github.com/zed-industries/gpui", rev = "4ad1a2253d014703d73980e5852e36d3a167e356", default-features = false }
 gpui_platform = { version = "=0.3.0", git = "https://github.com/zed-industries/gpui", rev = "4ad1a2253d014703d73980e5852e36d3a167e356", default-features = false }
 windows = { version = "0.62.2", features = [
@@ -34,17 +35,16 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-sys = { version = "0.61.2", features = [
-    "Win32_Storage_FileSystem",
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
     "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
 async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
-tempfile = "3.27.0"
+tempfile.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.11"

@@ -1,10 +1,10 @@
 use super::*;
-use crate::{
+use crate::queue::QueueRunState;
+use ::media::{
     media::{
         container::MediaContainer,
         model::{MediaStream, StreamKind},
     },
-    queue::QueueRunState,
     remux::model::RemuxRequest,
 };
 use std::{fs, path::Path, time::Duration};
@@ -323,7 +323,7 @@ fn scheduler_history_keeps_the_entry_id_and_read_only_source_editor() {
 
 #[test]
 fn encoder_readiness_does_not_admit_auto_before_discovery_or_reset_the_draft() {
-    use crate::{media::model::VideoStream, upscale::model::VideoEncoderSelection};
+    use ::media::{media::model::VideoStream, upscale::model::VideoEncoderSelection};
 
     let directory = tempfile::tempdir().unwrap();
     let output_directory = directory.path().join("exports");

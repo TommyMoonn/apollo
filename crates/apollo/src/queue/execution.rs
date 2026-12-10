@@ -1,4 +1,4 @@
-use crate::media::{
+use ::media::media::{
     execution::{MediaExecution, MediaExecutionStartError, MediaExecutionState, ProcessControl},
     intake::SourceIdentity,
     model::MediaFile,
@@ -23,6 +23,9 @@ pub struct MediaQueue {
     active_job: Option<JobId>,
     cancellation_pending: bool,
     execution: MediaExecution,
+    // Tests write fixture bytes at the actual destination passed to the launcher.
+    #[cfg(test)]
+    launched_output: Option<std::path::PathBuf>,
 }
 
 impl Default for MediaQueue {
@@ -46,6 +49,8 @@ impl MediaQueue {
             active_job: None,
             cancellation_pending: false,
             execution: MediaExecution::new(),
+            #[cfg(test)]
+            launched_output: None,
         }
     }
 
@@ -559,8 +564,14 @@ impl MediaQueue {
             };
             match self
                 .execution
-                .start_prepared_with_launcher(prepared, |command| launcher(job_id, command))
-            {
+                .start_prepared_with_launcher(prepared, |command| {
+                    #[cfg(test)]
+                    {
+                        self.launched_output =
+                            command.arguments().last().map(std::path::PathBuf::from);
+                    }
+                    launcher(job_id, command)
+                }) {
                 Ok(()) => {
                     let MediaExecutionState::Running { output } = self.execution.state() else {
                         unreachable!("successful launch must own a running execution");
@@ -644,7 +655,9 @@ impl MediaQueue {
 
     #[cfg(test)]
     fn temporary_output_path(&self) -> Option<&std::path::Path> {
-        self.execution.temporary_output_path()
+        self.launched_output
+            .as_deref()
+            .filter(|_| self.active_job.is_some())
     }
 }
 
@@ -675,7 +688,11 @@ mod tests {
         },
     };
 
-    use crate::{
+    use crate::queue::model::{
+        BatchEnqueueError, JobId, QueueEnqueueError, QueueJobFailure, QueueJobState,
+        QueueMutationError, QueueRunState, QueuedOperation, WaitingJobMove,
+    };
+    use ::media::{
         audio_extract::model::{AudioExtractFormat, AudioExtractRequest},
         media::{
             container::MediaContainer,
@@ -686,10 +703,6 @@ mod tests {
                 MediaProcessStartError, MediaProcessState, MediaProcessWake, ProcessProgressSource,
             },
             tools::VideoEncoderCapability,
-        },
-        queue::model::{
-            BatchEnqueueError, JobId, QueueEnqueueError, QueueJobFailure, QueueJobState,
-            QueueMutationError, QueueRunState, QueuedOperation, WaitingJobMove,
         },
         remux::model::RemuxRequest,
         upscale::model::VideoEncoderSelection,
@@ -712,7 +725,7 @@ mod tests {
             discovery::{MediaToolsDiscovery, MediaToolsState},
             queue::QueueEffect,
         };
-        use crate::media::batch::BatchInspectedMedia;
+        use ::media::media::batch::BatchInspectedMedia;
 
         for state in [
             QueueRunState::Stopped,
@@ -1058,7 +1071,7 @@ mod tests {
 
     #[test]
     fn single_admission_rejects_changed_missing_and_unrelated_sources() {
-        use crate::media::intake::MediaIntakeError;
+        use ::media::media::intake::MediaIntakeError;
         let directory = TestDirectory::new("admission-source");
         let (first_identity, first) = media(&directory, "first.mkv");
         let (second_identity, second) = media(&directory, "second.mkv");
@@ -1415,9 +1428,9 @@ mod tests {
 
     #[test]
     fn launch_rechecks_destination_and_preserves_typed_preparation_failure() {
-        use crate::{
+        use crate::queue::model::QueuePreparationError;
+        use ::media::{
             media::output::MediaOutputError,
-            queue::model::QueuePreparationError,
             remux::{execution::RemuxPreparationError, validation::RemuxValidationError},
         };
 
@@ -2022,15 +2035,13 @@ mod tests {
 
     #[test]
     fn edit_withdraws_only_waiting_jobs_and_requires_a_new_start() {
-        use crate::{
-            app::{
-                Application, NavigationState, Operation, QueueAction, ShellOrigin,
-                discovery::{MediaToolsDiscovery, MediaToolsState},
-                editor::OperationEditorState,
-                queue::QueueEffect,
-            },
-            upscale::draft::UpscaleEncoderCapabilities,
+        use crate::app::{
+            Application, NavigationState, Operation, QueueAction, ShellOrigin,
+            discovery::{MediaToolsDiscovery, MediaToolsState},
+            editor::OperationEditorState,
+            queue::QueueEffect,
         };
+        use ::media::upscale::draft::UpscaleEncoderCapabilities;
         let directory = TestDirectory::new("withdraw-waiting-edit");
         let (identity, source) = media(&directory, "source.mkv");
         let tools = tools(&directory);
@@ -2660,7 +2671,7 @@ mod tests {
 
     #[test]
     fn migrated_operations_share_publication_and_cancellation_settlement() {
-        use crate::audio_mix::draft::AudioMixDraft;
+        use ::media::audio_mix::draft::AudioMixDraft;
 
         let directory = TestDirectory::new("migrated-settlement");
         let (identity, media) = video_media(&directory);
@@ -2670,12 +2681,12 @@ mod tests {
             QueuedOperation::AudioMix(audio.request(&media)),
             remux(&media, directory.path().join("remux.mkv")),
             audio_extract(&media, directory.path().join("extract.m4a")),
-            QueuedOperation::FrameCapture(crate::frame_capture::model::FrameCaptureRequest {
+            QueuedOperation::FrameCapture(::media::frame_capture::model::FrameCaptureRequest {
                 input: media.path.clone(),
                 output: directory.path().join("capture.png"),
-                position: crate::frame_capture::model::FrameTimestamp::from_milliseconds(100)
+                position: ::media::frame_capture::model::FrameTimestamp::from_milliseconds(100)
                     .into(),
-                format: crate::frame_capture::model::FrameCaptureFormat::Png,
+                format: ::media::frame_capture::model::FrameCaptureFormat::Png,
             }),
             upscale(
                 &media,
@@ -2730,7 +2741,7 @@ mod tests {
 
     #[test]
     fn mixed_fifo_waits_for_encoder_discovery_and_preserves_extraction_formats() {
-        use crate::audio_mix::draft::AudioMixDraft;
+        use ::media::audio_mix::draft::AudioMixDraft;
         let directory = TestDirectory::new("mixed-fifo-capabilities");
         let (identity, mut media) = video_media(&directory);
         media.audio_streams[0].title = Some("Program".to_owned());
@@ -2767,7 +2778,7 @@ mod tests {
                 format,
             }));
         }
-        use crate::frame_capture::model::{
+        use ::media::frame_capture::model::{
             FrameCaptureFormat, FrameCaptureRequest, FrameTimeBase, ResolvedFramePosition,
         };
         operations.push(QueuedOperation::FrameCapture(FrameCaptureRequest {
@@ -3226,7 +3237,7 @@ mod tests {
         assert!(matches!(
             queue.retry(original, None),
             Err(QueueMutationError::Output(
-                crate::media::output::MediaOutputError::DestinationOccupied(_)
+                ::media::media::output::MediaOutputError::DestinationOccupied(_)
             ))
         ));
         assert_eq!(
@@ -3359,7 +3370,7 @@ mod tests {
 
     #[test]
     fn retry_never_renames_or_replaces_output_claimed_after_admission() {
-        use crate::media::output::MediaOutputError;
+        use ::media::media::output::MediaOutputError;
         for after_launch in [false, true] {
             let directory = TestDirectory::new("retry-race");
             let (identity, source) = media(&directory, "source.mkv");

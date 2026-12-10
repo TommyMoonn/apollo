@@ -71,16 +71,14 @@ fn settings_round_trip_preserves_origin_and_refuses_nested_routes() {
 
 #[test]
 fn pending_queue_entry_uses_the_source_workspace_and_preserves_its_drafts_and_return_origin() {
-    use crate::{
-        app::editor::OperationEditorState,
-        media::{container::MediaContainer, intake::SourceIdentity},
-    };
+    use crate::app::editor::OperationEditorState;
+    use ::media::media::{container::MediaContainer, intake::SourceIdentity};
     use std::ffi::{OsStr, OsString};
 
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("source.mkv");
     std::fs::write(&source, b"source fixture").unwrap();
-    let mut media = crate::remux::draft::tests::media();
+    let mut media = crate::test_fixtures::remux::media();
     media.path = source.clone();
     let identity = SourceIdentity::read(&source).unwrap();
     let mut editor = OperationEditorState::new(1, Some(identity.clone()), media, Operation::Remux);

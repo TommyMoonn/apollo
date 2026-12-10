@@ -1,5 +1,6 @@
 //! Deterministic scheduler fixtures for engine and presentation regressions.
-use crate::{
+use crate::queue::{JobId, MediaQueue, QueuedOperation};
+use ::media::{
     media::{
         container::MediaContainer,
         execution::ProcessControl,
@@ -8,7 +9,6 @@ use crate::{
         process::{MediaProcessCommand, MediaProcessStartError, MediaProcessState},
         tools::{MediaTools, VideoEncoderCapability},
     },
-    queue::{JobId, MediaQueue, QueuedOperation},
     remux::model::RemuxRequest,
     upscale::model::{
         UpscaleEncoderSettings, UpscaleRequest, UpscaleTarget, VideoCodec, VideoEncoderSelection,

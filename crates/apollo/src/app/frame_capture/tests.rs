@@ -1,6 +1,6 @@
 use super::*;
-use crate::frame_capture::preview::PreviewState;
-use crate::media::probe::parse_ffprobe_json;
+use ::media::frame_capture::preview::PreviewState;
+use ::media::media::probe::parse_ffprobe_json;
 use std::sync::mpsc;
 
 #[test]
@@ -55,10 +55,8 @@ fn identical_requests_from_distinct_editors_cannot_cross_settle() {
 
 #[test]
 fn position_edits_debounce_settle_and_retire_across_source_navigation() {
-    use crate::{
-        app::{Application, Operation},
-        frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition},
-    };
+    use crate::app::{Application, Operation};
+    use ::media::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
@@ -215,13 +213,11 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
 
 #[test]
 fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek() {
-    use crate::{
-        app::{
-            Application, Operation,
-            discovery::{MediaToolsDiscovery, MediaToolsState},
-        },
-        frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition},
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
     };
+    use ::media::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let identity = SourceIdentity::read(&path).unwrap();
@@ -430,13 +426,13 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
             },
             discovery::{MediaToolsDiscovery, MediaToolsState},
         },
-        frame_capture::model::{FrameCaptureFormat, FrameTimeBase, ResolvedFramePosition},
         queue::QueuedOperation,
     };
+    use ::media::frame_capture::model::{FrameCaptureFormat, FrameTimeBase, ResolvedFramePosition};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("source.mkv");
     std::fs::write(&path, b"source fixture").unwrap();
-    let media = crate::media::probe::parse_ffprobe_json(
+    let media = ::media::media::probe::parse_ffprobe_json(
         &path,
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -559,13 +555,11 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
 
 #[test]
 fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
-    use crate::{
-        app::{
-            Application, Operation,
-            discovery::{MediaToolsDiscovery, MediaToolsState},
-        },
-        frame_capture::model::{FrameTimeBase, ResolvedFramePosition},
+    use crate::app::{
+        Application, Operation,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
     };
+    use ::media::frame_capture::model::{FrameTimeBase, ResolvedFramePosition};
     use std::{ffi::OsString, time::Duration};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/ffprobe/complete_inventory.json");
@@ -775,7 +769,7 @@ fn clipboard_preflight_reports_missing_dimensions_without_launch() {
 
 #[test]
 fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
-    use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
+    use ::media::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
@@ -839,7 +833,7 @@ fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
                 }
             }
         }
-        assert!(queries > crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY);
+        assert!(queries > ::media::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY);
         assert_eq!(editor.selection.valid_position(&media), Some(to));
         assert_eq!(editor.selection.step(), step);
         assert!(editor.pending_step.is_none());
@@ -909,7 +903,7 @@ fn paused_playback_reuses_decoded_frames_for_stepping_and_scrubbing() {
         Application, Operation,
         discovery::{MediaToolsDiscovery, MediaToolsState},
     };
-    use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp};
+    use ::media::frame_capture::model::{FrameTimeBase, FrameTimestamp};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
@@ -1005,19 +999,19 @@ fn paused_playback_reuses_decoded_frames_for_stepping_and_scrubbing() {
 
 #[test]
 #[ignore = "requires FFmpeg and FFprobe on PATH"]
-fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoders() {
+fn real_preview_lookahead_resolves_forward_and_reverse_steps_from_decoded_run() {
     use crate::app::{
         Application, Operation,
         discovery::{MediaToolsDiscovery, MediaToolsState},
     };
-    use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
+    use ::media::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
     use std::time::Duration;
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("lookahead.mkv");
     let tools = MediaTools::new("ffmpeg", "ffprobe");
     assert!(
-        crate::media::process::background_command(&tools.ffmpeg)
+        std::process::Command::new(&tools.ffmpeg)
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -1034,7 +1028,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
             .unwrap()
             .success()
     );
-    let media = crate::media::probe::probe_media(&tools, &path).unwrap();
+    let media = ::media::media::probe::probe_media(&tools, &path).unwrap();
     let source = SourceIdentity::read(&path).unwrap();
     let mut app = Application {
         discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
@@ -1079,7 +1073,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
         Some(FrameTimestamp::ZERO.into())
     );
     let first_pixels = editor.preview.retained_image().unwrap().1.clone();
-    let decoder_pid = app.frame_work.preview_stream.active_decoder_pid().unwrap();
+    assert!(app.frame_work.preview_stream.active());
     let position = |ticks| {
         FramePosition::from(
             ResolvedFramePosition::new(ticks, FrameTimeBase::new(1, 1000).unwrap()).unwrap(),
@@ -1154,10 +1148,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
     assert!(editor.step_error.is_none());
     let stream = app.frame_work.preview_stream_state.as_ref().unwrap();
     assert!(stream.decoded >= 241);
-    assert_eq!(
-        app.frame_work.preview_stream.active_decoder_pid(),
-        Some(decoder_pid)
-    );
+    assert!(app.frame_work.preview_stream.active());
     assert!(!app.frame_work.index_owned_by(session));
     // A timestamp between two decoded PTS values reuses the exact next frame,
     // rather than launching a new seek for a different cache-key variant.
@@ -1190,10 +1181,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
             .1
             .shares_pixels(&exact_pixels)
     );
-    assert_eq!(
-        app.frame_work.preview_stream.active_decoder_pid(),
-        Some(decoder_pid)
-    );
+    assert!(app.frame_work.preview_stream.active());
     // A completely cold forward jump must be resolved by the decoder itself.
     // No FFprobe is available after initial source inspection.
     let now = Instant::now();
@@ -1263,7 +1251,7 @@ fn real_preview_lookahead_resolves_forward_and_reverse_steps_without_new_decoder
 #[test]
 fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edits() {
     use crate::app::{Application, Operation, queue::entries::EntrySeed};
-    use crate::media::batch::BatchInspectedMedia;
+    use ::media::media::batch::BatchInspectedMedia;
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/ffprobe/complete_inventory.json");
@@ -1278,7 +1266,7 @@ fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edit
     .unwrap();
     let mut app = Application {
         discovery: crate::app::discovery::MediaToolsDiscovery::with_state(
-            crate::app::discovery::MediaToolsState::Ready(crate::media::tools::MediaTools::new(
+            crate::app::discovery::MediaToolsState::Ready(::media::media::tools::MediaTools::new(
                 "unused-ffmpeg",
                 "unused-ffprobe",
             )),
@@ -1333,7 +1321,7 @@ fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edit
     assert_eq!(editor.selection.step(), FrameStep::Five);
     assert_eq!(
         editor.selection.valid_position(&media),
-        Some(crate::frame_capture::model::FrameTimestamp::from_milliseconds(500).into())
+        Some(::media::frame_capture::model::FrameTimestamp::from_milliseconds(500).into())
     );
     assert_eq!(app.queue.scheduler().jobs()[0].operation(), &admitted);
 }

@@ -1,6 +1,6 @@
 //! Session-scoped mixer draft mutations for source and queue editor routes.
 use super::{Application, NavigationState, Operation};
-use crate::{
+use ::media::{
     audio_mix::{
         draft::AudioMixDraft,
         model::{LoudnessTargets, OutputContainer, TrackGain},
@@ -66,7 +66,7 @@ impl Application {
     /// Readiness is cached on the typed draft; rendering must not invalidate it.
     pub(crate) fn audio_mix_validation(
         &mut self,
-    ) -> Option<Result<(), crate::audio_mix::validation::AudioMixValidationError>> {
+    ) -> Option<Result<(), ::media::audio_mix::validation::AudioMixValidationError>> {
         self.audio_mix_context()?;
         if self.navigation() == NavigationState::BatchEdit {
             let edit = &mut self.batch_edit.as_mut()?.editor;
@@ -117,7 +117,8 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{audio_mix::draft::tests::media, media::intake::SourceIdentity};
+    use crate::test_fixtures::audio_mix::media;
+    use ::media::media::intake::SourceIdentity;
 
     #[test]
     fn mixer_normalization_and_output_survive_queue_round_trip() {
@@ -125,7 +126,7 @@ mod tests {
             dialogs::{DialogOutcome, DialogTarget, FileDialogCompletion, InputDialogOrigin},
             discovery::{MediaToolsDiscovery, MediaToolsState},
         };
-        use crate::media::tools::MediaTools;
+        use ::media::media::tools::MediaTools;
         let dir = tempfile::tempdir().unwrap();
         let mut source = media();
         source.path = dir.path().join("source.mkv");

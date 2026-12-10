@@ -6,12 +6,6 @@ use crate::{
         NavigationState,
         dialogs::{DialogOutcome, FileDialogRequest},
     },
-    audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
-    audio_mix::model::{
-        AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
-    },
-    frame_capture::{frame_index::FrameStep, model::FrameCaptureFormat},
-    media::container::MediaContainer,
     settings::operations::OutputDestination,
     ui::{
         audio_mix::{GAIN_SPEC, TARGET_FIELDS},
@@ -21,6 +15,14 @@ use crate::{
         text_input::{Changed, Settled, TextInput},
         upscale::{codec_label, encoder_option_label, target_label},
     },
+};
+use ::media::{
+    audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
+    audio_mix::model::{
+        AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
+    },
+    frame_capture::{frame_index::FrameStep, model::FrameCaptureFormat},
+    media::container::MediaContainer,
     upscale::{
         model::{
             CpuQuality, NvencQuality, UpscaleDefaults, UpscaleTarget, VideoCodec,

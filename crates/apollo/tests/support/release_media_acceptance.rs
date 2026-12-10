@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use apollo::{
+use ::media::{
     audio_extract::model::{AudioExtractFormat, AudioExtractRequest},
     audio_mix::model::{
         AudioMixRequest, LoudnessNormalization, LoudnessTargets, OutputContainer,
@@ -22,13 +22,13 @@ use apollo::{
         process::{MediaProcess, MediaProcessCommand, MediaProcessState, MediaProcessWake},
         tools::{MediaTools, VideoEncoderCapabilities, VideoEncoderCapability},
     },
-    queue::{MediaQueue, QueueJobState, QueuedOperation},
     remux::model::RemuxRequest,
     upscale::model::{
         EncoderQuality, NvencQuality, UpscaleEncoderSettings, UpscaleRequest, UpscaleTarget,
         VideoCodec, VideoEncoderBackend, VideoEncoderSelection,
     },
 };
+use apollo::queue::{MediaQueue, QueueJobState, QueuedOperation};
 
 pub fn run(tools: &MediaTools, capabilities: &VideoEncoderCapabilities, mode: &str) {
     assert_eq!(env::var_os("PATH").unwrap_or_default(), "");

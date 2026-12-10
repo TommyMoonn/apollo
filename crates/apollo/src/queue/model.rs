@@ -1,8 +1,8 @@
 #[cfg(any(windows, test))]
-use crate::media::error::MediaError;
+use ::media::media::error::MediaError;
 use std::{fmt, path::Path};
 
-use crate::{
+use ::media::{
     audio_extract::{
         execution::{AudioExtractPreparationError, prepare_audio_extract_operation},
         model::AudioExtractRequest,
@@ -143,7 +143,7 @@ impl QueuedOperation {
         {
             let capabilities = capabilities.ok_or(QueueMutationError::CapabilitiesPending)?;
             request.nvenc_capability =
-                crate::upscale::model::capability_for_codec(capabilities, request.codec).clone();
+                ::media::upscale::model::capability_for_codec(capabilities, request.codec).clone();
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::media::{model::MediaFile, probe::parse_ffprobe_json};
+use ::media::media::{model::MediaFile, probe::parse_ffprobe_json};
 
 fn media() -> MediaFile {
     parse_ffprobe_json(
@@ -134,13 +134,11 @@ fn upscale_save_request_preserves_custom_directory_and_authoritative_extension()
 
 #[test]
 fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_failure_or_stale() {
-    use crate::{
-        app::{
-            ShellOrigin,
-            discovery::{MediaToolsDiscovery, MediaToolsState},
-        },
-        media::{error::MediaErrorKind, intake::SourceIdentity, tools::MediaTools},
+    use crate::app::{
+        ShellOrigin,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
     };
+    use ::media::media::{error::MediaErrorKind, intake::SourceIdentity, tools::MediaTools};
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source file.mkv");
     std::fs::write(&source, b"fixture").unwrap();
@@ -227,7 +225,7 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
 #[test]
 fn queue_workspace_picker_origin_tracks_the_selected_entry() {
     use crate::app::{ShellOrigin, queue::entries::EntrySeed};
-    use crate::media::{batch::BatchInspectedMedia, intake::SourceIdentity};
+    use ::media::media::{batch::BatchInspectedMedia, intake::SourceIdentity};
 
     let root = tempfile::tempdir().unwrap();
     let first_path = root.path().join("first.mkv");
@@ -306,7 +304,7 @@ fn queue_workspace_picker_origin_tracks_the_selected_entry() {
 #[test]
 fn queue_origin_single_and_rapid_imports_append_without_leaving_queue() {
     use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
-    use crate::media::tools::MediaTools;
+    use ::media::media::tools::MediaTools;
 
     let root = tempfile::tempdir().unwrap();
     let paths = vec![
@@ -387,7 +385,7 @@ fn external_drop_consumes_once_and_rejects_retired_or_blocked_contexts() {
 #[test]
 fn native_multi_selection_routes_to_queue_and_preserves_order() {
     use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
-    use crate::media::tools::MediaTools;
+    use ::media::media::tools::MediaTools;
     let root = tempfile::tempdir().unwrap();
     let paths = vec![
         root.path().join("nguồn một.mkv"),
@@ -436,7 +434,7 @@ fn native_multi_selection_routes_to_queue_and_preserves_order() {
 
 #[test]
 fn native_output_completion_targets_the_original_editor_and_clears_picker_failure_on_success() {
-    use crate::media::intake::SourceIdentity;
+    use ::media::media::intake::SourceIdentity;
     let root = tempfile::tempdir().unwrap();
     let mut app = Application::default();
     let path = root.path().join("source.mkv");

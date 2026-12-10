@@ -1,6 +1,6 @@
 //! Session-scoped extraction draft routing for source and waiting-job editors.
 use super::{Application, NavigationState, Operation};
-use crate::{audio_extract::draft::AudioExtractDraft, media::model::MediaFile};
+use ::media::{audio_extract::draft::AudioExtractDraft, media::model::MediaFile};
 
 impl Application {
     pub(crate) fn audio_extract_context(&self) -> Option<(u64, &MediaFile, &AudioExtractDraft)> {
@@ -56,7 +56,9 @@ mod tests {
             },
             discovery::{MediaToolsDiscovery, MediaToolsState},
         },
-        audio_extract::draft::tests::media,
+        test_fixtures::audio_extract::media,
+    };
+    use ::media::{
         audio_extract::model::AudioExtractFormat,
         media::{intake::SourceIdentity, tools::MediaTools},
     };
@@ -157,7 +159,7 @@ mod tests {
         media.audio_streams.clear();
         media
             .streams
-            .retain(|stream| stream.kind != crate::media::model::StreamKind::Audio);
+            .retain(|stream| stream.kind != ::media::media::model::StreamKind::Audio);
         app.open_test_source(
             SourceIdentity::read(&media.path).unwrap(),
             media,

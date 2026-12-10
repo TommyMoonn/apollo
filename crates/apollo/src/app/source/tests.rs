@@ -1,5 +1,5 @@
 use super::*;
-use crate::media::{intake::SourceIdentity, probe::parse_ffprobe_json, tools::MediaTools};
+use ::media::media::{intake::SourceIdentity, probe::parse_ffprobe_json, tools::MediaTools};
 use std::{
     fs,
     path::PathBuf,
@@ -164,7 +164,7 @@ fn failed_queue_workspace_replacement_keeps_the_selected_entry_and_reports_failu
         .unwrap();
     assert!(app.queue.entries.settle(
         original_id,
-        Ok(crate::media::batch::BatchInspectedMedia {
+        Ok(::media::media::batch::BatchInspectedMedia {
             source_identity: SourceIdentity::read(&original).unwrap(),
             media: media(&original),
         }),
@@ -220,7 +220,7 @@ fn pending_replacement_survives_settings_and_queue_overlays() {
         NavigationState, Operation, SettingsOrigin, ShellOrigin, queue::entries::EntrySeed,
         source::PendingSourceEntry,
     };
-    use crate::media::batch::BatchInspectedMedia;
+    use ::media::media::batch::BatchInspectedMedia;
 
     let fixture = Fixture::new();
     let original = fixture.file("original.mkv");
@@ -338,7 +338,7 @@ fn pending_replacement_survives_settings_and_queue_overlays() {
 #[test]
 fn source_workspace_switches_to_a_replacement_only_after_inspection_succeeds() {
     use crate::app::{Operation, queue::entries::EntrySeed, source::PendingSourceEntry};
-    use crate::media::batch::BatchInspectedMedia;
+    use ::media::media::batch::BatchInspectedMedia;
     let fixture = Fixture::new();
     let original = fixture.file("original.mkv");
     let replacement = fixture.file("replacement.mkv");

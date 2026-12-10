@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use crate::media::tools::{
+use ::media::media::tools::{
     MediaTools, MediaToolsError, VideoEncoderCapabilities, VideoEncoderCapability,
 };
 
@@ -60,8 +60,8 @@ impl MediaToolsDiscovery {
 
     pub(crate) fn upscale_capabilities(
         &self,
-    ) -> Option<crate::upscale::draft::UpscaleEncoderCapabilities<'_>> {
-        use crate::upscale::draft::UpscaleEncoderCapabilities;
+    ) -> Option<::media::upscale::draft::UpscaleEncoderCapabilities<'_>> {
+        use ::media::upscale::draft::UpscaleEncoderCapabilities;
         self.ready()?;
         Some(self.settled_capabilities().map_or(
             UpscaleEncoderCapabilities::Checking,
@@ -77,8 +77,8 @@ impl MediaToolsDiscovery {
     pub(crate) fn start(&mut self, wake: impl Fn() + Send + 'static) -> bool {
         self.start_with(
             wake,
-            crate::media::tools::discover_base_media_tools,
-            crate::media::tools::cached_video_encoder_capabilities,
+            ::media::media::tools::discover_base_media_tools,
+            ::media::media::tools::cached_video_encoder_capabilities,
         )
     }
 

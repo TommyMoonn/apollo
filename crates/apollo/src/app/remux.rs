@@ -1,6 +1,6 @@
 //! Remux form routing. The accepted source and fixed queue editor own their drafts.
 use super::{Application, NavigationState, Operation, dialogs::DialogOutcome};
-use crate::{
+use ::media::{
     media::{error::MediaError, model::MediaFile},
     remux::draft::RemuxDraft,
 };
@@ -81,9 +81,9 @@ mod tests {
             },
             discovery::{MediaToolsDiscovery, MediaToolsState},
         },
-        media::{container::MediaContainer, intake::SourceIdentity, tools::MediaTools},
-        remux::draft::tests::media,
+        test_fixtures::remux::media,
     };
+    use ::media::media::{container::MediaContainer, intake::SourceIdentity, tools::MediaTools};
     use std::path::Path;
 
     fn ready_source() -> (tempfile::TempDir, Application, u64) {

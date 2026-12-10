@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use crate::frame_capture::clipboard::{
+use ::media::frame_capture::clipboard::{
     CopyFrameError, CopyFrameImage, CopyFrameRequest, decode_copy_frame_png,
 };
 
@@ -262,7 +262,7 @@ fn publish_image_to_clipboard(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use ::media::{
         frame_capture::model::FrameTimestamp,
         media::{
             intake::SourceIdentity,

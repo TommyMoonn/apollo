@@ -1,5 +1,6 @@
 //! Renderer-independent interactive frame state and worker ownership.
-use crate::frame_capture::{
+use crate::platform::clipboard::CopyFrameWorker;
+use ::media::frame_capture::{
     clipboard::{CopyFrameCompletion, CopyFrameError, CopyFrameExtractionOwner, CopyFrameRequest},
     draft::FrameCaptureDraft,
     frame_index::{
@@ -12,15 +13,14 @@ use crate::frame_capture::{
     },
 };
 #[cfg(any(windows, test))]
-use crate::frame_capture::{
+use ::media::frame_capture::{
     model::ResolvedFramePosition,
     playback::{PREVIEW_LOOKAHEAD, PlaybackEvent, PlaybackHistory, PlaybackOwner},
 };
-use crate::media::{
+use ::media::media::{
     error::MediaError, intake::SourceIdentity, model::MediaFile, process::MediaProcessWake,
     tools::MediaTools,
 };
-use crate::platform::clipboard::CopyFrameWorker;
 use std::{collections::VecDeque, time::Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionSettle {
@@ -89,7 +89,7 @@ impl FrameCaptureEditorState {
     pub(crate) fn hydrate(
         &mut self,
         media: &MediaFile,
-        request: &crate::frame_capture::model::FrameCaptureRequest,
+        request: &::media::frame_capture::model::FrameCaptureRequest,
     ) {
         self.selection = FrameCaptureDraft::from_request(media, request);
     }
@@ -215,7 +215,7 @@ impl FrameCaptureEditorState {
         let PlaybackHistory { positions, frames } = history;
         // The selected preview remains authoritative. Warm exact decoded frames
         // on either side, including decoded-ahead and skipped presentation frames.
-        if let crate::frame_capture::preview::PreviewState::Ready { request, .. } =
+        if let ::media::frame_capture::preview::PreviewState::Ready { request, .. } =
             self.preview.state()
         {
             let request = request.clone();
@@ -246,8 +246,8 @@ impl FrameCaptureEditorState {
     pub(crate) fn suspend_support(&mut self) {
         if matches!(
             self.preview.state(),
-            crate::frame_capture::preview::PreviewState::Debouncing { .. }
-                | crate::frame_capture::preview::PreviewState::Loading { .. }
+            ::media::frame_capture::preview::PreviewState::Debouncing { .. }
+                | ::media::frame_capture::preview::PreviewState::Loading { .. }
         ) {
             self.preview.invalidate();
         }
@@ -366,7 +366,7 @@ impl FrameCaptureEditorState {
             // Longer exact jumps may cross several cache windows. Retain the bounded
             // cache and cap the total queries instead of scanning the entire source.
             query_limit: step.count().div_ceil(24).clamp(
-                crate::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY,
+                ::media::frame_capture::frame_index::NEIGHBORHOOD_CACHE_CAPACITY,
                 48,
             ),
         });
@@ -773,9 +773,10 @@ impl super::Application {
         let previous = editor.selection.valid_position(media);
         if let Some(milliseconds) = scrub {
             let position =
-                crate::frame_capture::model::FrameTimestamp::from_milliseconds(milliseconds).into();
+                ::media::frame_capture::model::FrameTimestamp::from_milliseconds(milliseconds)
+                    .into();
             if media.duration.is_none()
-                || crate::frame_capture::validation::validate_frame_position(
+                || ::media::frame_capture::validation::validate_frame_position(
                     position,
                     media.duration,
                 )
@@ -800,7 +801,7 @@ impl super::Application {
             editor.retire_index();
         }
         // Settling an unchanged ready/loading position must not restart its extraction.
-        use crate::frame_capture::preview::PreviewState;
+        use ::media::frame_capture::preview::PreviewState;
         if let Some(position) = position {
             match editor.preview.state() {
                 PreviewState::Ready { request, .. } if request.position == position => {
@@ -868,7 +869,7 @@ impl super::Application {
             || editor.selection.valid_position(media).is_none()
             || !matches!(
                 editor.preview.state(),
-                crate::frame_capture::preview::PreviewState::Idle
+                ::media::frame_capture::preview::PreviewState::Idle
             )
         {
             return None;
@@ -996,7 +997,7 @@ impl super::Application {
                         work.cancel_preview();
                         if matches!(
                             editor.preview.state(),
-                            crate::frame_capture::preview::PreviewState::Loading { .. }
+                            ::media::frame_capture::preview::PreviewState::Loading { .. }
                         ) {
                             editor.schedule_preview(
                                 media,
@@ -1242,7 +1243,7 @@ impl super::Application {
             if let Some((media, editor, _)) = self.frame_parts_mut()
                 && matches!(
                     editor.preview.state(),
-                    crate::frame_capture::preview::PreviewState::Idle
+                    ::media::frame_capture::preview::PreviewState::Idle
                 )
             {
                 editor.schedule_preview(
@@ -1281,7 +1282,7 @@ impl super::Application {
                 editor.retire_index();
                 if !matches!(
                     editor.preview.state(),
-                    crate::frame_capture::preview::PreviewState::Ready { .. }
+                    ::media::frame_capture::preview::PreviewState::Ready { .. }
                 ) {
                     editor.preview.invalidate();
                 }
@@ -1291,7 +1292,7 @@ impl super::Application {
                 editor.playback_error = Some(error);
                 if matches!(
                     editor.preview.state(),
-                    crate::frame_capture::preview::PreviewState::Idle
+                    ::media::frame_capture::preview::PreviewState::Idle
                 ) {
                     editor.schedule_preview(media, Some(position), PositionSettle::Immediate, now);
                 }
@@ -1313,7 +1314,7 @@ impl super::Application {
             changed = true;
             match event {
                 PlaybackEvent::Frame(position, image) => {
-                    if crate::frame_capture::validation::validate_frame_position(
+                    if ::media::frame_capture::validation::validate_frame_position(
                         position,
                         media.duration,
                     )
@@ -1322,7 +1323,7 @@ impl super::Application {
                         work.playback.stop();
                         if matches!(
                             editor.preview.state(),
-                            crate::frame_capture::preview::PreviewState::Idle
+                            ::media::frame_capture::preview::PreviewState::Idle
                         ) {
                             editor.schedule_preview(
                                 media,
@@ -1351,7 +1352,7 @@ impl super::Application {
                     editor.playback_error = result.err();
                     if matches!(
                         editor.preview.state(),
-                        crate::frame_capture::preview::PreviewState::Idle
+                        ::media::frame_capture::preview::PreviewState::Idle
                     ) {
                         editor.schedule_preview(
                             media,
@@ -1395,7 +1396,7 @@ impl super::Application {
         let Some((media, editor, work)) = self.frame_parts_mut() else {
             return changed;
         };
-        let was_due = matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if now >= *ready_at);
+        let was_due = matches!(editor.preview.state(), ::media::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if now >= *ready_at);
         // A forward jump owns the decoder until its target settles. An unrelated
         // due preview must not restart it while the selected position is unchanged.
         let direct_step = matches!(
@@ -1470,13 +1471,13 @@ impl super::Application {
                     let FramePosition::Resolved(resolved) = position else {
                         continue;
                     };
-                    if crate::frame_capture::validation::validate_frame_position(
+                    if ::media::frame_capture::validation::validate_frame_position(
                         position,
                         media.duration,
                     )
                     .is_err()
                     {
-                        if let crate::frame_capture::preview::PreviewState::Loading { request } =
+                        if let ::media::frame_capture::preview::PreviewState::Loading { request } =
                             editor.preview.state()
                         {
                             changed |= editor.settle_preview(
@@ -1506,8 +1507,9 @@ impl super::Application {
                             now,
                         );
                         let request = match editor.preview.state() {
-                            crate::frame_capture::preview::PreviewState::Ready {
-                                request, ..
+                            ::media::frame_capture::preview::PreviewState::Ready {
+                                request,
+                                ..
                             } => request.clone(),
                             _ => {
                                 let Some(request) = editor.preview.take_due_request(now) else {
@@ -1526,7 +1528,7 @@ impl super::Application {
                         unreachable!()
                     };
                     let current = match editor.preview.state() {
-                        crate::frame_capture::preview::PreviewState::Loading {
+                        ::media::frame_capture::preview::PreviewState::Loading {
                             request: current,
                         } if resolved.compare_position(current.position)
                             == std::cmp::Ordering::Equal
@@ -1579,7 +1581,7 @@ impl super::Application {
                             indexed = false;
                             stream_failed = result.is_err();
                             changed = true;
-                            if let crate::frame_capture::preview::PreviewState::Loading {
+                            if let ::media::frame_capture::preview::PreviewState::Loading {
                                 request: current,
                             } = editor.preview.state()
                             {
@@ -1656,7 +1658,7 @@ impl super::Application {
             changed = true;
         }
         if !matches!(self.frame_work.preview_stream_state.as_ref().map(|stream| &stream.purpose), Some(PreviewStreamPurpose::ForwardStep { .. }))
-            && self.frame_context().is_some_and(|(_, editor)| matches!(editor.preview.state(), crate::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if *ready_at <= now)) {
+            && self.frame_context().is_some_and(|(_, editor)| matches!(editor.preview.state(), ::media::frame_capture::preview::PreviewState::Debouncing { ready_at, .. } if *ready_at <= now)) {
             wake();
         }
         changed

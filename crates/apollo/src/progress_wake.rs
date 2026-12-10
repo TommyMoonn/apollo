@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::media::process::{MediaProcessEvent, MediaProcessWake};
+use ::media::media::process::{MediaProcessEvent, MediaProcessWake};
 
 const MIN_PROGRESS_WAKE_INTERVAL: Duration = Duration::from_millis(34);
 

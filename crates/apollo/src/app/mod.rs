@@ -28,7 +28,7 @@ pub struct Application {
     navigation_revision: u64,
     pub(crate) settings: crate::settings::AppSettings,
     pub(crate) discovery: discovery::MediaToolsDiscovery,
-    pub(crate) source_error: Option<crate::media::error::MediaError>,
+    pub(crate) source_error: Option<::media::media::error::MediaError>,
     pub(crate) session_ids: source::SessionIds,
     pub(crate) source_entry: Option<queue::entries::QueueEntryId>,
     pub(crate) source_entry_return: Option<ShellOrigin>,
@@ -38,7 +38,7 @@ pub struct Application {
     pub(crate) queue: queue::QueueWorkflow,
     pub(crate) batch_edit: Option<batch::BatchEditState>,
     pub(crate) queue_action_error: Option<String>,
-    pub(crate) operation_action_error: Option<(Operation, crate::media::error::MediaError)>,
+    pub(crate) operation_action_error: Option<(Operation, ::media::media::error::MediaError)>,
 }
 
 // Retain the active identity to report its actual terminal outcome, including a
@@ -69,7 +69,7 @@ impl Application {
 
     pub(crate) fn poll_shutdown(
         &mut self,
-        wake: impl FnMut() -> crate::media::process::MediaProcessWake,
+        wake: impl FnMut() -> ::media::media::process::MediaProcessWake,
     ) -> bool {
         debug_assert!(self.is_closing());
         self.poll_media_queue(wake);

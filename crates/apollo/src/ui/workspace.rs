@@ -1,6 +1,6 @@
 //! Source identity and metadata presentation.
 use super::media_lifecycle;
-use crate::media::model::MediaFile;
+use ::media::media::model::MediaFile;
 use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspacePresentation {
@@ -62,7 +62,7 @@ fn source_metadata(media: &MediaFile) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::model::{AudioStream, MediaStream, StreamKind, VideoStream};
+    use ::media::media::model::{AudioStream, MediaStream, StreamKind, VideoStream};
     use std::{path::PathBuf, time::Duration};
     fn media() -> MediaFile {
         MediaFile {

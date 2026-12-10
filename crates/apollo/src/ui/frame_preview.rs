@@ -1,5 +1,5 @@
 //! Presentation of accepted preview pixels; extraction and caching remain in the core.
-use crate::frame_capture::preview::{FramePreview, PreviewImage, PreviewState};
+use ::media::frame_capture::preview::{FramePreview, PreviewImage, PreviewState};
 
 pub(super) fn loading(preview: &FramePreview<PreviewImage>) -> bool {
     preview.retained_image().is_none()
@@ -27,11 +27,11 @@ fn bgra_pixels(image: &PreviewImage) -> image::RgbaImage {
 #[cfg(windows)]
 pub(super) mod view {
     use super::*;
-    use crate::frame_capture::model::FramePosition;
     use crate::ui::{
         components,
         design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     };
+    use ::media::frame_capture::model::FramePosition;
     use gpui::{RenderImage, Window, div, img, prelude::*, rgba};
     use std::{collections::VecDeque, sync::Arc};
 
@@ -230,8 +230,8 @@ pub(super) mod view {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame_capture::model::FrameTimestamp;
-    use crate::media::{intake::SourceIdentity, probe::parse_ffprobe_json};
+    use ::media::frame_capture::model::FrameTimestamp;
+    use ::media::media::{intake::SourceIdentity, probe::parse_ffprobe_json};
     use std::time::Instant;
 
     #[test]
@@ -281,7 +281,7 @@ mod tests {
         assert!(!preview.settle(request, Ok(image.clone())));
         assert!(preview.settle(
             next,
-            Err(crate::frame_capture::preview::PreviewExtractionError::Cancelled)
+            Err(::media::frame_capture::preview::PreviewExtractionError::Cancelled)
         ));
         assert!(!loading(&preview));
         assert!(preview_error(&preview).is_some());

@@ -3,11 +3,12 @@
 #[cfg(any(windows, test))]
 use crate::{
     app::{Application, QueueAction},
-    media::{
-        error::{MediaError, MediaOutputContainer},
-        progress::MediaProgress,
-    },
     queue::{JobId, MediaQueue, QueueJobFailure, QueueJobState, QueueRunState, QueuedJob},
+};
+#[cfg(any(windows, test))]
+use ::media::media::{
+    error::{MediaError, MediaOutputContainer},
+    progress::MediaProgress,
 };
 #[cfg(any(windows, test))]
 use std::path::Path;
@@ -1344,17 +1345,15 @@ pub(crate) use view::{BodyState, HeaderState, body, bulk_edit_buttons, header};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use crate::queue::QueuedOperation;
+    use crate::queue::execution::test_support::{
+        FakeProcessControl, TestDirectory, media, poll, remux, start, tools,
+    };
+    use ::media::media::process::MediaProcessState;
+    use ::media::{
         audio_extract::model::{AudioExtractFormat, AudioExtractRequest},
         media::{container::MediaContainer, intake::SourceIdentity, model::MediaFile},
-        queue::QueuedOperation,
         remux::model::RemuxRequest,
-    };
-    use crate::{
-        media::process::MediaProcessState,
-        queue::execution::test_support::{
-            FakeProcessControl, TestDirectory, media, poll, remux, start, tools,
-        },
     };
 
     #[test]
@@ -1558,7 +1557,9 @@ mod tests {
     #[test]
     fn controls_show_encoder_discovery_when_the_admitted_head_cannot_launch() {
         use crate::queue::execution::test_support::{upscale, video_media};
-        use crate::{media::tools::VideoEncoderCapability, upscale::model::VideoEncoderSelection};
+        use ::media::{
+            media::tools::VideoEncoderCapability, upscale::model::VideoEncoderSelection,
+        };
         let directory = TestDirectory::new("encoder-controls");
         let (identity, media) = video_media(&directory);
         let mut queue = MediaQueue::new();
@@ -1694,7 +1695,7 @@ mod tests {
 
     #[test]
     fn failure_details_use_the_bounded_diagnostic_and_actionable_reason() {
-        use crate::media::{
+        use ::media::media::{
             execution::MediaExecutionFailure,
             process::{DEFAULT_DIAGNOSTIC_STDERR_LIMIT_BYTES, MediaProcessFailure},
         };

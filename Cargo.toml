@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/apollo"]
+members = ["crates/apollo", "crates/media"]
 default-members = ["crates/apollo"]
 
 [workspace.package]
@@ -8,6 +8,14 @@ version = "0.7.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "GPL-3.0-only"
+
+[workspace.dependencies]
+media = { path = "crates/media" }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tempfile = "3.27.0"
+windows-sys = "0.61.2"
 
 # Keep debug assertions and line tables for development diagnostics.
 [profile.interactive]

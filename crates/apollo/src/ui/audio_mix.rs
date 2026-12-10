@@ -1,5 +1,5 @@
 use super::number::NumberSpec;
-use crate::{
+use ::media::{
     audio_mix::{
         model::{LoudnessTargets, TrackGain},
         validation::AudioMixValidationError,
@@ -266,11 +266,11 @@ mod tests {
 
     use super::super::number::stepped_tenths;
     use super::{UNTITLED_AUDIO, audio_mix_ready_feedback, track_presentations};
-    use crate::audio_mix::draft::AudioMixDraft;
-    use crate::audio_mix::model::{LoudnessTargets, TrackGain};
-    use crate::audio_mix::validation::AudioMixValidationError;
+    use ::media::audio_mix::draft::AudioMixDraft;
+    use ::media::audio_mix::model::{LoudnessTargets, TrackGain};
+    use ::media::audio_mix::validation::AudioMixValidationError;
 
-    use crate::audio_mix::draft::tests::media;
+    use crate::test_fixtures::audio_mix::media;
 
     #[test]
     fn normalization_fields_use_domain_bounds_steps_and_units() {

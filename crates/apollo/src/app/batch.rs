@@ -1,11 +1,11 @@
 //! Shared settings transaction for compatible queue entries.
 use super::{Application, NavigationState, Operation, ShellOrigin, editor::OperationEditorState};
-use crate::{
+use crate::settings::operations::OperationDefaults;
+use ::media::{
     audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
     audio_mix::{draft::AudioMixDraft, model::AudioMixDefaults},
     frame_capture::model::{FrameCaptureFormat, FrameTimestamp},
     media::{container::MediaContainer, error::MediaError, model::MediaFile},
-    settings::operations::OperationDefaults,
     upscale::{
         draft::UpscaleDraft,
         model::{UpscaleDefaults, UpscaleEncoderSettings, UpscaleTarget, VideoCodec},
@@ -310,7 +310,7 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
         })),
         Operation::VideoUpscale => {
             let target = edit.upscale.target();
-            crate::upscale::sizing::validate_target_boundary(target).ok()?;
+            ::media::upscale::sizing::validate_target_boundary(target).ok()?;
             Some(BatchDefaults::Upscale {
                 target,
                 codec: edit.upscale.codec(),
@@ -326,7 +326,7 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
         }),
         Operation::FrameCapture => {
             let timestamp = edit.frame_capture.selection.timestamp_text().parse().ok()?;
-            crate::frame_capture::validation::validate_frame_timestamp(timestamp, None).ok()?;
+            ::media::frame_capture::validation::validate_frame_timestamp(timestamp, None).ok()?;
             Some(BatchDefaults::FrameCapture {
                 timestamp,
                 format: edit.frame_capture.selection.format(),

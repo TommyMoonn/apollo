@@ -1,15 +1,14 @@
 //! Shared typed drafts for fixed-source operation editors.
 use super::{Operation, frame_capture::FrameCaptureEditorState};
-use crate::{
+use crate::{queue::QueuedOperation, settings::operations::OperationDefaults};
+use ::media::{
     audio_extract::{draft::AudioExtractDraft, model::BatchTrackPolicy},
     audio_mix::{
         draft::AudioMixDraft,
         model::{TrackGain, TrackPolicy},
     },
     media::{error::MediaError, intake::SourceIdentity, model::MediaFile},
-    queue::QueuedOperation,
     remux::draft::RemuxDraft,
-    settings::operations::OperationDefaults,
     upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities},
 };
 
@@ -119,7 +118,7 @@ impl OperationEditorState {
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
     ) -> Result<QueuedOperation, String> {
-        use crate::{
+        use ::media::{
             audio_extract::draft::AudioExtractReadyError,
             frame_capture::draft::FrameCaptureReadyError,
         };

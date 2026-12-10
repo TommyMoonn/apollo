@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{Application, Operation};
-use crate::{
+use ::media::{
     audio_extract::{draft::AudioExtractDraft, model::AudioExtractFormat},
     audio_mix::{draft::AudioMixDraft, model::OutputContainer},
     frame_capture::{draft::FrameCaptureDraft, model::FrameCaptureFormat},
@@ -325,7 +325,8 @@ impl Application {
         completion: FileDialogCompletion,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) {
-        use crate::{app::NavigationState, media::error::MediaError};
+        use crate::app::NavigationState;
+        use ::media::media::error::MediaError;
         if self.is_closing() {
             return;
         }

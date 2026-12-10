@@ -1,6 +1,6 @@
 //! Foreground settlement of renderer-independent workers. Workers publish before waking.
 use super::Application;
-use crate::media::process::MediaProcessWake;
+use ::media::media::process::MediaProcessWake;
 
 impl Application {
     /// Called for a worker wake, never from rendering. The foreground adapter
@@ -29,7 +29,7 @@ pub(crate) fn notify(sender: &async_channel::Sender<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::tools::{MediaTools, MediaToolsError};
+    use ::media::media::tools::{MediaTools, MediaToolsError};
     use std::{sync::mpsc, time::Duration};
 
     #[test]

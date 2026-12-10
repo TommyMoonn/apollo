@@ -1,6 +1,6 @@
 use super::*;
-use crate::media::process::MediaProcessEvent;
 use crate::queue::QueueJobFailure;
+use ::media::media::process::MediaProcessEvent;
 use std::sync::Mutex;
 
 #[test]
@@ -79,10 +79,8 @@ fn output_action_failure_preserves_the_recorded_path_in_feedback() {
 }
 
 fn start_test_app(directory: &Path) -> Application {
-    use crate::{
-        app::discovery::{MediaToolsDiscovery, MediaToolsState},
-        media::tools::MediaTools,
-    };
+    use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
+    use ::media::media::tools::MediaTools;
     Application {
         discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
             directory.join("missing-ffmpeg"),
@@ -100,7 +98,7 @@ fn add_start_entry(
 ) -> entries::QueueEntryId {
     let source_path = directory.join(format!("{name}.mkv"));
     std::fs::write(&source_path, b"source fixture").unwrap();
-    let mut media = crate::remux::draft::tests::media();
+    let mut media = crate::test_fixtures::remux::media();
     media.path = source_path.clone();
     let identity = SourceIdentity::read(&source_path).unwrap();
     let mut editor =
@@ -228,11 +226,11 @@ fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pen
         &QueueJobState::Waiting
     );
     assert_eq!(app.queue.pending_entry_count(), 1);
-    let mut media = crate::remux::draft::tests::media();
+    let mut media = crate::test_fixtures::remux::media();
     media.path = second_path.clone();
     assert!(app.queue.entries.settle(
         second,
-        Ok(crate::media::batch::BatchInspectedMedia {
+        Ok(::media::media::batch::BatchInspectedMedia {
             source_identity: SourceIdentity::read(&second_path).unwrap(),
             media,
         })
@@ -258,10 +256,8 @@ fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pen
 
 #[test]
 fn unfinished_work_count_includes_pending_entries_and_waiting_jobs_once() {
-    use crate::{
-        app::editor::OperationEditorState, media::intake::SourceIdentity, queue::QueuedOperation,
-        remux::model::RemuxRequest,
-    };
+    use crate::{app::editor::OperationEditorState, queue::QueuedOperation};
+    use ::media::{media::intake::SourceIdentity, remux::model::RemuxRequest};
 
     let directory = tempfile::tempdir().unwrap();
     let source_path = directory.path().join("source.mkv");
@@ -269,7 +265,7 @@ fn unfinished_work_count_includes_pending_entries_and_waiting_jobs_once() {
     std::fs::write(&source_path, b"source fixture").unwrap();
     std::fs::write(&queued_path, b"queued fixture").unwrap();
 
-    let mut source_media = crate::remux::draft::tests::media();
+    let mut source_media = crate::test_fixtures::remux::media();
     source_media.path = source_path.clone();
     let source_identity = SourceIdentity::read(&source_path).unwrap();
     let mut editor = OperationEditorState::new(
@@ -292,7 +288,7 @@ fn unfinished_work_count_includes_pending_entries_and_waiting_jobs_once() {
     app.show_workspace(Operation::Remux);
     assert_eq!(app.unfinished_work_count(), 1);
 
-    let mut queued_media = crate::remux::draft::tests::media();
+    let mut queued_media = crate::test_fixtures::remux::media();
     queued_media.path = queued_path.clone();
     let queued_identity = SourceIdentity::read(&queued_path).unwrap();
     app.queue
@@ -302,7 +298,7 @@ fn unfinished_work_count_includes_pending_entries_and_waiting_jobs_once() {
             QueuedOperation::Remux(RemuxRequest {
                 input: queued_path,
                 output: directory.path().join("queued-output.mkv"),
-                container: crate::media::container::MediaContainer::Matroska,
+                container: ::media::media::container::MediaContainer::Matroska,
             }),
         )
         .unwrap();
@@ -373,7 +369,7 @@ fn remove_all_preserves_finished_history_and_rejects_active_or_terminal_targets(
     let terminal_job = app
         .queue
         .admit_pending(Some(
-            crate::upscale::draft::UpscaleEncoderCapabilities::Checking,
+            ::media::upscale::draft::UpscaleEncoderCapabilities::Checking,
         ))
         .unwrap()[0]
         .1;
@@ -382,7 +378,7 @@ fn remove_all_preserves_finished_history_and_rejects_active_or_terminal_targets(
     let waiting_job = app
         .queue
         .admit_pending(Some(
-            crate::upscale::draft::UpscaleEncoderCapabilities::Checking,
+            ::media::upscale::draft::UpscaleEncoderCapabilities::Checking,
         ))
         .unwrap()[0]
         .1;
@@ -443,7 +439,7 @@ fn idle_waiting_edit_reuses_entry_and_start_admits_updated_draft() {
 
 #[test]
 fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
-    use crate::media::batch::BatchInspectedMedia;
+    use ::media::media::batch::BatchInspectedMedia;
     use std::time::Duration;
 
     let directory = tempfile::tempdir().unwrap();
@@ -486,7 +482,7 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
                 .unwrap()
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();
-            let mut media = crate::remux::draft::tests::media();
+            let mut media = crate::test_fixtures::remux::media();
             media.path = path.to_owned();
             Ok(BatchInspectedMedia {
                 source_identity: SourceIdentity::read(path).unwrap(),

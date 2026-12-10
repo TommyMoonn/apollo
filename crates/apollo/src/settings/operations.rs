@@ -1,15 +1,15 @@
 //! Typed defaults for future operation drafts, never admitted requests.
-use crate::audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy};
-use crate::audio_mix::model::{
+use ::media::audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy};
+use ::media::audio_mix::model::{
     AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
 };
-use crate::frame_capture::{
+use ::media::frame_capture::{
     frame_index::FrameStep,
     model::{FrameCaptureDefaults, FrameCaptureFormat},
 };
-use crate::media::container::MediaContainer;
-use crate::remux::model::RemuxDefaults;
-use crate::upscale::model::{
+use ::media::media::container::MediaContainer;
+use ::media::remux::model::RemuxDefaults;
+use ::media::upscale::model::{
     CpuQuality, NvencQuality, UpscaleDefaults, UpscaleTarget, VideoCodec, VideoEncoderSelection,
 };
 use serde::{Deserialize, Serialize};
@@ -186,7 +186,7 @@ mod upscale {
                     });
                 custom
                     .filter(|target| {
-                        crate::upscale::sizing::validate_target_boundary(*target).is_ok()
+                        ::media::upscale::sizing::validate_target_boundary(*target).is_ok()
                     })
                     .unwrap_or(prefs.target)
             }

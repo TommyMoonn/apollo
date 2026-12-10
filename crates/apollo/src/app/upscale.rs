@@ -1,6 +1,6 @@
 //! Session-scoped Upscale draft routing for source and waiting-job editors.
 use super::{Application, NavigationState, Operation};
-use crate::{
+use ::media::{
     media::model::MediaFile,
     upscale::{
         draft::UpscaleDraft,
@@ -159,10 +159,10 @@ impl Application {
 /// The shared defaults editor has no source format or dimensions to validate.
 pub(crate) fn shared_quality(
     draft: &UpscaleDraft,
-    capabilities: crate::upscale::draft::UpscaleEncoderCapabilities<'_>,
-) -> Option<crate::upscale::model::ResolvedVideoEncoder> {
-    use crate::media::tools::VideoEncoderCapability;
-    use crate::upscale::{
+    capabilities: ::media::upscale::draft::UpscaleEncoderCapabilities<'_>,
+) -> Option<::media::upscale::model::ResolvedVideoEncoder> {
+    use ::media::media::tools::VideoEncoderCapability;
+    use ::media::upscale::{
         draft::UpscaleEncoderCapabilities,
         model::{ResolvedVideoEncoder, VideoEncoderBackend, capability_for_codec},
     };
@@ -195,11 +195,12 @@ pub(crate) fn shared_quality(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{media::intake::SourceIdentity, upscale::draft::tests::media};
+    use crate::test_fixtures::upscale::media;
+    use ::media::media::intake::SourceIdentity;
 
     #[test]
     fn encoding_edits_follow_current_codec_and_discovery_generation() {
-        use crate::{
+        use ::media::{
             media::tools::{MediaTools, VideoEncoderCapabilities, VideoEncoderCapability},
             upscale::model::{CpuQuality, NvencQuality},
         };

@@ -1,6 +1,6 @@
-use crate::frame_capture::frame_index::FrameStep;
+use ::media::frame_capture::frame_index::FrameStep;
 #[cfg(windows)]
-use crate::frame_capture::model::FrameCaptureFormat;
+use ::media::frame_capture::model::FrameCaptureFormat;
 use std::time::Duration;
 #[cfg(any(windows, test))]
 pub(super) fn parse_custom_step(text: &str) -> Option<FrameStep> {

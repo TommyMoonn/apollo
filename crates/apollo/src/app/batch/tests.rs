@@ -1,9 +1,7 @@
 use super::*;
-use crate::media::intake::SourceIdentity;
-use crate::{
-    app::discovery::{MediaToolsDiscovery, MediaToolsState},
-    media::tools::MediaTools,
-};
+use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
+use ::media::media::intake::SourceIdentity;
+use ::media::media::tools::MediaTools;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -68,32 +66,32 @@ fn queue_bulk_groups_only_multiple_compatible_editable_entries() {
         &directory,
         "audio-first",
         Operation::AudioExtract,
-        crate::audio_extract::draft::tests::media(),
+        crate::test_fixtures::audio_extract::media(),
     );
     let second = insert_queue_draft(
         &mut app,
         &directory,
         "audio-second",
         Operation::AudioExtract,
-        crate::audio_extract::draft::tests::media(),
+        crate::test_fixtures::audio_extract::media(),
     );
     for id in [first, second] {
         let editor = app.queue.entry_editor_mut(id).unwrap();
-        editor.audio_extract.clear_stream_selection(&editor.media);
+        editor.audio_extract.set_output_filename_stem("".into());
     }
     let incompatible = insert_queue_draft(
         &mut app,
         &directory,
         "video-only",
         Operation::AudioExtract,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     let single = insert_queue_draft(
         &mut app,
         &directory,
         "single-remux",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     app.show_queue(ShellOrigin::NoSource);
 
@@ -122,7 +120,8 @@ fn queue_bulk_groups_only_multiple_compatible_editable_entries() {
 
 #[test]
 fn queue_bulk_edit_preserves_per_file_overrides_and_excludes_later_imports() {
-    use crate::{app::ShellOrigin, audio_mix::model::OutputContainer};
+    use crate::app::ShellOrigin;
+    use ::media::audio_mix::model::OutputContainer;
 
     let (directory, _) = temp_file("queue-bulk-preserve");
     let exports = directory.join("exports");
@@ -133,21 +132,21 @@ fn queue_bulk_edit_preserves_per_file_overrides_and_excludes_later_imports() {
         &directory,
         "first",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     let second = insert_queue_draft(
         &mut app,
         &directory,
         "second",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     let customized = insert_queue_draft(
         &mut app,
         &directory,
         "customized",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     for id in [first, second] {
         app.queue
@@ -177,12 +176,12 @@ fn queue_bulk_edit_preserves_per_file_overrides_and_excludes_later_imports() {
         &directory,
         "later",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     let session = app.shared_defaults_editor().unwrap().session_id;
     assert!(app.shared_defaults_editor_mut(session + 1).is_none());
     let shared = app.shared_defaults_editor_mut(session).unwrap();
-    shared.mix_track_policy = crate::audio_mix::model::TrackPolicy::First;
+    shared.mix_track_policy = ::media::audio_mix::model::TrackPolicy::First;
     shared
         .audio_mix
         .set_container(&shared.media, OutputContainer::Mkv);
@@ -194,7 +193,7 @@ fn queue_bulk_edit_preserves_per_file_overrides_and_excludes_later_imports() {
         assert_eq!(editor.audio_mix.container(), OutputContainer::Mkv);
         assert_eq!(
             editor.mix_track_policy,
-            crate::audio_mix::model::TrackPolicy::First
+            ::media::audio_mix::model::TrackPolicy::First
         );
         assert_eq!(editor.audio_mix.output_directory(), exports);
         assert!(
@@ -227,7 +226,8 @@ fn queue_bulk_edit_preserves_per_file_overrides_and_excludes_later_imports() {
 
 #[test]
 fn queue_bulk_override_replacement_requires_confirmation_and_clears_only_that_operation() {
-    use crate::{app::ShellOrigin, audio_mix::model::OutputContainer};
+    use crate::app::ShellOrigin;
+    use ::media::audio_mix::model::OutputContainer;
 
     let (directory, _) = temp_file("queue-bulk-replace");
     let mut app = app();
@@ -236,14 +236,14 @@ fn queue_bulk_override_replacement_requires_confirmation_and_clears_only_that_op
         &directory,
         "first",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     let customized = insert_queue_draft(
         &mut app,
         &directory,
         "customized",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     app.source_entry = Some(customized);
     app.show_workspace(Operation::AudioMix);
@@ -298,14 +298,14 @@ fn queue_bulk_cancel_requires_discard_and_leaves_drafts_unmodified() {
         &directory,
         "first",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     let second = insert_queue_draft(
         &mut app,
         &directory,
         "second",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     app.show_queue(ShellOrigin::NoSource);
     let original = app.queue.entry_editor(first).unwrap().remux.container();
@@ -348,14 +348,14 @@ fn queue_bulk_apply_validates_the_whole_snapshot_before_mutating_any_entry() {
         &directory,
         "first",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     let second = insert_queue_draft(
         &mut app,
         &directory,
         "second",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     app.show_queue(ShellOrigin::NoSource);
     let original = app.queue.entry_editor(first).unwrap().remux.container();
@@ -391,14 +391,14 @@ fn queue_bulk_edit_withdraws_waiting_jobs_as_one_captured_set() {
         &directory,
         "first",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     let second = insert_queue_draft(
         &mut app,
         &directory,
         "second",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     let admitted = app
         .queue
@@ -424,8 +424,8 @@ fn queue_bulk_per_file_overrides_are_scoped_to_the_active_operation() {
     use crate::app::ShellOrigin;
 
     let (directory, _) = temp_file("queue-bulk-operation-overrides");
-    let mut media = crate::audio_mix::draft::tests::media();
-    media.streams = crate::remux::draft::tests::media().streams;
+    let mut media = crate::test_fixtures::audio_mix::media();
+    media.streams = crate::test_fixtures::remux::media().streams;
     let mut app = app();
     let first = insert_queue_draft(
         &mut app,
@@ -469,14 +469,14 @@ fn queue_bulk_reverting_shared_settings_does_not_require_discard_confirmation() 
         &directory,
         "first",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     insert_queue_draft(
         &mut app,
         &directory,
         "second",
         Operation::Remux,
-        crate::remux::draft::tests::media(),
+        crate::test_fixtures::remux::media(),
     );
     app.show_queue(ShellOrigin::NoSource);
     let original = app.settings.operations.remux.container;
@@ -506,7 +506,7 @@ fn queue_duplicate_copies_only_the_source_entry_operation_overrides() {
         &directory,
         "original",
         Operation::AudioMix,
-        crate::audio_mix::draft::tests::media(),
+        crate::test_fixtures::audio_mix::media(),
     );
     app.source_entry = Some(original);
     app.show_workspace(Operation::AudioMix);

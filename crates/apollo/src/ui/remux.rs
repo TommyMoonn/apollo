@@ -1,4 +1,4 @@
-use crate::{
+use ::media::{
     media::{
         container::MediaContainer,
         model::{MediaFile, StreamKind},
@@ -129,7 +129,7 @@ pub(super) fn container_label(container: MediaContainer) -> &'static str {
 #[cfg(test)]
 mod tests {
 
-    use crate::{
+    use ::media::{
         media::{
             container::MediaContainer,
             model::{MediaStream, StreamKind},
@@ -139,7 +139,13 @@ mod tests {
 
     use super::{RemuxPresentation, remux_ready_feedback};
 
-    use crate::remux::draft::tests::media_with_streams;
+    fn media_with_streams(
+        streams: Vec<::media::media::model::MediaStream>,
+    ) -> ::media::media::model::MediaFile {
+        let mut media = crate::test_fixtures::remux::media();
+        media.streams = streams;
+        media
+    }
 
     #[test]
     fn incompatible_mp4_feedback_is_visible_before_execution() {

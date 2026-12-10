@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use apollo::media::{
+use ::media::media::{
     probe::{MediaProbeError, probe_media},
     process::{MediaProcess, MediaProcessCommand, MediaProcessStartError},
     tools::{
@@ -40,7 +40,7 @@ fn discovery_subprocess() {
             let capabilities = cached_video_encoder_capabilities(&tools.ffmpeg);
             println!("Resolved {}: {capabilities:?}", tools.ffmpeg.display());
             if env::var_os("APOLLO_TEST_REQUIRE_NVENC").is_some() {
-                use apollo::media::tools::VideoEncoderCapability;
+                use ::media::media::tools::VideoEncoderCapability;
                 assert_eq!(capabilities.h264_nvenc, VideoEncoderCapability::Available);
                 assert_eq!(capabilities.h265_nvenc, VideoEncoderCapability::Available);
             }

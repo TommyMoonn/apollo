@@ -1,5 +1,5 @@
-use crate::upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities};
-use crate::{
+use ::media::upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities};
+use ::media::{
     media::{model::MediaFile, tools::VideoEncoderCapability},
     upscale::model::{
         CpuQuality, NvencQuality, UpscaleTarget, VideoCodec, VideoEncoderBackend,
@@ -34,7 +34,7 @@ pub(super) fn sizing_preview(
     target: UpscaleTarget,
     input_error: Option<&str>,
 ) -> ([String; 3], Option<String>) {
-    use crate::upscale::{
+    use ::media::upscale::{
         draft::source_dimensions,
         sizing::{calculate_output_dimensions, resolve_target_boundary},
     };
@@ -81,7 +81,7 @@ pub(super) fn sizing_preview(
 pub(super) enum EncodingState {
     Checking,
     Unavailable(String),
-    Ready(crate::upscale::model::ResolvedVideoEncoder),
+    Ready(::media::upscale::model::ResolvedVideoEncoder),
 }
 
 #[cfg(any(windows, test))]
@@ -118,7 +118,7 @@ pub(super) fn encoding_format_error(
     selection: VideoEncoderSelection,
     state: &EncodingState,
 ) -> Option<String> {
-    use crate::upscale::validation::resolve_output_pixel_format;
+    use ::media::upscale::validation::resolve_output_pixel_format;
     let format = &media.video_streams.first()?.format;
     let check = |backend| resolve_output_pixel_format(format, codec, backend).err();
     let error = match state {
@@ -140,7 +140,7 @@ pub(super) fn recommended_encoder(
     codec: VideoCodec,
     capabilities: UpscaleEncoderCapabilities<'_>,
 ) -> Option<&'static str> {
-    use crate::upscale::validation::resolve_output_pixel_format;
+    use ::media::upscale::validation::resolve_output_pixel_format;
 
     let backend = quality_backend(VideoEncoderSelection::Auto, codec, capabilities)?;
     let format = &media.video_streams.first()?.format;
@@ -156,8 +156,8 @@ pub(super) fn recommended_encoder(
 pub(super) fn parse_quality(
     backend: VideoEncoderBackend,
     text: &str,
-) -> Option<crate::upscale::model::EncoderQuality> {
-    use crate::upscale::model::EncoderQuality;
+) -> Option<::media::upscale::model::EncoderQuality> {
+    use ::media::upscale::model::EncoderQuality;
     let value = text.trim().parse::<u8>().ok()?;
     match backend {
         VideoEncoderBackend::Cpu => CpuQuality::new(value).map(EncoderQuality::Cpu),
@@ -233,19 +233,19 @@ pub(super) fn codec_label(codec: VideoCodec) -> &'static str {
 mod tests {
     use std::ffi::OsString;
 
-    use crate::{
+    use ::media::{
         media::tools::VideoEncoderCapability,
         upscale::model::{VideoCodec, VideoEncoderBackend, VideoEncoderSelection},
     };
 
     use super::{UpscaleDraft, UpscaleEncoderCapabilities, quality_backend};
 
-    use crate::upscale::draft::tests::{capabilities, media};
+    use crate::test_fixtures::upscale::{capabilities, media};
 
     #[test]
     fn encoding_preview_resolves_selected_codec_without_fallback_for_explicit_nvenc() {
         use super::{EncodingState, encoding_format_error, encoding_state, parse_quality};
-        use crate::upscale::model::{CpuQuality, EncoderQuality, NvencQuality};
+        use ::media::upscale::model::{CpuQuality, EncoderQuality, NvencQuality};
         let mut source = media(Some(1920), Some(1080));
         let mut draft = UpscaleDraft::new(&source);
         let checking = UpscaleEncoderCapabilities::Checking;
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn preview_distinguishes_boundary_and_actual_output_and_blocks_invalid_text() {
         use super::sizing_preview;
-        use crate::upscale::model::UpscaleTarget;
+        use ::media::upscale::model::UpscaleTarget;
         let source = media(Some(2560), Some(1080));
         let (values, error) = sizing_preview(&source, UpscaleTarget::Uhd4k, None);
         assert_eq!(

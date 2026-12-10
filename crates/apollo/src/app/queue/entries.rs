@@ -1,12 +1,14 @@
 //! Pre-admission entries, separate from executable scheduler requests.
 use super::{Operation, OperationEditorState, QueueWorkflow};
 use crate::{
+    queue::{BatchEnqueueError, JobId, MediaQueue, QueuedOperation},
+    settings::operations::OperationDefaults,
+};
+use ::media::{
     media::{
         batch::BatchInspectedMedia, intake::SourceIdentity, model::MediaFile,
         output::require_vacant_destination,
     },
-    queue::{BatchEnqueueError, JobId, MediaQueue, QueuedOperation},
-    settings::operations::OperationDefaults,
     upscale::draft::UpscaleEncoderCapabilities,
 };
 use std::path::PathBuf;
@@ -768,7 +770,7 @@ pub(super) fn validate_waiting_jobs(
             }
             MediaQueue::validate_admission(job.source_identity(), job.media(), &operation)
                 .map_err(|error| error.to_string())?;
-            if job.collision_policy() == crate::media::output::OutputCollisionPolicy::Exact {
+            if job.collision_policy() == ::media::media::output::OutputCollisionPolicy::Exact {
                 require_vacant_destination(operation.output())
                     .map_err(|error| error.to_string())?;
             }

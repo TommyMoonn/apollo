@@ -1,5 +1,5 @@
 //! Queue-backed source selection and replacement.
-use crate::media::model::MediaFile;
+use ::media::media::model::MediaFile;
 #[cfg(windows)]
 use std::path::Path;
 #[derive(Clone, Copy)]
@@ -36,7 +36,7 @@ impl super::Application {
     #[cfg(test)]
     pub(crate) fn open_test_source(
         &mut self,
-        identity: crate::media::intake::SourceIdentity,
+        identity: ::media::media::intake::SourceIdentity,
         media: MediaFile,
         operation: super::Operation,
     ) -> super::queue::entries::QueueEntryId {

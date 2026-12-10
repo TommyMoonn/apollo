@@ -5,7 +5,7 @@ use super::{
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     number::NumberSpec,
 };
-use crate::audio_mix::model::TrackGain;
+use ::media::audio_mix::model::TrackGain;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId, InspectorElementId,

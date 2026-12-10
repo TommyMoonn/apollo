@@ -29,7 +29,6 @@ use crate::app::{
     discovery::MediaToolsState,
     queue::{QueueConfirmation, QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId},
 };
-use crate::media::container::MediaContainer;
 use crate::progress_wake::MediaProgressWakeOwner;
 use crate::queue::JobId;
 use crate::settings::shortcuts::Command;
@@ -42,6 +41,7 @@ use crate::{
     native::{self, WindowOwner},
     settings::{self, AppSettings, ReduceMotion, ThemePreference, window::RememberedWindow},
 };
+use ::media::media::container::MediaContainer;
 
 use super::{
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
@@ -152,9 +152,9 @@ fn queue_progress_state(
     }
 }
 
-const FRAME_FORMATS: [crate::frame_capture::model::FrameCaptureFormat; 2] = [
-    crate::frame_capture::model::FrameCaptureFormat::Png,
-    crate::frame_capture::model::FrameCaptureFormat::Jpeg,
+const FRAME_FORMATS: [::media::frame_capture::model::FrameCaptureFormat; 2] = [
+    ::media::frame_capture::model::FrameCaptureFormat::Png,
+    ::media::frame_capture::model::FrameCaptureFormat::Jpeg,
 ];
 
 const REMUX_FORMATS: [MediaContainer; 2] = [MediaContainer::Mp4, MediaContainer::Matroska];
@@ -212,8 +212,8 @@ struct UpscaleEncodingControls {
 }
 struct UpscaleQualityControl {
     session: u64,
-    codec: crate::upscale::model::VideoCodec,
-    backend: crate::upscale::model::VideoEncoderBackend,
+    codec: ::media::upscale::model::VideoCodec,
+    backend: ::media::upscale::model::VideoEncoderBackend,
     value: String,
     input: gpui::Entity<super::text_input::TextInput>,
     _subscription: gpui::Subscription,
@@ -1606,7 +1606,7 @@ impl ApolloRoot {
                                 if root.core.edit_audio_mix(
                                     session,
                                     MixerAction::Targets(
-                                        crate::audio_mix::model::LoudnessTargets::from_tenths(
+                                        ::media::audio_mix::model::LoudnessTargets::from_tenths(
                                             values[0], values[1], values[2],
                                         ),
                                     ),
@@ -1991,7 +1991,7 @@ impl ApolloRoot {
             text_input::{Changed, TextInput},
             upscale::{PRESET_TARGETS, parse_custom_dimensions, sizing_preview, target_label},
         };
-        use crate::upscale::model::UpscaleTarget;
+        use ::media::upscale::model::UpscaleTarget;
         let Some((session, media, draft)) = self.core.upscale_context() else {
             return (
                 components::inline_message("The source is no longer available.", palette),
@@ -2128,7 +2128,7 @@ impl ApolloRoot {
         let ([source, boundary, output], message) = if shared {
             let (width, height) = target.boundary();
             let error = text_error.map(str::to_owned).or_else(|| {
-                crate::upscale::sizing::validate_target_boundary(target)
+                ::media::upscale::sizing::validate_target_boundary(target)
                     .err()
                     .map(|error| error.to_string())
             });
@@ -2198,7 +2198,7 @@ impl ApolloRoot {
                 recommended_encoder,
             },
         };
-        use crate::upscale::model::{EncoderQuality, VideoCodec, VideoEncoderSelection};
+        use ::media::upscale::model::{EncoderQuality, VideoCodec, VideoEncoderSelection};
         let Some((session, media, draft)) = self.core.upscale_context() else {
             return (div(), false);
         };
@@ -2502,12 +2502,10 @@ impl ApolloRoot {
             frame_position::{Scrubbed, Scrubber},
             text_input::{Changed, Settled, TextInput},
         };
-        use crate::{
-            app::frame_capture::PositionSettle,
-            frame_capture::{
-                frame_index::{FrameDirection, FrameStep},
-                model::FramePosition,
-            },
+        use crate::app::frame_capture::PositionSettle;
+        use ::media::frame_capture::{
+            frame_index::{FrameDirection, FrameStep},
+            model::FramePosition,
         };
         let Some((media, editor)) = self.core.frame_context() else {
             return div();
@@ -2534,8 +2532,8 @@ impl ApolloRoot {
             None
         } else {
             Some(
-                match text.parse::<crate::frame_capture::model::FrameTimestamp>() {
-                    Ok(timestamp) => crate::frame_capture::validation::validate_frame_position(
+                match text.parse::<::media::frame_capture::model::FrameTimestamp>() {
+                    Ok(timestamp) => ::media::frame_capture::validation::validate_frame_position(
                         FramePosition::from(timestamp),
                         duration,
                     )
@@ -3047,10 +3045,10 @@ impl ApolloRoot {
     fn frame_step_matches(
         &self,
         session: u64,
-        expected: crate::frame_capture::frame_index::FrameStep,
+        expected: ::media::frame_capture::frame_index::FrameStep,
         cx: &App,
     ) -> bool {
-        use crate::frame_capture::frame_index::FrameStep;
+        use ::media::frame_capture::frame_index::FrameStep;
         self.core.frame_context().is_some_and(|(_, editor)| {
             editor.session_id == session && editor.selection.step() == expected
         }) && self.frame_controls.as_ref().is_some_and(|controls| {
@@ -3124,9 +3122,9 @@ impl ApolloRoot {
                             root.core.edit_audio_mix(
                                 session,
                                 crate::app::audio_mix::MixerAction::Container(if change.0 == 0 {
-                                    crate::audio_mix::model::OutputContainer::Mp4
+                                    ::media::audio_mix::model::OutputContainer::Mp4
                                 } else {
-                                    crate::audio_mix::model::OutputContainer::Mkv
+                                    ::media::audio_mix::model::OutputContainer::Mkv
                                 }),
                             );
                         }
@@ -3351,7 +3349,7 @@ impl ApolloRoot {
         let enabled = self.can_navigate();
         let format_index = match operation {
             Operation::AudioMix => usize::from(
-                edit.audio_mix.container() == crate::audio_mix::model::OutputContainer::Mkv,
+                edit.audio_mix.container() == ::media::audio_mix::model::OutputContainer::Mkv,
             ),
             Operation::Remux => usize::from(edit.remux.container() == MediaContainer::Matroska),
             Operation::AudioExtract => super::audio_extract::FORMATS
@@ -3478,12 +3476,12 @@ impl ApolloRoot {
                     .input
                     .update(cx, |input, _| input.sync(&timestamp, enabled, palette));
                 let feedback =
-                    match timestamp.parse::<crate::frame_capture::model::FrameTimestamp>() {
-                        Ok(value) => {
-                            crate::frame_capture::validation::validate_frame_timestamp(value, None)
-                                .err()
-                                .map(|error| error.to_string())
-                        }
+                    match timestamp.parse::<::media::frame_capture::model::FrameTimestamp>() {
+                        Ok(value) => ::media::frame_capture::validation::validate_frame_timestamp(
+                            value, None,
+                        )
+                        .err()
+                        .map(|error| error.to_string()),
                         Err(error) => Some(error.to_string()),
                     };
                 body = body
@@ -3624,7 +3622,7 @@ impl ApolloRoot {
                 });
                 (
                     session,
-                    usize::from(draft.container() == crate::audio_mix::model::OutputContainer::Mkv),
+                    usize::from(draft.container() == ::media::audio_mix::model::OutputContainer::Mkv),
                     draft.output_directory().to_path_buf(),
                     draft.output_filename_stem().to_string_lossy().into_owned(),
                     draft.output_filename_stem().to_str().is_some(),
@@ -3636,9 +3634,9 @@ impl ApolloRoot {
                     super::audio_extract::ready_feedback(&error)
                         .map(str::to_owned)
                         .unwrap_or_else(|| match error {
-                            crate::audio_extract::draft::AudioExtractReadyError::Request(error) => error.to_string(),
-                            crate::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => super::audio_extract::NO_AUDIO_FEEDBACK.to_owned(),
-                            crate::audio_extract::draft::AudioExtractReadyError::TrackRequired => "Select one audio track.".to_owned(),
+                            ::media::audio_extract::draft::AudioExtractReadyError::Request(error) => error.to_string(),
+                            ::media::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => super::audio_extract::NO_AUDIO_FEEDBACK.to_owned(),
+                            ::media::audio_extract::draft::AudioExtractReadyError::TrackRequired => "Select one audio track.".to_owned(),
                         })
                 });
                 let format = super::audio_extract::FORMATS.iter().position(|format| *format == draft.format()).expect("supported format");
@@ -3655,7 +3653,7 @@ impl ApolloRoot {
                 let feedback = self.core.discovery.upscale_capabilities()
                     .and_then(|capabilities| draft.ready_validation(media, capabilities))
                     .and_then(Result::err)
-                    .filter(|error| matches!(error, crate::upscale::validation::UpscaleValidationError::Output(_)))
+                    .filter(|error| matches!(error, ::media::upscale::validation::UpscaleValidationError::Output(_)))
                     .map(|error| error.to_string());
                 (
                     session,
@@ -3667,7 +3665,7 @@ impl ApolloRoot {
                 )
             }),
             Operation::FrameCapture => self.core.frame_context().map(|(media, editor)| {
-                use crate::frame_capture::draft::FrameCaptureReadyError;
+                use ::media::frame_capture::draft::FrameCaptureReadyError;
                 let feedback = editor.selection.validation(media).err().map(|error| match error {
                     FrameCaptureReadyError::Timestamp(error) => error.to_string(),
                     FrameCaptureReadyError::Request(error) => error.to_string(),
@@ -3698,7 +3696,7 @@ impl ApolloRoot {
         let valid = feedback.is_none() && upscale_ready;
         let extract = operation == Operation::AudioExtract;
         let extract_extensions = super::audio_extract::FORMATS
-            .map(crate::audio_extract::model::AudioExtractFormat::extension);
+            .map(::media::audio_extract::model::AudioExtractFormat::extension);
         let video_extensions = REMUX_FORMATS.map(MediaContainer::extension);
         let extensions: &[&str] = if extract {
             &extract_extensions
@@ -3937,7 +3935,7 @@ impl ApolloRoot {
                             let wake = root.wake.clone();
                             root.core.start_frame_copy(
                                 session,
-                                crate::media::process::MediaProcessWake::new(move |_| {
+                                ::media::media::process::MediaProcessWake::new(move |_| {
                                     background::notify(&wake)
                                 }),
                             );
@@ -4799,7 +4797,7 @@ impl ApolloRoot {
                             }
                         })));
                 }
-                let error = crate::media::error::MediaError::from_tools_error(error);
+                let error = ::media::media::error::MediaError::from_tools_error(error);
                 components::centered_state(
                     components::StateIcon::Error,
                     "Media tools unavailable",
@@ -5957,10 +5955,8 @@ pub fn run() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        media::tools::{MediaTools, MediaToolsError},
-        queue::QueueRunState,
-    };
+    use crate::queue::QueueRunState;
+    use ::media::media::tools::{MediaTools, MediaToolsError};
     use std::{sync::mpsc, time::Duration};
 
     #[test]
