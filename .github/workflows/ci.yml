@@ -52,7 +52,7 @@ jobs:
           Write-Host "Runner: $env:RUNNER_OS $env:RUNNER_ARCH ($env:ImageVersion)"
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
   lint:
     name: Rust Clippy
@@ -98,7 +98,7 @@ jobs:
           cache-bin: 'false'
 
       - name: Lint
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   test-build:
     name: Rust tests and build
@@ -144,10 +144,10 @@ jobs:
           cache-bin: 'false'
 
       - name: Test Rust
-        run: cargo test --locked --all-targets
+        run: cargo test --locked --workspace --all-targets
 
       - name: Build application
-        run: cargo build --locked
+        run: cargo build --locked -p apollo
 
   release-metadata:
     name: Release metadata

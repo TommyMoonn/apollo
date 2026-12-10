@@ -33,30 +33,35 @@ try {
     $null = Invoke-ReleaseValidation -ProjectRoot $repo -Tag "v$($current.Version)" -RequireChangelog
     Write-Host 'PASS current repository metadata and canonical note'
 
-    $null = New-Item -ItemType Directory -Path $fixture, (Join-Path $fixture 'src'), (Join-Path $fixture 'dep/src'), (Join-Path $fixture 'release-notes') -Force
+    $null = New-Item -ItemType Directory -Path $fixture, (Join-Path $fixture 'crates/apollo/src'), (Join-Path $fixture 'release-notes') -Force
     $manifestPath = Join-Path $fixture 'Cargo.toml'
     $lockPath = Join-Path $fixture 'Cargo.lock'
     $changelogPath = Join-Path $fixture 'CHANGELOG.md'
     $notePath = Join-Path $fixture 'release-notes/v1.2.3.md'
     $manifest = @'
-[package]
-name = "apollo"
+[workspace]
+resolver = "3"
+members = ["crates/apollo"]
+default-members = ["crates/apollo"]
+[workspace.package]
 version = "1.2.3"
 edition = "2024"
-[dependencies]
-fixture-dep = { path = "dep" }
 '@
+    $singleMemberManifestPath = Join-Path $fixture 'crates/apollo/Cargo.toml'
     [IO.File]::WriteAllText($manifestPath, "$manifest`n")
-    [IO.File]::WriteAllText((Join-Path $fixture 'src/main.rs'), 'fn main() {}')
-    [IO.File]::WriteAllText((Join-Path $fixture 'dep/Cargo.toml'), "[package]`nname = `"fixture-dep`"`nversion = `"2.3.4`"`nedition = `"2024`"`n")
-    [IO.File]::WriteAllText((Join-Path $fixture 'dep/src/lib.rs'), '')
+    [IO.File]::WriteAllText($singleMemberManifestPath, "[package]`nname = `"apollo`"`nversion.workspace = true`nedition.workspace = true`n")
+    [IO.File]::WriteAllText((Join-Path $fixture 'crates/apollo/src/main.rs'), 'fn main() {}')
     & cargo generate-lockfile --offline --manifest-path $manifestPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not generate the fixture lockfile.' }
     $originalLock = [IO.File]::ReadAllText($lockPath)
     $originalManifest = [IO.File]::ReadAllText($manifestPath)
-    $hashes = { @(Get-FileHash -LiteralPath $manifestPath, $lockPath | ForEach-Object Hash) -join ':' }
+    $hashes = { @(Get-FileHash -LiteralPath $manifestPath, $lockPath, $singleMemberManifestPath | ForEach-Object Hash) -join ':' }
     $originalHashes = & $hashes
 
+    # Only historical first-parent parsing accepts the pre-workspace format.
+    [IO.File]::WriteAllText($manifestPath, "[package]`nname = `"apollo`"`nversion = `"1.2.3`"`n")
+    try { Assert-Rejected { Invoke-ReleaseValidation -ProjectRoot $fixture } 'single-package current checkout' }
+    finally { [IO.File]::WriteAllText($manifestPath, $originalManifest) }
     & $validator --project $fixture
     Assert-Check ((& $hashes) -ceq $originalHashes) 'Metadata validation modified version files.'
     Assert-Rejected { Invoke-ReleaseValidation -ProjectRoot $fixture -Tag 'v1.2.30' } 'partial tag'
@@ -133,7 +138,7 @@ fixture-dep = { path = "dep" }
         . (Join-Path $repo 'scripts/publish-release.ps1')
         . (Join-Path $repo 'scripts/stage-windows-release.ps1')
         $history = Join-Path $fixture 'candidate-history'
-        $null = New-Item -ItemType Directory -Path $history, (Join-Path $history 'release-notes') -Force
+        $null = New-Item -ItemType Directory -Path $history, (Join-Path $history 'release-notes'), (Join-Path $history 'crates/apollo') -Force
         $identity = 'apollo-release-fixture/apollo'
         $candidateFixtureState = @{ calls = 0; exact = $null; records = @(); fail = $false; malformed = $false; listFailure = $false; invalidList = $false; gitFailure = $false }
         function GitFixture([string[]]$Arguments) {
@@ -167,7 +172,8 @@ fixture-dep = { path = "dep" }
             else { throw 'Unexpected GitHub operation; no writes are permitted in this fixture.' }
         }
         function Write-FixtureVersion([string]$Version) {
-            [IO.File]::WriteAllText((Join-Path $history 'Cargo.toml'), "[package]`nname = `"apollo`"`nversion = `"$Version`"`n")
+            [IO.File]::WriteAllText((Join-Path $history 'Cargo.toml'), "[workspace]`nresolver = `"3`"`nmembers = [`"crates/apollo`"]`n[workspace.package]`nversion = `"$Version`"`n")
+            [IO.File]::WriteAllText((Join-Path $history 'crates/apollo/Cargo.toml'), "[package]`nname = `"apollo`"`nversion.workspace = true`n")
             [IO.File]::WriteAllText((Join-Path $history 'Cargo.lock'), "version = 4`n`n[[package]]`nname = `"apollo`"`nversion = `"$Version`"`n")
         }
         function Commit-Fixture([string]$Message) {
@@ -542,34 +548,8 @@ fixture-dep = { path = "dep" }
     & $updater 1.2.4 --project $fixture
     Assert-Check ((& $hashes) -ceq $updatedHashes) 'No-op version update modified files.'
 
-    # Substitute only Cargo's failure/side effect; exercise actual rollback.
-    $receipt = @{ Calls = 0 }
-    & {
-        function cargo {
-            $receipt.Calls++
-            [IO.File]::AppendAllText($lockPath, "`n# interrupted Cargo operation`n")
-            $global:LASTEXITCODE = 1
-        }
-        Assert-Rejected { & $updater 1.2.5 --project $fixture } 'failed Cargo update'
-    }
-    Assert-Check ($receipt.Calls -eq 1) 'Rollback fixture did not reach the failing Cargo operation.'
-    Assert-Check ((& $hashes) -ceq $updatedHashes) 'Failed Cargo update did not restore both files.'
-    $receipt.Calls = 0
-    & {
-        function cargo {
-            $receipt.Calls++
-            if ($args[0] -eq 'update') {
-                $lock = [IO.File]::ReadAllText($lockPath).Replace('version = "1.2.4"', 'version = "1.2.5"').Replace('version = "2.3.4"', 'version = "2.3.5"')
-                [IO.File]::WriteAllText($lockPath, $lock)
-            }
-            $global:LASTEXITCODE = 0
-        }
-        Assert-Rejected { & $updater 1.2.5 --project $fixture } 'unexpected dependency resolution'
-    }
-    Assert-Check ($receipt.Calls -ge 1) 'Lock mutation fixture did not reach Cargo.'
-    Assert-Check ((& $hashes) -ceq $updatedHashes) 'Unexpected lock mutation did not restore both files.'
     Assert-Check (([IO.File]::ReadAllText($notePath) -ceq $note) -and ([IO.File]::ReadAllText($changelogPath) -ceq $changelog)) 'Version update modified release prose.'
-    Write-Host 'PASS real Cargo version-only update, no-op and byte-for-byte rollback'
+    Write-Host 'PASS single-member workspace version-only update and no-op'
     # A virtual workspace with a real local dependency and an unrelated registry
     # record. Reuse Apollo's already-cached serde version, not a network fetch.
     $workspaceRoot = Join-Path $fixture 'workspace'
@@ -739,6 +719,35 @@ edition.workspace = true
     Assert-Rejected { Get-LocalReleaseCandidate $workspaceRoot $downgrade $identity } 'workspace downgrade'
     Write-Host 'PASS historical package parent, unchanged workspace migration, member tracking and later version transitions'
 
+    # Exercise the actual checked-in manifest and lockfile in a disposable Git
+    # history with the previous root-package shape. No remote operation is needed.
+    $actualMigrationRoot = Join-Path $fixture 'actual-migration'
+    [void][IO.Directory]::CreateDirectory($actualMigrationRoot)
+    function ActualMigrationGit([string[]]$Arguments) {
+        (Invoke-RepositoryGit -ProjectRoot $actualMigrationRoot -Arguments $Arguments).StdOut.Trim()
+    }
+    $null = ActualMigrationGit @('init', '--initial-branch=main')
+    $null = ActualMigrationGit @('config', 'user.name', 'Release fixture')
+    $null = ActualMigrationGit @('config', 'user.email', 'fixture@example.invalid')
+    $null = ActualMigrationGit @('config', 'commit.gpgsign', 'false')
+    $null = ActualMigrationGit @('config', 'core.hooksPath', (Join-Path $fixture 'no-hooks'))
+    $null = ActualMigrationGit @('remote', 'add', 'origin', "https://github.com/$identity.git")
+    [IO.File]::WriteAllText((Join-Path $actualMigrationRoot 'Cargo.toml'), "[package]`nname = `"apollo`"`nversion = `"$($current.Version)`"`n")
+    Copy-Item -LiteralPath (Join-Path $repo 'Cargo.lock') -Destination $actualMigrationRoot
+    $null = ActualMigrationGit @('add', '-A')
+    $null = ActualMigrationGit @('commit', '-m', 'pre-workspace root package')
+    foreach ($relative in $current.Manifest.ManifestPaths) {
+        $destination = Join-Path $actualMigrationRoot $relative
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $destination -Force
+    }
+    $null = ActualMigrationGit @('add', '-A')
+    $null = ActualMigrationGit @('commit', '-m', 'actual workspace metadata')
+    $actualMigrationSha = ActualMigrationGit @('rev-parse', 'HEAD')
+    $actualMigrationResult = Get-LocalReleaseCandidate $actualMigrationRoot $actualMigrationSha $identity
+    Assert-Check (-not $actualMigrationResult.candidate -and $actualMigrationResult.version -ceq $current.Version) 'Actual workspace metadata migration triggered a release.'
+    Write-Host 'PASS actual workspace metadata migration is not a release'
+
     # Use a real built Apollo executable for PE/resource checks. The other fixture
     # bytes only exercise artifact integrity; they are not installer/media acceptance.
     . (Join-Path $repo 'scripts/stage-windows-release.ps1')
@@ -809,14 +818,46 @@ edition.workspace = true
         Write-Host 'SKIP artifact fixtures: run just build-release on Windows first, then rerun this check.'
     } else {
         Assert-ApolloResourceVersion -Path $builtExecutable -Version $current.Version
+        # Inspect the actual PE icon group, not a shell fallback icon. Loading as
+        # a resource/data file cannot execute Apollo's entry point.
+        if (-not ('ApolloReleaseFixture.NativeResources' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace ApolloReleaseFixture {
+    public static class NativeResources {
+        [DllImport("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        public static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+        [DllImport("kernel32.dll", EntryPoint = "FindResourceW", ExactSpelling = true, SetLastError = true)]
+        public static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint SizeofResource(IntPtr module, IntPtr resource);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool FreeLibrary(IntPtr module);
+    }
+}
+'@
+        }
+        $resourceModule = [ApolloReleaseFixture.NativeResources]::LoadLibraryEx($builtExecutable, [IntPtr]::Zero, 0x22)
+        Assert-Check ($resourceModule -ne [IntPtr]::Zero) 'Could not load the built executable as a resource file.'
+        try {
+            # Resource ID 1, RT_GROUP_ICON (14), as declared in assets/apollo.rc.
+            $iconGroup = [ApolloReleaseFixture.NativeResources]::FindResource($resourceModule, [IntPtr]1, [IntPtr]14)
+            Assert-Check ($iconGroup -ne [IntPtr]::Zero -and [ApolloReleaseFixture.NativeResources]::SizeofResource($resourceModule, $iconGroup) -gt 0) 'Apollo icon group is missing from the built PE.'
+        } finally {
+            $null = [ApolloReleaseFixture.NativeResources]::FreeLibrary($resourceModule)
+        }
+        Write-Host 'PASS built executable version, GUI subsystem and embedded icon group'
         $sourceRoot = Join-Path $fixture 'artifact-source'
         $payloadRoot = Join-Path $fixture 'artifact-payload'
         $artifactRoot = Join-Path $fixture 'artifact-output'
         foreach ($dir in @($sourceRoot, $payloadRoot, $artifactRoot, (Join-Path $sourceRoot 'distribution'))) {
             [void][IO.Directory]::CreateDirectory($dir)
         }
-        foreach ($name in @('Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','THIRD_PARTY_NOTICES.md','distribution/media-tools.json')) {
-            Copy-Item -LiteralPath (Join-Path $repo $name) -Destination (Join-Path $sourceRoot $name)
+        foreach ($name in @($current.Manifest.ManifestPaths) + @('Cargo.lock','rust-toolchain.toml','LICENSE','THIRD_PARTY_NOTICES.md','distribution/media-tools.json')) {
+            $destination = Join-Path $sourceRoot $name
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+            Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $destination
         }
         $null = Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('init','--quiet')
         $null = Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('add','--all')

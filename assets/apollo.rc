@@ -13,7 +13,7 @@
 #error APOLLO_VERSION_STRING must be defined by build.rs
 #endif
 
-1 ICON "assets/apollo.ico"
+1 ICON "apollo.ico"
 
 1 VERSIONINFO
 FILEVERSION APOLLO_VERSION_MAJOR,APOLLO_VERSION_MINOR,APOLLO_VERSION_PATCH,0

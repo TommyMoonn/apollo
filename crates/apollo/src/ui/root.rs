@@ -5794,8 +5794,20 @@ async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
         let fonts = cx.text_system();
         fonts
             .add_fonts(vec![
-                Cow::Borrowed(include_bytes!("../../assets/fonts/Geist-Variable.ttf").as_slice()),
-                Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf").as_slice()),
+                Cow::Borrowed(
+                    include_bytes!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets/fonts/Geist-Variable.ttf"
+                    ))
+                    .as_slice(),
+                ),
+                Cow::Borrowed(
+                    include_bytes!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../assets/fonts/FiraCode-Regular.ttf"
+                    ))
+                    .as_slice(),
+                ),
             ])
             .map_err(|error| format!("Could not register Apollo's fonts: {error:#}"))?;
         for (family, weight) in [

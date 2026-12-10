@@ -23,7 +23,7 @@ macro_rules! bundled_themes {
     ($(($family:literal, $variant:literal)),+ $(,)?) => {
         &[$((
             concat!($family, "-", $variant),
-            include_bytes!(concat!("../../../assets/themes/", $family, "/", $variant, ".json")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/", $family, "/", $variant, ".json")),
         )),+]
     };
 }

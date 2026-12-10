@@ -115,7 +115,7 @@ try {
         Write-CliDetail -Label 'Reports' -Value 'HTML and terminal summary'
 
         $manifest = Join-Path $repoRoot 'Cargo.toml'
-        $cargoArgs = @('--locked', '--manifest-path', $manifest, '--target', $target)
+        $cargoArgs = @('--locked', '--workspace', '--manifest-path', $manifest, '--target', $target)
         # The normal HTML invocation clears old coverage profiles before testing.
         # The report subcommand reuses the collected data without rerunning tests.
         & rustup run $toolchain cargo llvm-cov @cargoArgs --all-targets --html --output-dir $reportDir

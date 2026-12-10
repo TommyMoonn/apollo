@@ -6,11 +6,14 @@ use std::sync::mpsc;
 #[test]
 fn identical_requests_from_distinct_editors_cannot_cross_settle() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut first = FrameCaptureEditorState::new(1, Some(source.clone()), &media);
@@ -57,11 +60,14 @@ fn position_edits_debounce_settle_and_retire_across_source_navigation() {
         frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition},
     };
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
     let mut media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     media.duration = Some(std::time::Duration::from_millis(1000));
@@ -217,11 +223,14 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
         frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition},
     };
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let identity = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {
@@ -429,7 +438,10 @@ fn file_capture_admission_and_withdrawal_use_exact_position_not_retained_preview
     std::fs::write(&path, b"source fixture").unwrap();
     let media = crate::media::probe::parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {
@@ -556,11 +568,14 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
     };
     use std::{ffi::OsString, time::Duration};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let identity = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {
@@ -670,11 +685,14 @@ fn shutdown_retires_clipboard_work_and_drains_its_completion() {
         discovery::{MediaToolsDiscovery, MediaToolsState},
     };
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let identity = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {
@@ -716,11 +734,14 @@ fn clipboard_preflight_reports_missing_dimensions_without_launch() {
         discovery::{MediaToolsDiscovery, MediaToolsState},
     };
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let identity = SourceIdentity::read(&path).unwrap();
     let mut media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     media.video_streams[0].width = None;
@@ -756,11 +777,14 @@ fn clipboard_preflight_reports_missing_dimensions_without_launch() {
 fn frame_capture_long_jump_counts_exact_frames_across_cache_eviction() {
     use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp, ResolvedFramePosition};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
     let mut media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     media.duration = Some(std::time::Duration::from_secs(60));
@@ -834,7 +858,10 @@ fn playback_start_failure_retains_selection_and_preview() {
     let source = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {
@@ -884,11 +911,14 @@ fn paused_playback_reuses_decoded_frames_for_stepping_and_scrubbing() {
     };
     use crate::frame_capture::model::{FrameTimeBase, FrameTimestamp};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let source = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {
@@ -1236,11 +1266,14 @@ fn admitted_queue_entry_keeps_preview_interactions_but_rejects_frame_output_edit
     use crate::media::batch::BatchInspectedMedia;
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ffprobe/complete_inventory.json");
+        .join("../../tests/fixtures/ffprobe/complete_inventory.json");
     let identity = SourceIdentity::read(&path).unwrap();
     let media = parse_ffprobe_json(
         &path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap();
     let mut app = Application {

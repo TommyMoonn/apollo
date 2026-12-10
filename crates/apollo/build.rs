@@ -1,8 +1,15 @@
-use std::env;
+use std::{env, path::PathBuf};
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/apollo.rc");
-    println!("cargo:rerun-if-changed=assets/apollo.ico");
+    let assets =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"))
+            .join("../../assets");
+    let resource = assets.join("apollo.rc");
+    println!("cargo:rerun-if-changed={}", resource.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        assets.join("apollo.ico").display()
+    );
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let version =
@@ -26,8 +33,12 @@ fn main() {
             format!("APOLLO_VERSION_STRING=\"{version}\""),
         ];
 
-        embed_resource::compile("assets/apollo.rc", &macros)
-            .manifest_optional()
-            .expect("Apollo's Windows resources must compile");
+        // RC runs from the member directory. Supply the shared asset directory.
+        embed_resource::compile(
+            resource,
+            embed_resource::ParamsMacrosAndIncludeDirs(&macros, [&assets]),
+        )
+        .manifest_optional()
+        .expect("Apollo's Windows resources must compile");
     }
 }

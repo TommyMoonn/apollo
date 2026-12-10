@@ -4,7 +4,10 @@ use crate::media::{model::MediaFile, probe::parse_ffprobe_json};
 fn media() -> MediaFile {
     parse_ffprobe_json(
         Path::new("media/recording.mkv"),
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap()
 }

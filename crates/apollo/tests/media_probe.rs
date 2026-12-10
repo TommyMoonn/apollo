@@ -7,21 +7,61 @@ use apollo::media::{
 
 fn parse_fixture(name: &str) -> apollo::media::model::MediaFile {
     let json = match name {
-        "one_audio" => include_bytes!("fixtures/ffprobe/one_audio.json").as_slice(),
-        "multiple_audio" => include_bytes!("fixtures/ffprobe/multiple_audio.json").as_slice(),
-        "missing_title" => include_bytes!("fixtures/ffprobe/missing_title.json").as_slice(),
-        "missing_tags" => include_bytes!("fixtures/ffprobe/missing_tags.json").as_slice(),
-        "missing_language" => include_bytes!("fixtures/ffprobe/missing_language.json").as_slice(),
-        "missing_channel_layout" => {
-            include_bytes!("fixtures/ffprobe/missing_channel_layout.json").as_slice()
-        }
-        "video_no_audio" => include_bytes!("fixtures/ffprobe/video_no_audio.json").as_slice(),
-        "multiple_video" => include_bytes!("fixtures/ffprobe/multiple_video.json").as_slice(),
-        "complete_inventory" => {
-            include_bytes!("fixtures/ffprobe/complete_inventory.json").as_slice()
-        }
-        "unknown_codec" => include_bytes!("fixtures/ffprobe/unknown_codec.json").as_slice(),
-        "missing_duration" => include_bytes!("fixtures/ffprobe/missing_duration.json").as_slice(),
+        "one_audio" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/one_audio.json"
+        ))
+        .as_slice(),
+        "multiple_audio" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/multiple_audio.json"
+        ))
+        .as_slice(),
+        "missing_title" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/missing_title.json"
+        ))
+        .as_slice(),
+        "missing_tags" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/missing_tags.json"
+        ))
+        .as_slice(),
+        "missing_language" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/missing_language.json"
+        ))
+        .as_slice(),
+        "missing_channel_layout" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/missing_channel_layout.json"
+        ))
+        .as_slice(),
+        "video_no_audio" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/video_no_audio.json"
+        ))
+        .as_slice(),
+        "multiple_video" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/multiple_video.json"
+        ))
+        .as_slice(),
+        "complete_inventory" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        ))
+        .as_slice(),
+        "unknown_codec" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/unknown_codec.json"
+        ))
+        .as_slice(),
+        "missing_duration" => include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/missing_duration.json"
+        ))
+        .as_slice(),
         _ => panic!("unknown fixture: {name}"),
     };
 
@@ -33,7 +73,10 @@ fn parse_fixture(name: &str) -> apollo::media::model::MediaFile {
 fn pixel_depth_and_color_signaling_are_retained_without_fabricating_missing_values() {
     let media = parse_ffprobe_json(
         Path::new("color.mkv"),
-        include_bytes!("fixtures/ffprobe/video_color.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/video_color.json"
+        )),
     )
     .unwrap();
     let sdr = &media.video_streams[0].format;
@@ -206,7 +249,10 @@ fn unknown_codec_name_is_preserved_as_metadata() {
 fn malformed_json_returns_typed_error() {
     let error = parse_ffprobe_json(
         Path::new("input.mkv"),
-        include_bytes!("fixtures/ffprobe/malformed.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/malformed.json"
+        )),
     )
     .expect_err("malformed JSON must fail");
 

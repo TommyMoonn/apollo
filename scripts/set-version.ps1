@@ -88,15 +88,7 @@ try {
     [System.IO.File]::WriteAllText($manifestPath, $updatedManifest, [System.Text.UTF8Encoding]::new($hasBom))
 
     Write-CliStep -Message 'Refreshing local lock entries through Cargo'
-    if ($package.Schema -ceq 'workspace') {
-        Invoke-VersionCargo -CargoArguments @('update', '--workspace', '--manifest-path', $manifestPath)
-    }
-    else {
-        Invoke-VersionCargo -CargoArguments @(
-            'update', '--manifest-path', $manifestPath,
-            '-p', "$($package.Name)@$($package.Version)", '--precise', $version
-        )
-    }
+    Invoke-VersionCargo -CargoArguments @('update', '--workspace', '--manifest-path', $manifestPath)
     Invoke-VersionCargo -CargoArguments @(
         'metadata', '--manifest-path', $manifestPath, '--locked', '--format-version', '1', '--no-deps'
     )

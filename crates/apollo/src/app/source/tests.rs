@@ -39,7 +39,10 @@ impl Drop for Fixture {
 fn media(path: &Path) -> MediaFile {
     parse_ffprobe_json(
         path,
-        include_bytes!("../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ffprobe/complete_inventory.json"
+        )),
     )
     .unwrap()
 }
@@ -344,7 +347,10 @@ fn source_workspace_switches_to_a_replacement_only_after_inspection_succeeds() {
         SourceIdentity::read(&original).unwrap(),
         parse_ffprobe_json(
             &original,
-            include_bytes!("../../../tests/fixtures/ffprobe/one_audio.json"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/ffprobe/one_audio.json"
+            )),
         )
         .unwrap(),
         Operation::Remux,

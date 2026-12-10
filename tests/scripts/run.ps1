@@ -63,6 +63,8 @@ try {
     Invoke-Git @('-C', $source, 'config', 'core.autocrlf', 'false')
     [IO.File]::WriteAllText((Join-Path $root 'empty-ignore'), '')
     Copy-Item -LiteralPath (Join-Path $projectRoot '.gitignore'), (Join-Path $projectRoot '.zipignore') -Destination $source
+    New-Item -ItemType Directory -Path (Join-Path $source 'crates/apollo/src') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $source 'crates/apollo/src/main.rs') -Value 'fn main() {}' -NoNewline
     Set-Content -LiteralPath (Join-Path $source 'seed.txt') -Value 'original' -NoNewline
     Set-Content -LiteralPath (Join-Path $source 'delete.txt') -Value 'deleted later' -NoNewline
     Invoke-Git @('-C', $source, 'add', '.')
@@ -81,6 +83,9 @@ try {
     Invoke-Tool 'zip-project' @('--project', $source, '--mode', 'workspace', '--output', $workspaceZip)
     Assert-Check ((Read-ZipEntry $repoZip 'seed.txt') -ceq 'original') 'Repo export did not use committed content.'
     Assert-Check ((Read-ZipEntry $workspaceZip 'seed.txt') -ceq 'updated') 'Workspace export did not use current content.'
+    foreach ($archive in @($repoZip, $workspaceZip)) {
+        Assert-Check ((Read-ZipEntry $archive 'crates/apollo/src/main.rs') -ceq 'fn main() {}') 'Export omitted workspace member source.'
+    }
     Assert-Check ($null -eq (Read-ZipEntry $workspaceZip 'target/output.txt')) 'Workspace export included generated output.'
     Invoke-Tool 'review-changes' @('--project', $source, '--files')
     Write-Host 'PASS workspace export and review'

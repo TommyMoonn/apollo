@@ -249,11 +249,14 @@ mod tests {
     #[test]
     fn frame_capture_retained_preview_is_attributed_through_failure_and_recovery() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ffprobe/complete_inventory.json");
+            .join("../../tests/fixtures/ffprobe/complete_inventory.json");
         let source = SourceIdentity::read(&path).unwrap();
         let media = parse_ffprobe_json(
             &path,
-            include_bytes!("../../tests/fixtures/ffprobe/complete_inventory.json"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/ffprobe/complete_inventory.json"
+            )),
         )
         .unwrap();
         let now = Instant::now();

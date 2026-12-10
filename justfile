@@ -7,37 +7,37 @@ default:
 # Run the application with optimized interactive rendering.
 [group("development")]
 run:
-    cargo run --locked --profile interactive
+    cargo run --locked -p apollo --profile interactive
 
 # Build the application.
 [group("development")]
 build:
-    cargo build --locked
+    cargo build --locked -p apollo
 
 # Check compilation without producing a binary.
 [group("development")]
 check:
-    cargo check --locked
+    cargo check --locked --workspace
 
 # Format Rust source.
 [group("verification")]
 fmt:
-    cargo fmt
+    cargo fmt --all
 
 # Check Rust formatting without writing files.
 [group("verification")]
 fmt-check:
-    cargo fmt --check
+    cargo fmt --all --check
 
 # Run Clippy across supported targets and features; deny warnings.
 [group("verification")]
 lint:
-    cargo clippy --locked --all-targets --all-features -- -D warnings
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 # Run the Rust tests.
 [group("verification")]
 test:
-    cargo test --locked --all-targets
+    cargo test --locked --workspace --all-targets
 
 # Generate optional Rust coverage diagnostics.
 [group("verification")]
@@ -137,7 +137,7 @@ detect-release-candidate sha repo *flags:
 # Build the Windows release executable.
 [group("release")]
 build-release:
-    cargo build --locked --release --target x86_64-pc-windows-msvc
+    cargo build --locked -p apollo --release --target x86_64-pc-windows-msvc
 
 # Stage the pinned media payload without building Apollo.
 [group("release")]

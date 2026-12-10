@@ -27,7 +27,7 @@ macro_rules! lucide_icons {
             $(IconAsset {
                 roles: &[$(IconRole::$role),+],
                 path: concat!("icons/", $file),
-                bytes: include_bytes!(concat!("../../assets/icons/", $file)),
+                bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/", $file)),
             }),+
         ];
     };
@@ -81,11 +81,17 @@ pub(super) const SPINNER_PATH: &str = "icons/spinner.svg";
 const FIXED_ASSETS: &[(&str, &[u8])] = &[
     (
         "apollo-logo.png",
-        include_bytes!("../../assets/apollo-logo.png"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/apollo-logo.png"
+        )),
     ),
     (
         SPINNER_PATH,
-        include_bytes!("../../assets/icons/spinner.svg"),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/icons/spinner.svg"
+        )),
     ),
 ];
 
@@ -119,7 +125,7 @@ macro_rules! pack_assets {
         &[$(IconAsset {
             roles: &[$(IconRole::$role),+],
             path: concat!("icons/", $family, "/", $file, ".svg"),
-            bytes: include_bytes!(concat!("../../assets/icons/", $family, "/", $file, ".svg")),
+            bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/", $family, "/", $file, ".svg")),
         }),+]
     };
 }

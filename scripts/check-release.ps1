@@ -153,22 +153,17 @@ function Get-ReleaseManifestInfo {
     $paths = [Collections.Generic.List[string]]::new()
     $paths.Add('Cargo.toml')
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    if ($manifest.Schema -ceq 'workspace') {
-        foreach ($member in $manifest.Members) {
-            $relative = "$member/Cargo.toml"
-            $path = Join-Path $ProjectRoot $relative
-            Assert-TransferUnlinked -Path $path
-            $name = Get-CargoWorkspaceMemberName ([IO.File]::ReadAllText($path)) $relative
-            if ($member.Split('/')[-1] -cne $name) { throw "Workspace member '$member' must match package name '$name'." }
-            if (-not $names.Add($name)) { throw "Duplicate workspace package name: $name." }
-            $paths.Add($relative)
-        }
-        if (-not ($names -ccontains 'apollo')) { throw 'Workspace must contain an inherited Apollo package named apollo.' }
+    if ($manifest.Schema -cne 'workspace') { throw 'Current release checkout must use a virtual workspace.' }
+    foreach ($member in $manifest.Members) {
+        $relative = "$member/Cargo.toml"
+        $path = Join-Path $ProjectRoot $relative
+        Assert-TransferUnlinked -Path $path
+        $name = Get-CargoWorkspaceMemberName ([IO.File]::ReadAllText($path)) $relative
+        if ($member.Split('/')[-1] -cne $name) { throw "Workspace member '$member' must match package name '$name'." }
+        if (-not $names.Add($name)) { throw "Duplicate workspace package name: $name." }
+        $paths.Add($relative)
     }
-    else {
-        if ($manifest.Name -cne 'apollo') { throw "Cargo.toml package name must be 'apollo', found '$($manifest.Name)'." }
-        [void]$names.Add($manifest.Name)
-    }
+    if (-not ($names -ccontains 'apollo')) { throw 'Workspace must contain an inherited Apollo package named apollo.' }
     $manifest | Add-Member -NotePropertyName ManifestPaths -NotePropertyValue ($paths.ToArray())
     $manifest | Add-Member -NotePropertyName PackageNames -NotePropertyValue ([string[]]@($names))
     return $manifest
@@ -210,11 +205,9 @@ function Get-ReleaseLockPackages {
             throw "Cargo.lock must contain exactly one source-less '$name' package at version '$($Manifest.Version)'."
         }
     }
-    if ($Manifest.Schema -ceq 'workspace') {
-        foreach ($entry in $local) {
-            if ($entry.Name -cnotin $Manifest.PackageNames) {
-                throw "Cargo.lock contains an undeclared local package: '$($entry.Name)'."
-            }
+    foreach ($entry in $local) {
+        if ($entry.Name -cnotin $Manifest.PackageNames) {
+            throw "Cargo.lock contains an undeclared local package: '$($entry.Name)'."
         }
     }
     return $local | Where-Object { $_.Name -cin $Manifest.PackageNames }

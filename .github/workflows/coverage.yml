@@ -3,12 +3,10 @@ name: Coverage diagnostics
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/**/*.rs'
+      - 'crates/**'
       - 'tests/fixtures/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'build.rs'
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'assets/apollo.rc'

@@ -36,11 +36,13 @@ $env:GPUI_FXC_PATH = $fxc.FullName
 
 The Windows packaging workflow sets this path explicitly before its release build. Debug checks and coverage retain their existing commands. The upstream build embeds the Windows manifest and release shaders; Apollo retains its own icon and version resource.
 
-After changing a GPUI revision, resolve the dependency graph before running the locked recipes. Run `cargo check --all-targets` without `--locked` to allow Cargo to resolve the changed dependencies while preserving compatible existing lock entries. Review the resulting lockfile diff and inspect `cargo metadata --locked --format-version 1` and `cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build,dev` for a single standalone GPUI family and no old Zed-monorepo source. Then run `just verify` and complete native parity acceptance. Keep the resolved lockfile in version control.
+After changing a GPUI revision, resolve the dependency graph before running the locked recipes. Run `cargo check --workspace --all-targets` without `--locked` to allow Cargo to resolve the changed dependencies while preserving compatible existing lock entries. Review the resulting lockfile diff and inspect `cargo metadata --locked --format-version 1` and `cargo tree --locked --target x86_64-pc-windows-msvc -e normal,build,dev` for a single standalone GPUI family and no old Zed-monorepo source. Then run `just verify` and complete native parity acceptance. Keep the resolved lockfile in version control.
 
 Owner-managed offline bundles must be refreshed after resolving the new lockfile. Include the pinned Rust 1.98.1 toolchain and all locked Cargo sources, including Git-sourced GPUI workspace crates and their transitive dependencies. The previous Zed-monorepo vendor bundle cannot resolve the standalone revision. Regenerate it from the reviewed lockfile; include all newly resolved packages and preserve their source identities. Preserve the Git source-replacement entries emitted by `cargo vendor`. Windows release builds also need the installed Windows SDK; the Rust archive does not supply it.
 
-FFmpeg and FFprobe run as separate processes. The Windows release packages include the pinned pair; `cargo build` does not download or copy media tools. Apollo discovers and validates them through one shared application owner rather than feature-specific checks. The queue owns file execution, using operation-specific preparation and shared settlement code; see [Architecture](ARCHITECTURE.md#source-intake-and-execution) for the execution boundaries.
+Apollo is a Cargo workspace with one member, `crates/apollo`. Run commands from the repository root; the root owns the lockfile, toolchain, build profiles and target directory. Shared assets and probe fixtures remain at the root.
+
+FFmpeg and FFprobe run as separate processes. The Windows release packages include the pinned pair; `cargo build --locked -p apollo` does not download or copy media tools. Apollo discovers and validates them through one shared application owner rather than feature-specific checks. The queue owns file execution, using operation-specific preparation and shared settlement code; see [Architecture](ARCHITECTURE.md#source-intake-and-execution) for the execution boundaries.
 
 ### Pinned media tools for development
 
@@ -65,7 +67,7 @@ Run `just` or `just --list` from the repository root to discover available recip
 | Command | Purpose |
 | --- | --- |
 | `just run` | Start the native application with the optimized interactive profile. |
-| `cargo run --locked` | Start with the unoptimized dev profile when debugging. |
+| `cargo run --locked -p apollo` | Start with the unoptimized dev profile when debugging. |
 | `just build` | Build the application. |
 | `just check` | Check compilation without producing a binary. |
 | `just fmt` / `just fmt-check` | Apply or check Rust formatting. |
