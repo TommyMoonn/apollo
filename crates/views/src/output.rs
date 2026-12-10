@@ -8,6 +8,9 @@ use ::ui::{
 use gpui::{Div, Entity, Stateful, Window, div, prelude::*};
 use std::path::Path;
 
+// Session, selected format index, destination, filename stem, UTF-8 editability, feedback.
+pub(super) type OutputSnapshot = (u64, usize, std::path::PathBuf, String, bool, Option<String>);
+
 pub(super) struct OutputRow<'a> {
     pub format: Option<Div>,
     pub filename: Entity<TextInput>,

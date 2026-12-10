@@ -265,6 +265,57 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
 #[cfg(windows)]
 pub(super) const TRACK_GAIN_CONTROL_WIDTH: f32 = 86.0;
 
+#[cfg(windows)]
+pub(super) const FORMATS: [::media::audio_mix::model::OutputContainer; 2] = [
+    ::media::audio_mix::model::OutputContainer::Mp4,
+    ::media::audio_mix::model::OutputContainer::Mkv,
+];
+#[cfg(windows)]
+pub(super) const FORMAT_OPTIONS: [&str; 2] = ["MP4", "MKV"];
+
+#[cfg(windows)]
+pub(super) fn format_index(container: ::media::audio_mix::model::OutputContainer) -> usize {
+    usize::from(container == FORMATS[1])
+}
+
+#[cfg(windows)]
+pub(super) fn select_format(
+    core: &mut app_core::app::Application,
+    session: u64,
+    index: usize,
+) -> bool {
+    let Some(&container) = FORMATS.get(index) else {
+        return false;
+    };
+    core.edit_audio_mix(
+        session,
+        app_core::app::audio_mix::MixerAction::Container(container),
+    );
+    true
+}
+
+#[cfg(windows)]
+pub(super) fn output_snapshot(
+    core: &mut app_core::app::Application,
+) -> Option<crate::output::OutputSnapshot> {
+    let mixer_validation = core.audio_mix_validation();
+    core.audio_mix_context().map(|(session, _, draft)| {
+        let feedback = mixer_validation.and_then(Result::err).map(|error| {
+            audio_mix_ready_feedback(&error)
+                .map(str::to_owned)
+                .unwrap_or_else(|| error.to_string())
+        });
+        (
+            session,
+            format_index(draft.container()),
+            draft.output_directory().to_path_buf(),
+            draft.output_filename_stem().to_string_lossy().into_owned(),
+            draft.output_filename_stem().to_str().is_some(),
+            feedback,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

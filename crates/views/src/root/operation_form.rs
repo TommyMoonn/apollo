@@ -1,7 +1,6 @@
 //! Shared queue-backed operation form, output controls, and Start dispatch.
 
 use super::ApolloRoot;
-use ::media::media::container::MediaContainer;
 use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, ui_px},
@@ -14,8 +13,6 @@ pub(super) const FRAME_FORMATS: [::media::frame_capture::model::FrameCaptureForm
     ::media::frame_capture::model::FrameCaptureFormat::Png,
     ::media::frame_capture::model::FrameCaptureFormat::Jpeg,
 ];
-
-const REMUX_FORMATS: [MediaContainer; 2] = [MediaContainer::Mp4, MediaContainer::Matroska];
 
 struct OutputControls {
     operation: Operation,
@@ -78,7 +75,8 @@ impl ApolloRoot {
         let labels: &'static [&'static str] = match operation {
             Operation::AudioExtract => &crate::audio_extract::FORMAT_OPTIONS,
             Operation::FrameCapture => &["PNG", "JPEG"],
-            Operation::Remux | Operation::AudioMix => &["MP4", "MKV"],
+            Operation::Remux => &crate::remux::FORMAT_OPTIONS,
+            Operation::AudioMix => &crate::audio_mix::FORMAT_OPTIONS,
             Operation::VideoUpscale => return None,
         };
         if self
@@ -97,48 +95,31 @@ impl ApolloRoot {
                     {
                         return;
                     }
-                    if operation == Operation::AudioExtract {
-                        if let Some(&format) = crate::audio_extract::FORMATS.get(change.0)
-                            && let Some((_, draft)) = root.core.audio_extract_draft_mut(session)
-                        {
-                            draft.set_format(format);
-                            cx.notify();
+                    let selected = match operation {
+                        Operation::AudioExtract => {
+                            crate::audio_extract::select_format(&mut root.core, session, change.0)
                         }
-                        return;
-                    }
-                    if operation == Operation::FrameCapture {
-                        if let Some(&format) = FRAME_FORMATS.get(change.0)
-                            && let Some(draft) = root.core.frame_draft_mut(session)
-                        {
-                            draft.set_format(format);
-                            cx.notify();
-                        }
-                        return;
-                    }
-                    let Some(&container) = REMUX_FORMATS.get(change.0) else {
-                        return;
-                    };
-                    match operation {
                         Operation::Remux => {
-                            if let Some(draft) = root.core.remux_draft_mut(session) {
-                                draft.set_container(container);
-                            }
+                            crate::remux::select_format(&mut root.core, session, change.0)
                         }
                         Operation::AudioMix => {
-                            root.core.edit_audio_mix(
-                                session,
-                                app_core::app::audio_mix::MixerAction::Container(
-                                    if change.0 == 0 {
-                                        ::media::audio_mix::model::OutputContainer::Mp4
-                                    } else {
-                                        ::media::audio_mix::model::OutputContainer::Mkv
-                                    },
-                                ),
-                            );
+                            crate::audio_mix::select_format(&mut root.core, session, change.0)
                         }
-                        _ => return,
+                        Operation::FrameCapture => {
+                            if let Some(&format) = FRAME_FORMATS.get(change.0)
+                                && let Some(draft) = root.core.frame_draft_mut(session)
+                            {
+                                draft.set_format(format);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Operation::VideoUpscale => false,
+                    };
+                    if selected {
+                        cx.notify();
                     }
-                    cx.notify();
                 });
             self.operation_ui.format_control = Some(FormatControl {
                 session,
@@ -161,29 +142,13 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Div) {
-        use crate::{
-            audio_mix::audio_mix_ready_feedback,
-            output,
-            remux::{RemuxPresentation, remux_ready_feedback},
-        };
+        use crate::output;
         use ::ui::text_input::{Changed, TextInput};
         use app_core::app::dialogs::OutputDraft;
-        let mixer_sections = if operation == Operation::AudioMix {
-            Some([
-                self.mixer_tracks(palette, window, cx),
-                components::separator(palette),
-                self.mixer_normalization(palette, window, cx),
-                components::separator(palette),
-            ])
-        } else {
-            None
-        };
-        let extract_sections = (operation == Operation::AudioExtract).then(|| {
-            [
-                self.extract_tracks(palette, cx),
-                components::separator(palette),
-            ]
-        });
+        let mixer_sections =
+            (operation == Operation::AudioMix).then(|| self.mixer_sections(palette, window, cx));
+        let extract_sections =
+            (operation == Operation::AudioExtract).then(|| self.extract_sections(palette, cx));
         let (upscale_sections, upscale_ready) = if operation == Operation::VideoUpscale {
             let (body, ready) = self.upscale_form(palette, window, cx);
             (Some(body), ready)
@@ -203,87 +168,54 @@ impl ApolloRoot {
         } else {
             None
         };
-        let mixer_validation = if operation == Operation::AudioMix {
-            self.core.audio_mix_validation()
-        } else {
-            None
-        };
         let snapshot = match operation {
-            Operation::Remux => self.core.remux_context().map(|(session, media, draft)| {
-                let feedback = draft.validation(media).err().map(|error| {
-                    remux_ready_feedback(&error, &RemuxPresentation::new(media))
-                        .unwrap_or_else(|| error.to_string())
-                });
-                (
-                    session,
-                    usize::from(draft.container() == MediaContainer::Matroska),
-                    draft.output_directory().to_path_buf(),
-                    draft.output_filename_stem().to_string_lossy().into_owned(),
-                    draft.output_filename_stem().to_str().is_some(),
-                    feedback,
-                )
-            }),
-            Operation::AudioMix => self.core.audio_mix_context().map(|(session, _, draft)| {
-                let feedback = mixer_validation.and_then(Result::err).map(|error| {
-                    audio_mix_ready_feedback(&error)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| error.to_string())
-                });
-                (
-                    session,
-                    usize::from(draft.container() == ::media::audio_mix::model::OutputContainer::Mkv),
-                    draft.output_directory().to_path_buf(),
-                    draft.output_filename_stem().to_string_lossy().into_owned(),
-                    draft.output_filename_stem().to_str().is_some(),
-                    feedback,
-                )
-            }),
-            Operation::AudioExtract => self.core.audio_extract_context().map(|(session, media, draft)| {
-                let feedback = draft.validation(media).err().map(|error| {
-                    crate::audio_extract::ready_feedback(&error)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| match error {
-                            ::media::audio_extract::draft::AudioExtractReadyError::Request(error) => error.to_string(),
-                            ::media::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => crate::audio_extract::NO_AUDIO_FEEDBACK.to_owned(),
-                            ::media::audio_extract::draft::AudioExtractReadyError::TrackRequired => "Select one audio track.".to_owned(),
+            Operation::Remux => crate::remux::output_snapshot(&self.core),
+            Operation::AudioMix => crate::audio_mix::output_snapshot(&mut self.core),
+            Operation::AudioExtract => crate::audio_extract::output_snapshot(&self.core),
+            Operation::VideoUpscale => {
+                self.core.upscale_context().map(|(session, media, draft)| {
+                    let feedback = self
+                        .core
+                        .discovery()
+                        .upscale_capabilities()
+                        .and_then(|capabilities| draft.ready_validation(media, capabilities))
+                        .and_then(Result::err)
+                        .filter(|error| {
+                            matches!(
+                                error,
+                                ::media::upscale::validation::UpscaleValidationError::Output(_)
+                            )
                         })
-                });
-                let format = crate::audio_extract::FORMATS.iter().position(|format| *format == draft.format()).expect("supported format");
-                (
-                    session,
-                    format,
-                    draft.output_directory().to_path_buf(),
-                    draft.output_filename_stem().to_string_lossy().into_owned(),
-                    draft.output_filename_stem().to_str().is_some(),
-                    feedback,
-                )
-            }),
-            Operation::VideoUpscale => self.core.upscale_context().map(|(session, media, draft)| {
-                let feedback = self.core.discovery().upscale_capabilities()
-                    .and_then(|capabilities| draft.ready_validation(media, capabilities))
-                    .and_then(Result::err)
-                    .filter(|error| matches!(error, ::media::upscale::validation::UpscaleValidationError::Output(_)))
-                    .map(|error| error.to_string());
-                (
-                    session,
-                    0,
-                    draft.output_directory().to_path_buf(),
-                    draft.output_filename_stem().to_string_lossy().into_owned(),
-                    draft.output_filename_stem().to_str().is_some(),
-                    feedback,
-                )
-            }),
+                        .map(|error| error.to_string());
+                    (
+                        session,
+                        0,
+                        draft.output_directory().to_path_buf(),
+                        draft.output_filename_stem().to_string_lossy().into_owned(),
+                        draft.output_filename_stem().to_str().is_some(),
+                        feedback,
+                    )
+                })
+            }
             Operation::FrameCapture => self.core.frame_context().map(|(media, editor)| {
                 use ::media::frame_capture::draft::FrameCaptureReadyError;
-                let feedback = editor.selection.validation(media).err().map(|error| match error {
-                    FrameCaptureReadyError::Timestamp(error) => error.to_string(),
-                    FrameCaptureReadyError::Request(error) => error.to_string(),
-                });
+                let feedback = editor
+                    .selection
+                    .validation(media)
+                    .err()
+                    .map(|error| match error {
+                        FrameCaptureReadyError::Timestamp(error) => error.to_string(),
+                        FrameCaptureReadyError::Request(error) => error.to_string(),
+                    });
                 (
                     editor.session_id,
                     usize::from(editor.selection.format() == FRAME_FORMATS[1]),
                     editor.selection.output_directory().to_path_buf(),
-                    editor.selection.output_filename_stem().to_string_lossy().into_owned(),
+                    editor
+                        .selection
+                        .output_filename_stem()
+                        .to_string_lossy()
+                        .into_owned(),
                     editor.selection.output_filename_stem().to_str().is_some(),
                     feedback,
                 )
@@ -303,18 +235,18 @@ impl ApolloRoot {
             );
         };
         let valid = feedback.is_none() && upscale_ready;
-        let extract = operation == Operation::AudioExtract;
         let extract_extensions = crate::audio_extract::FORMATS
             .map(::media::audio_extract::model::AudioExtractFormat::extension);
-        let video_extensions = REMUX_FORMATS.map(MediaContainer::extension);
-        let extensions: &[&str] = if extract {
-            &extract_extensions
-        } else if operation == Operation::FrameCapture {
-            &["png", "jpg"]
-        } else if operation == Operation::VideoUpscale {
-            &["mp4"]
-        } else {
-            &video_extensions
+        let remux_extensions =
+            crate::remux::FORMATS.map(::media::media::container::MediaContainer::extension);
+        let mix_extensions =
+            crate::audio_mix::FORMATS.map(::media::audio_mix::model::OutputContainer::extension);
+        let extensions: &[&str] = match operation {
+            Operation::AudioExtract => &extract_extensions,
+            Operation::AudioMix => &mix_extensions,
+            Operation::Remux => &remux_extensions,
+            Operation::FrameCapture => &["png", "jpg"],
+            Operation::VideoUpscale => &["mp4"],
         };
         let extension = extensions[format_index];
         let enabled = self.operation_editing_enabled() && self.core.discovery().ready().is_some();

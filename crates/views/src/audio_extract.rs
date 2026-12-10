@@ -112,6 +112,75 @@ pub(super) fn format_label(format: AudioExtractFormat) -> &'static str {
     }
 }
 
+#[cfg(windows)]
+pub(super) const EXTRACT_TRACK_POLICIES: [(::media::audio_extract::model::BatchTrackPolicy, &str);
+    2] = [
+    (
+        ::media::audio_extract::model::BatchTrackPolicy::ReviewMultiple,
+        "Review multiple",
+    ),
+    (
+        ::media::audio_extract::model::BatchTrackPolicy::First,
+        "First track",
+    ),
+];
+
+#[cfg(windows)]
+pub(super) fn format_index(format: AudioExtractFormat) -> usize {
+    FORMATS
+        .iter()
+        .position(|candidate| *candidate == format)
+        .expect("supported format")
+}
+
+#[cfg(windows)]
+pub(super) fn select_format(
+    core: &mut app_core::app::Application,
+    session: u64,
+    index: usize,
+) -> bool {
+    if let Some(&format) = FORMATS.get(index)
+        && let Some((_, draft)) = core.audio_extract_draft_mut(session)
+    {
+        draft.set_format(format);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn output_snapshot(
+    core: &app_core::app::Application,
+) -> Option<crate::output::OutputSnapshot> {
+    core.audio_extract_context().map(|(session, media, draft)| {
+        let feedback = draft.validation(media).err().map(|error| {
+            ready_feedback(&error)
+                .map(str::to_owned)
+                .unwrap_or_else(|| match error {
+                    ::media::audio_extract::draft::AudioExtractReadyError::Request(error) => {
+                        error.to_string()
+                    }
+                    ::media::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => {
+                        NO_AUDIO_FEEDBACK.to_owned()
+                    }
+                    ::media::audio_extract::draft::AudioExtractReadyError::TrackRequired => {
+                        "Select one audio track.".to_owned()
+                    }
+                })
+        });
+        let format = format_index(draft.format());
+        (
+            session,
+            format,
+            draft.output_directory().to_path_buf(),
+            draft.output_filename_stem().to_string_lossy().into_owned(),
+            draft.output_filename_stem().to_str().is_some(),
+            feedback,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
 

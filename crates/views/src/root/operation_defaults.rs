@@ -2,11 +2,12 @@
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*};
 
 use crate::{
+    audio_extract::EXTRACT_TRACK_POLICIES,
     audio_mix::{GAIN_SPEC, TARGET_FIELDS},
     upscale::{codec_label, encoder_option_label, step_even_dimension, target_label},
 };
 use ::media::{
-    audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
+    audio_extract::model::AudioExtractFormat,
     audio_mix::model::{
         AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
     },
@@ -54,10 +55,6 @@ const QUALITY_FIELDS: [(VideoCodec, bool); 4] = [
     (VideoCodec::H264, true),
     (VideoCodec::H265, false),
     (VideoCodec::H265, true),
-];
-const EXTRACT_TRACK_POLICIES: [(BatchTrackPolicy, &str); 2] = [
-    (BatchTrackPolicy::ReviewMultiple, "Review multiple"),
-    (BatchTrackPolicy::First, "First track"),
 ];
 const FRAME_STEP_SPEC: NumberSpec = NumberSpec {
     minimum: 1,
@@ -289,7 +286,7 @@ impl ApolloRoot {
         });
     }
 
-    fn operation_default_choices<T: Copy + PartialEq + 'static, const N: usize>(
+    pub(super) fn operation_default_choices<T: Copy + PartialEq + 'static, const N: usize>(
         &self,
         id: &'static str,
         choices: [(T, &'static str); N],
@@ -944,87 +941,6 @@ impl ApolloRoot {
                 preference_range_label("Default frame step", FRAME_STEP_SPEC, palette),
                 Some("Navigation only; does not change captured frames."),
                 components::number_with_unit(input, FRAME_STEP_SPEC.unit, palette, window),
-                palette,
-            ))
-    }
-
-    pub(super) fn shared_extract_track_defaults(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let Some(edit) = self.core.shared_defaults_editor() else {
-            return div();
-        };
-        let session = edit.session_id;
-        let tracks = self.operation_default_choices(
-            "batch-extract-tracks",
-            EXTRACT_TRACK_POLICIES,
-            edit.extract_batch_track_policy,
-            move |root, value, cx| {
-                if root.can_navigate() && root.core.set_shared_extract_track_policy(session, value)
-                {
-                    cx.notify();
-                }
-            },
-            (palette, window),
-            cx,
-        );
-        preference_row("Track selection", None, tracks, palette)
-    }
-
-    pub(super) fn shared_mix_track_defaults(
-        &mut self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.ensure_mixer_controls(window, cx);
-        let Some(edit) = self.core.shared_defaults_editor() else {
-            return div();
-        };
-        let session = edit.session_id;
-        let gain = edit.mix_gain;
-        let tracks = self.operation_default_choices(
-            "batch-mix-tracks",
-            [
-                (TrackPolicy::All, "All tracks"),
-                (TrackPolicy::First, "First track"),
-            ],
-            edit.mix_track_policy,
-            move |root, value, cx| {
-                if root.can_navigate() && root.core.set_shared_mix_track_policy(session, value) {
-                    cx.notify();
-                }
-            },
-            (palette, window),
-            cx,
-        );
-        let enabled = self.can_navigate();
-        let Some((input, _)) = self
-            .mixer_controls
-            .as_ref()
-            .and_then(|controls| controls.shared_gain.as_ref())
-        else {
-            return div();
-        };
-        input.update(cx, |input, _| {
-            input.sync_number(gain.tenths_db(), enabled, palette, window)
-        });
-        section("Audio tracks")
-            .child(preference_row("Track selection", None, tracks, palette))
-            .child(preference_row(
-                "Default track gain",
-                None,
-                components::number_with_unit(
-                    div()
-                        .w(ui_px(70.).max(components::number_editor_width(window)))
-                        .child(input.clone()),
-                    GAIN_SPEC.unit,
-                    palette,
-                    window,
-                ),
                 palette,
             ))
     }

@@ -126,6 +126,51 @@ pub(super) fn container_label(container: MediaContainer) -> &'static str {
     }
 }
 
+#[cfg(windows)]
+pub(super) const FORMATS: [MediaContainer; 2] = [MediaContainer::Mp4, MediaContainer::Matroska];
+#[cfg(windows)]
+pub(super) const FORMAT_OPTIONS: [&str; 2] = ["MP4", "MKV"];
+
+#[cfg(windows)]
+pub(super) fn format_index(container: MediaContainer) -> usize {
+    usize::from(container == FORMATS[1])
+}
+
+#[cfg(windows)]
+pub(super) fn select_format(
+    core: &mut app_core::app::Application,
+    session: u64,
+    index: usize,
+) -> bool {
+    let Some(&container) = FORMATS.get(index) else {
+        return false;
+    };
+    if let Some(draft) = core.remux_draft_mut(session) {
+        draft.set_container(container);
+    }
+    true
+}
+
+#[cfg(windows)]
+pub(super) fn output_snapshot(
+    core: &app_core::app::Application,
+) -> Option<crate::output::OutputSnapshot> {
+    core.remux_context().map(|(session, media, draft)| {
+        let feedback = draft.validation(media).err().map(|error| {
+            remux_ready_feedback(&error, &RemuxPresentation::new(media))
+                .unwrap_or_else(|| error.to_string())
+        });
+        (
+            session,
+            format_index(draft.container()),
+            draft.output_directory().to_path_buf(),
+            draft.output_filename_stem().to_string_lossy().into_owned(),
+            draft.output_filename_stem().to_str().is_some(),
+            feedback,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
 

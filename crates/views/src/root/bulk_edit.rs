@@ -2,7 +2,6 @@
 
 use super::{ApolloRoot, operation_form::FRAME_FORMATS};
 use crate::shell;
-use ::media::media::container::MediaContainer;
 use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, TextRole, ui_px},
@@ -246,18 +245,9 @@ impl ApolloRoot {
                     field.session == session && !field.input.read(cx).composing()
                 })
             }
-            Operation::AudioMix => self.mixer_controls.as_ref().is_some_and(|controls| {
-                controls.session == session
-                    && controls
-                        .shared_gain
-                        .as_ref()
-                        .is_some_and(|(input, _)| !input.read(cx).composing())
-                    && (!edit.audio_mix.normalization_enabled()
-                        || controls
-                            .targets
-                            .iter()
-                            .all(|(input, _)| !input.read(cx).composing()))
-            }),
+            Operation::AudioMix => {
+                self.shared_mixer_fields_ready(session, edit.audio_mix.normalization_enabled(), cx)
+            }
             _ => true,
         }
     }
@@ -279,14 +269,11 @@ impl ApolloRoot {
         let operation = edit.active_operation;
         let enabled = self.can_navigate();
         let format_index = match operation {
-            Operation::AudioMix => usize::from(
-                edit.audio_mix.container() == ::media::audio_mix::model::OutputContainer::Mkv,
-            ),
-            Operation::Remux => usize::from(edit.remux.container() == MediaContainer::Matroska),
-            Operation::AudioExtract => crate::audio_extract::FORMATS
-                .iter()
-                .position(|format| *format == edit.audio_extract.format())
-                .expect("supported format"),
+            Operation::AudioMix => crate::audio_mix::format_index(edit.audio_mix.container()),
+            Operation::Remux => crate::remux::format_index(edit.remux.container()),
+            Operation::AudioExtract => {
+                crate::audio_extract::format_index(edit.audio_extract.format())
+            }
             Operation::FrameCapture => {
                 usize::from(edit.frame_capture.selection.format() == FRAME_FORMATS[1])
             }
