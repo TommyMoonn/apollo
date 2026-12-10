@@ -46,7 +46,7 @@ impl Glide {
 
 /// Latest pointer sample wins; one outstanding frame can service any number
 /// of moves. Cancelling clears the sample without arming another callback.
-pub(super) struct DragFrame<T> {
+struct DragFrame<T> {
     pending: Option<T>,
     armed: bool,
 }
@@ -79,7 +79,7 @@ impl<T> DragFrame<T> {
 /// Continuous pointer presentation, independent of the owner's discrete value.
 /// A release always uses the latest pointer, even when a frame is still pending.
 #[derive(Default)]
-pub(super) struct PointerDrag {
+pub struct PointerDrag {
     fraction: Rc<Cell<Option<f32>>>,
     frame: DragFrame<f32>,
 }
@@ -128,7 +128,7 @@ impl PointerDrag {
 #[cfg(windows)]
 mod native {
     use super::Glide;
-    use crate::ui::design::effective_motion;
+    use crate::design::effective_motion;
     use gpui::{
         App, Div, EntityId, Pixels, Point, ScrollEvent, ScrollHandle, SpringAnimation,
         SpringConfig, SpringPlayback, Stateful, Window, prelude::*, px,
@@ -141,7 +141,7 @@ mod native {
 
     /// Shared critically damped spring for small presentation details. The
     /// target is never delayed; direct manipulation can bypass interpolation.
-    pub(in crate::ui) fn detail_spring(
+    pub(crate) fn detail_spring(
         target: f32,
         immediate: bool,
         epsilon: f32,
@@ -380,7 +380,9 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) use native::{SmoothScroll, detail_spring};
+pub use native::SmoothScroll;
+#[cfg(windows)]
+pub(crate) use native::detail_spring;
 
 #[cfg(test)]
 mod tests {

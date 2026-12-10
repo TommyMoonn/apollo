@@ -65,19 +65,7 @@ lucide_icons! {
     "operation-frame.svg" => [FrameCapture],
 }
 
-#[cfg(windows)]
-pub(super) fn operation_icon(operation: app_core::app::Operation) -> IconRole {
-    use app_core::app::Operation;
-    match operation {
-        Operation::AudioMix => IconRole::AudioMix,
-        Operation::VideoUpscale => IconRole::VideoUpscale,
-        Operation::Remux => IconRole::Remux,
-        Operation::AudioExtract => IconRole::AudioExtract,
-        Operation::FrameCapture => IconRole::FrameCapture,
-    }
-}
-
-pub(super) const SPINNER_PATH: &str = "icons/spinner.svg";
+pub(crate) const SPINNER_PATH: &str = "icons/spinner.svg";
 const FIXED_ASSETS: &[(&str, &[u8])] = &[
     (
         "apollo-logo.png",
@@ -95,10 +83,10 @@ const FIXED_ASSETS: &[(&str, &[u8])] = &[
     ),
 ];
 
-pub(super) struct IconPack {
-    pub(super) id: IconPackPreference,
+pub struct IconPack {
+    pub id: IconPackPreference,
     #[cfg(windows)]
-    pub(super) label: &'static str,
+    pub label: &'static str,
     source: &'static str,
     revision: &'static str,
     notice: &'static str,
@@ -285,7 +273,7 @@ const PACKS: &[&IconPack] = &[&LUCIDE, &TABLER, &PHOSPHOR, &ICONOIR, &REICON];
 
 impl IconPack {
     #[cfg(windows)]
-    pub(super) fn preview_path(&self, role: IconRole) -> &'static str {
+    pub fn preview_path(&self, role: IconRole) -> &'static str {
         // Only validated packs are exposed to the picker.
         self.resolve(role)
             .expect("registered pack covers preview role")
@@ -384,7 +372,7 @@ thread_local! {
 }
 
 // Validation is performed once per process, not during ordinary view rendering.
-pub(super) fn available_packs() -> &'static [&'static IconPack] {
+pub fn available_packs() -> &'static [&'static IconPack] {
     static VALIDATED: OnceLock<Vec<&'static IconPack>> = OnceLock::new();
     VALIDATED.get_or_init(|| {
         PACKS
@@ -408,16 +396,16 @@ fn effective_pack(preference: IconPackPreference) -> &'static IconPack {
 }
 
 #[cfg(windows)]
-pub(super) fn effective_preference(preference: IconPackPreference) -> IconPackPreference {
+pub fn effective_preference(preference: IconPackPreference) -> IconPackPreference {
     effective_pack(preference).id
 }
 
-pub(super) fn apply_pack(preference: IconPackPreference) {
+pub fn apply_pack(preference: IconPackPreference) {
     ACTIVE_PATHS.with(|paths| *paths.borrow_mut() = resolved_paths(effective_pack(preference)));
 }
 
 impl IconRole {
-    pub(super) fn path(self) -> &'static str {
+    pub fn path(self) -> &'static str {
         ACTIVE_PATHS.with(|paths| paths.borrow()[self as usize])
     }
 }
@@ -437,7 +425,7 @@ fn asset_bytes(path: &str) -> Option<&'static [u8]> {
 }
 
 #[cfg(windows)]
-pub(super) struct Assets;
+pub struct Assets;
 
 #[cfg(windows)]
 impl gpui::AssetSource for Assets {
@@ -451,6 +439,44 @@ impl gpui::AssetSource for Assets {
             .map(|(name, _)| name.into())
             .collect())
     }
+}
+
+/// Register the two bundled families on the application's text system at startup.
+#[cfg(windows)]
+pub fn register_fonts(fonts: &gpui::TextSystem) -> Result<(), String> {
+    use crate::design::{FONT_FAMILY, WORDMARK_FAMILY};
+    use std::borrow::Cow;
+    fonts
+        .add_fonts(vec![
+            Cow::Borrowed(
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/fonts/Geist-Variable.ttf"
+                ))
+                .as_slice(),
+            ),
+            Cow::Borrowed(
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/fonts/FiraCode-Regular.ttf"
+                ))
+                .as_slice(),
+            ),
+        ])
+        .map_err(|error| format!("Could not register Apollo's fonts: {error:#}"))?;
+    for (family, weight) in [
+        (FONT_FAMILY, 400),
+        (FONT_FAMILY, 500),
+        (FONT_FAMILY, 600),
+        (WORDMARK_FAMILY, 400),
+    ] {
+        if !crate::design::gpui_resolves_face(fonts, family, weight) {
+            return Err(format!(
+                "The bundled {family} font weight {weight} could not be resolved."
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

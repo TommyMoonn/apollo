@@ -1,4 +1,3 @@
-use super::number::NumberSpec;
 use ::media::{
     audio_mix::{
         model::{LoudnessTargets, TrackGain},
@@ -9,6 +8,7 @@ use ::media::{
         output::MediaOutputError,
     },
 };
+use ::ui::number::NumberSpec;
 use std::collections::HashMap;
 const UNTITLED_AUDIO: &str = "Untitled audio";
 const MAXIMUM_TRUE_PEAK_LABEL: &str = "Maximum true peak";
@@ -260,11 +260,38 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
+#[cfg(windows)]
+pub(super) const TRACK_GAIN_CONTROL_WIDTH: f32 = 86.0;
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gain_hint_uses_decibels_not_tenths() {
+        assert_eq!(super::GAIN_SPEC.range_hint(), "(−60–12 dB)");
+    }
+
+    #[test]
+    fn gain_input_uses_the_same_fixed_precision_values_as_the_draft() {
+        use super::{GAIN_SPEC, parse_track_gain};
+        for (text, tenths) in [
+            ("-60 dB", -600),
+            ("-1.3", -15),
+            ("0", 0),
+            ("12", 120),
+            ("99", 120),
+        ] {
+            let parsed = parse_track_gain(text).unwrap();
+            assert_eq!(parsed.tenths_db(), tenths);
+            assert_eq!(
+                parse_track_gain(&GAIN_SPEC.format(parsed.tenths_db())),
+                Some(parsed)
+            );
+        }
+        assert_eq!(parse_track_gain("NaN"), None);
+    }
+
     use std::ffi::OsString;
 
-    use super::super::number::stepped_tenths;
     use super::{UNTITLED_AUDIO, audio_mix_ready_feedback, track_presentations};
     use ::media::audio_mix::draft::AudioMixDraft;
     use ::media::audio_mix::model::{LoudnessTargets, TrackGain};
@@ -431,12 +458,12 @@ mod tests {
 
     #[test]
     fn normalization_ui_steps_and_clamps_each_target_range() {
-        assert_eq!(stepped_tenths(-703, 5, -700, -50), -700);
-        assert_eq!(stepped_tenths(-52, 5, -700, -50), -50);
-        assert_eq!(stepped_tenths(-16, 1, -90, 0), -16);
-        assert_eq!(stepped_tenths(1, 1, -90, 0), 0);
-        assert_eq!(stepped_tenths(12, 5, 10, 500), 10);
-        assert_eq!(stepped_tenths(498, 5, 10, 500), 500);
+        assert_eq!(super::TARGET_FIELDS[0].spec.step_value(-703), -700);
+        assert_eq!(super::TARGET_FIELDS[0].spec.step_value(-52), -50);
+        assert_eq!(super::TARGET_FIELDS[1].spec.step_value(-16), -16);
+        assert_eq!(super::TARGET_FIELDS[1].spec.step_value(1), 0);
+        assert_eq!(super::TARGET_FIELDS[2].spec.step_value(12), 10);
+        assert_eq!(super::TARGET_FIELDS[2].spec.step_value(498), 500);
     }
     #[test]
     fn empty_or_unusable_filename_stem_disables_mix_and_invalidates_request_output() {

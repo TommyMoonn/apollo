@@ -4,14 +4,14 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{Div, Pixels, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 
-use super::{
+use super::title_bar;
+use ::ui::{
     components,
     design::{
         EntranceFrame, METRICS as M, Palette, TextRole, page_content_limit, page_content_width,
         ui_px,
     },
     motion::SmoothScroll,
-    title_bar,
 };
 
 /// The same usable width used by the centered page column and its responsive children.

@@ -27,11 +27,11 @@ fn bgra_pixels(image: &PreviewImage) -> image::RgbaImage {
 #[cfg(windows)]
 pub(super) mod view {
     use super::*;
-    use crate::ui::{
+    use ::media::frame_capture::model::FramePosition;
+    use ::ui::{
         components,
         design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     };
-    use ::media::frame_capture::model::FramePosition;
     use gpui::{RenderImage, Window, div, img, prelude::*, rgba};
     use std::{collections::VecDeque, sync::Arc};
 

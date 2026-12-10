@@ -1,8 +1,8 @@
 //! Shared filename and destination controls for GPUI operation forms.
-use super::{
+use super::shell;
+use ::ui::{
     components,
     design::{METRICS as M, Palette, TextRole, ui_px},
-    shell,
     text_input::TextInput,
 };
 use gpui::{Div, Entity, Stateful, Window, div, prelude::*};

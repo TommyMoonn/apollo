@@ -119,7 +119,7 @@ impl SchedulerStatus {
         }
     }
 
-    fn color(self, palette: crate::ui::design::Palette) -> u32 {
+    fn color(self, palette: ::ui::design::Palette) -> u32 {
         match self {
             Self::Idle => palette.faint(),
             Self::Running => palette.status_positive,
@@ -498,10 +498,10 @@ fn error_details(error: &MediaError) -> String {
 #[cfg(windows)]
 mod view {
     use super::*;
-    use crate::ui::{
+    use crate::ui::shell;
+    use ::ui::{
         components::{self, ActionState, Button, IconRole, StatusIcon, Tone},
         design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
-        shell,
     };
     use app_core::app::queue::entries::{PendingEntryRow, QueueEntryId};
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};

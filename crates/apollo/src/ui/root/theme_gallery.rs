@@ -4,12 +4,10 @@ use gpui::{
     prelude::*, px, rgba,
 };
 
-use crate::{
-    native,
-    ui::{
-        components::{self, ActionState, Button, IconRole, Tone},
-        design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
-    },
+use crate::native;
+use ::ui::{
+    components::{self, ActionState, Button, IconRole, Tone},
+    design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
 };
 use app_core::{
     app::{

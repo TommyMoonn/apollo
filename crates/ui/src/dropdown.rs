@@ -11,7 +11,7 @@ use super::{
     design::{METRICS as M, Palette, TextRole, inset_radius_px, radius_px, ui_px},
 };
 
-pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
+pub(crate) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -24,7 +24,7 @@ pub(super) fn menu_panel(id: &'static str, palette: Palette) -> Stateful<Div> {
         .occlude()
 }
 
-pub(super) fn menu_option(
+pub(crate) fn menu_option(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
@@ -80,9 +80,9 @@ pub(super) fn menu_option(
 }
 
 /// The consuming form owns the selected value; this event requests a change.
-pub(super) struct Selected(pub usize);
+pub struct Selected(pub usize);
 
-pub(super) struct Dropdown {
+pub struct Dropdown {
     name: &'static str,
     labels: &'static [&'static str],
     selected: usize,
@@ -264,7 +264,7 @@ impl Render for Dropdown {
             })
             .id("dropdown-selector")
             .when(open, |element| {
-                element.key_context(super::shortcuts::LOCAL_INPUT_CONTEXT)
+                element.key_context(crate::text_input::LOCAL_INPUT_CONTEXT)
             })
             .on_key_down(cx.listener(Self::key_down));
         let Some(target) = bounds.get().filter(|_| open) else {

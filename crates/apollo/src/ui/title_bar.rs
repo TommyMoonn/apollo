@@ -4,7 +4,7 @@ use gpui::{
     svg,
 };
 
-use super::{
+use ::ui::{
     components::{self, ActionState, IconRole},
     design::{METRICS as M, Palette},
 };

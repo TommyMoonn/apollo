@@ -9,20 +9,17 @@ publish = false
 
 [target.'cfg(windows)'.dependencies]
 app_core.workspace = true
+ui.workspace = true
 image.workspace = true
 media.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 async-channel = "2.5.0"
 raw-window-handle = "0.6.2"
-tempfile.workspace = true
-gpui = { version = "=0.3.0", git = "https://github.com/zed-industries/gpui", rev = "4ad1a2253d014703d73980e5852e36d3a167e356", default-features = false }
+gpui.workspace = true
 gpui_platform = { version = "=0.3.0", git = "https://github.com/zed-industries/gpui", rev = "4ad1a2253d014703d73980e5852e36d3a167e356", default-features = false }
 windows = { version = "0.62.2", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
-    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_System_Com",
     "Win32_System_SystemInformation",
@@ -39,10 +36,9 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 app_core.workspace = true
+ui.workspace = true
 image.workspace = true
 media.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 raw-window-handle = "0.6.2"
 tempfile.workspace = true
 

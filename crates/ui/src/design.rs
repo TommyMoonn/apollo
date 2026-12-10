@@ -3,12 +3,12 @@
 use app_core::settings::ThemePolarity;
 
 #[cfg(any(windows, test))]
-pub(super) mod themes;
+pub mod themes;
 
 /// Theme-independent reference scene: the same desktop must be visible behind
 /// each material preview, regardless of the active application palette.
 #[cfg(windows)]
-pub(super) mod material_preview_colors {
+pub mod material_preview_colors {
     pub const WALLPAPER_START: u32 = 0x303030ff;
     pub const WALLPAPER_END: u32 = 0x777777ff;
     pub const CONTENT_LIGHT: u32 = 0xb0b0b0d0;
@@ -118,7 +118,7 @@ impl Palette {
 
     /// The workspace backing uses the exact requested alpha. Layered surfaces resolve separately.
     #[cfg(any(windows, test))]
-    pub(crate) fn workspace_background(self, opacity: u8) -> u32 {
+    pub fn workspace_background(self, opacity: u8) -> u32 {
         let alpha = (u32::from(opacity) * 255 + 50) / 100;
         (self.background & 0xffffff00) | alpha.min(255)
     }
@@ -190,7 +190,7 @@ impl Palette {
 
     /// Resolve theme contrast first; workspace alpha is owned solely by the window.
     #[cfg(any(windows, test))]
-    pub(crate) fn for_window(
+    pub fn for_window(
         self,
         background: app_core::settings::WindowBackground,
         level: app_core::settings::ContrastLevel,
@@ -362,7 +362,7 @@ impl Palette {
     /// Decorative section boundaries are quieter than ordinary separators.
     /// Preserve the resolved hue and converge on the full separator at maximum contrast.
     #[cfg(any(windows, test))]
-    pub(crate) const fn section_separator(self) -> u32 {
+    pub const fn section_separator(self) -> u32 {
         let alpha = self.separator & 255;
         (self.separator & !255) | (alpha * (255 + alpha) / 510)
     }
@@ -378,7 +378,7 @@ impl Palette {
     /// Preview samples are quiet layers, not filled control interaction states.
     /// The overlay remains visible over both an idle card and its hover wash.
     #[cfg(any(windows, test))]
-    pub(super) const fn preview_sample_fill(self) -> u32 {
+    pub const fn preview_sample_fill(self) -> u32 {
         self.hover()
     }
 
@@ -389,7 +389,7 @@ impl Palette {
     /// Persistent choice feedback is stronger than a momentary press, without
     /// changing the pressed token, control alpha, or a custom theme's ink.
     #[cfg(any(windows, test))]
-    pub(super) fn choice_fill(self, quiet: bool) -> u32 {
+    pub fn choice_fill(self, quiet: bool) -> u32 {
         let pressed = if quiet {
             self.pressed()
         } else {
@@ -546,32 +546,32 @@ fn set_effective_typeface(family: &str) {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_font_size(size: u8) {
+pub fn apply_font_size(size: u8) {
     if EFFECTIVE_FONT_SIZE.with(|current| current.replace(size) != size) {
         clear_text_measurements();
     }
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_ui_zoom(zoom: u8) {
+pub fn apply_ui_zoom(zoom: u8) {
     if EFFECTIVE_UI_ZOOM.with(|current| current.replace(zoom) != zoom) {
         clear_text_measurements();
     }
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_corner_radius(radius: u8) {
+pub fn apply_corner_radius(radius: u8) {
     EFFECTIVE_CORNER_RADIUS.with(|current| current.set(radius));
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_density(density: app_core::settings::InterfaceDensity) {
+pub fn apply_density(density: app_core::settings::InterfaceDensity) {
     EFFECTIVE_DENSITY.with(|current| current.set(density));
 }
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct DensityMetrics {
+pub struct DensityMetrics {
     pub row_gap: f32,
     pub detail_gap: f32,
     pub track_padding: f32,
@@ -581,7 +581,7 @@ pub(super) struct DensityMetrics {
 
 #[cfg(any(windows, test))]
 impl DensityMetrics {
-    pub(super) const fn for_density(density: app_core::settings::InterfaceDensity) -> Self {
+    pub const fn for_density(density: app_core::settings::InterfaceDensity) -> Self {
         use app_core::settings::InterfaceDensity::*;
         match density {
             Compact => Self {
@@ -610,7 +610,7 @@ impl DensityMetrics {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn density_metrics() -> DensityMetrics {
+pub fn density_metrics() -> DensityMetrics {
     EFFECTIVE_DENSITY.with(|density| DensityMetrics::for_density(density.get()))
 }
 
@@ -620,7 +620,7 @@ fn scaled_corner_radius(radius: u8) -> f32 {
 }
 
 #[cfg(windows)]
-pub(super) fn preview_radius_px(radius: u8) -> gpui::Pixels {
+pub fn preview_radius_px(radius: u8) -> gpui::Pixels {
     gpui::px(scaled_corner_radius(radius))
 }
 
@@ -631,7 +631,7 @@ fn effective_corner_radius() -> f32 {
 }
 
 #[cfg(windows)]
-pub(super) fn radius_px() -> gpui::Pixels {
+pub fn radius_px() -> gpui::Pixels {
     gpui::px(effective_corner_radius())
 }
 
@@ -644,7 +644,7 @@ fn inset_radius(inset: f32) -> f32 {
 }
 
 #[cfg(windows)]
-pub(super) fn inset_radius_px(inset: f32) -> gpui::Pixels {
+pub fn inset_radius_px(inset: f32) -> gpui::Pixels {
     gpui::px(inset_radius(inset))
 }
 
@@ -656,12 +656,12 @@ fn checkbox_radius(size: f32) -> f32 {
 }
 
 #[cfg(windows)]
-pub(super) fn checkbox_radius_px(size: f32) -> gpui::Pixels {
+pub(crate) fn checkbox_radius_px(size: f32) -> gpui::Pixels {
     gpui::px(checkbox_radius(size))
 }
 
 /// App content scale only. Window coordinates and native DPI remain platform-owned.
-pub(super) fn zoom_scale() -> f32 {
+pub fn zoom_scale() -> f32 {
     #[cfg(any(windows, test))]
     {
         EFFECTIVE_UI_ZOOM.with(|zoom| f32::from(zoom.get()) / 100.)
@@ -674,7 +674,7 @@ pub(super) fn zoom_scale() -> f32 {
 
 /// Convert baseline design geometry to effective logical pixels exactly once.
 #[cfg(windows)]
-pub(super) fn ui_px(value: f32) -> gpui::Pixels {
+pub fn ui_px(value: f32) -> gpui::Pixels {
     gpui::px(value * zoom_scale())
 }
 
@@ -707,7 +707,7 @@ fn resolve_typeface(requested: &str, mut exact_face: impl FnMut(&str, u16) -> bo
 }
 
 #[cfg(windows)]
-pub(super) fn apply_typeface(requested: &str, text: &gpui::TextSystem) {
+pub fn apply_typeface(requested: &str, text: &gpui::TextSystem) {
     let effective = resolve_typeface(requested, |family, weight| {
         // GPUI's Windows backend uses DirectWrite's first matching face. Its public
         // font ID API detects absent families but does not expose actual face
@@ -718,7 +718,7 @@ pub(super) fn apply_typeface(requested: &str, text: &gpui::TextSystem) {
 }
 
 #[cfg(windows)]
-pub(super) fn gpui_resolves_face(text: &gpui::TextSystem, family: &str, weight: u16) -> bool {
+pub(crate) fn gpui_resolves_face(text: &gpui::TextSystem, family: &str, weight: u16) -> bool {
     let font = font_for_family(family, weight, weight == 500);
     let id = text.resolve_font(&font);
     text.get_font_for_id(id).is_some_and(|resolved| {
@@ -799,7 +799,7 @@ fn clear_text_measurements() {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn cached_text_width(role: TextRole, label: &str, measure: impl FnOnce() -> f32) -> f32 {
+pub(crate) fn cached_text_width(role: TextRole, label: &str, measure: impl FnOnce() -> f32) -> f32 {
     TEXT_MEASUREMENTS.with(|cache| {
         let mut cache = cache.borrow_mut();
         let widths = cache.widths.entry(role).or_default();
@@ -819,7 +819,7 @@ pub(super) fn cached_text_width(role: TextRole, label: &str, measure: impl FnOnc
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn cached_text_offset(role: TextRole, measure: impl FnOnce() -> f32) -> f32 {
+pub(crate) fn cached_text_offset(role: TextRole, measure: impl FnOnce() -> f32) -> f32 {
     TEXT_MEASUREMENTS.with(|cache| {
         *cache
             .borrow_mut()
@@ -964,14 +964,14 @@ pub const METRICS: Metrics = Metrics {
 };
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_content_width_constraint(enabled: bool) {
+pub fn apply_content_width_constraint(enabled: bool) {
     CONSTRAIN_CONTENT_WIDTH.with(|current| current.set(enabled));
 }
 
 /// Optional usable-width cap in scaled logical pixels. Both shell layout and
 /// responsive measurements resolve the same preference.
 #[cfg(any(windows, test))]
-pub(super) fn page_content_limit() -> Option<f32> {
+pub fn page_content_limit() -> Option<f32> {
     CONSTRAIN_CONTENT_WIDTH.with(|enabled| {
         enabled
             .get()
@@ -981,7 +981,7 @@ pub(super) fn page_content_limit() -> Option<f32> {
 
 /// Usable page width, excluding the unscaled root border and scaled page insets.
 #[cfg(any(windows, test))]
-pub(super) fn page_content_width(viewport_width: f32) -> f32 {
+pub fn page_content_width(viewport_width: f32) -> f32 {
     let available =
         (viewport_width - 2. * METRICS.rule - 2. * METRICS.inset * zoom_scale()).max(0.);
     page_content_limit().map_or(available, |limit| available.min(limit))
@@ -993,7 +993,7 @@ pub const HOVER_MOTION_MS: u64 = 85;
 
 /// Decorative durations only; never use these for work, input or feedback timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct MotionPolicy {
+pub struct MotionPolicy {
     pub surface_ms: u64,
     pub detail_ms: u64,
     pub hover_ms: u64,
@@ -1024,12 +1024,12 @@ const fn motion_ms(baseline: u64, maximum: u64, speed: u8, reduced_motion: bool)
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn apply_motion(speed: u8, reduced_motion: bool) {
+pub fn apply_motion(speed: u8, reduced_motion: bool) {
     EFFECTIVE_MOTION.with(|current| current.set(MotionPolicy::resolve(speed, reduced_motion)));
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn effective_motion() -> MotionPolicy {
+pub fn effective_motion() -> MotionPolicy {
     EFFECTIVE_MOTION.with(std::cell::Cell::get)
 }
 
@@ -1037,7 +1037,7 @@ pub(super) fn effective_motion() -> MotionPolicy {
 /// render frequency. Ordinary updates cannot restart it. Policy changes settle
 /// an in-flight fade instead of changing its clock or replaying old motion.
 #[cfg(any(windows, test))]
-pub(super) struct SurfaceEntrance<K> {
+pub struct SurfaceEntrance<K> {
     key: Option<K>,
     started: Option<std::time::Instant>,
     duration_ms: u64,
@@ -1058,7 +1058,7 @@ impl<K> Default for SurfaceEntrance<K> {
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct EntranceFrame {
+pub struct EntranceFrame {
     pub opacity: f32,
     pub startup: bool,
     pub running: bool,
@@ -1097,9 +1097,6 @@ impl<K: PartialEq> SurfaceEntrance<K> {
         self.started = None;
     }
 }
-
-#[cfg(windows)]
-pub(super) const TRACK_GAIN_CONTROL_WIDTH: f32 = 86.0;
 
 #[cfg(test)]
 mod tests {

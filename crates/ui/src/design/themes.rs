@@ -303,25 +303,25 @@ fn validate_palette(palette: Palette) -> Result<(), String> {
     Ok(())
 }
 
-pub(in crate::ui) struct ResolvedTheme {
-    pub(in crate::ui) palette: Palette,
-    pub(in crate::ui) warning: Option<String>,
+pub struct ResolvedTheme {
+    pub palette: Palette,
+    pub warning: Option<String>,
 }
 
-pub(in crate::ui) struct ThemeEntry {
-    pub(in crate::ui) id: String,
-    pub(in crate::ui) name: String,
-    pub(in crate::ui) dark: Option<Palette>,
-    pub(in crate::ui) light: Option<Palette>,
+pub struct ThemeEntry {
+    pub id: String,
+    pub name: String,
+    dark: Option<Palette>,
+    light: Option<Palette>,
     bytes: Option<Vec<u8>>,
 }
 
 impl ThemeEntry {
-    pub(in crate::ui) fn is_bundled(&self) -> bool {
+    pub fn is_bundled(&self) -> bool {
         self.bytes.is_none()
     }
 
-    pub(in crate::ui) fn palette(&self, polarity: ThemePolarity) -> Option<Palette> {
+    pub fn palette(&self, polarity: ThemePolarity) -> Option<Palette> {
         match polarity {
             ThemePolarity::Dark => self.dark,
             ThemePolarity::Light => self.light,
@@ -395,16 +395,16 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Catalog and effective palettes are retained together. Changing System appearance
 /// or selecting an installed variant never reads disk.
-pub(in crate::ui) struct ResolvedThemes {
+pub struct ResolvedThemes {
     entries: Vec<ThemeEntry>,
-    pub(in crate::ui) warnings: Vec<String>,
+    pub warnings: Vec<String>,
     directory: Option<PathBuf>,
     dark: ResolvedTheme,
     light: ResolvedTheme,
 }
 
 impl ResolvedThemes {
-    pub(in crate::ui) fn load(settings: &AppSettings, settings_path: Option<&Path>) -> Self {
+    pub fn load(settings: &AppSettings, settings_path: Option<&Path>) -> Self {
         let directory = settings_path
             .and_then(Path::parent)
             .map(|path| path.join("themes"));
@@ -504,11 +504,11 @@ impl ResolvedThemes {
         }
     }
 
-    pub(in crate::ui) fn entries(&self) -> &[ThemeEntry] {
+    pub fn entries(&self) -> &[ThemeEntry] {
         &self.entries
     }
 
-    pub(in crate::ui) fn select(
+    pub fn select(
         &mut self,
         settings: &mut AppSettings,
         id: &str,
@@ -536,7 +536,7 @@ impl ResolvedThemes {
         true
     }
 
-    pub(in crate::ui) fn ensure_directory(&self) -> Result<&Path, String> {
+    pub fn ensure_directory(&self) -> Result<&Path, String> {
         let directory = self
             .directory
             .as_deref()
@@ -552,7 +552,7 @@ impl ResolvedThemes {
         Ok(directory)
     }
 
-    pub(in crate::ui) fn import(&self, source: &Path) -> Result<String, String> {
+    pub fn import(&self, source: &Path) -> Result<String, String> {
         let entry = ThemeEntry::from_bytes(read_theme(source)?, None)?;
         if reserved_theme_id(&entry.id) {
             return Err("Theme ID belongs to a bundled theme.".into());
@@ -565,7 +565,7 @@ impl ResolvedThemes {
         Ok(entry.id)
     }
 
-    pub(in crate::ui) fn export(&self, id: &str, destination: &Path) -> Result<(), String> {
+    pub fn export(&self, id: &str, destination: &Path) -> Result<(), String> {
         let bytes = self.custom_bytes(id)?;
         write_new(destination, bytes)
     }
@@ -578,7 +578,7 @@ impl ResolvedThemes {
             .ok_or_else(|| "Select an installed custom theme.".into())
     }
 
-    pub(in crate::ui) fn remove(&self, id: &str) -> Result<(), String> {
+    pub fn remove(&self, id: &str) -> Result<(), String> {
         let bytes = self.custom_bytes(id)?;
         let path = self.ensure_directory()?.join(format!("{id}.json"));
         if read_theme(&path)? != bytes {
@@ -587,11 +587,7 @@ impl ResolvedThemes {
         fs::remove_file(path).map_err(|e| e.to_string())
     }
 
-    pub(in crate::ui) fn effective(
-        &self,
-        mode: ThemePreference,
-        system_is_light: bool,
-    ) -> &ResolvedTheme {
+    pub fn effective(&self, mode: ThemePreference, system_is_light: bool) -> &ResolvedTheme {
         match mode.polarity(system_is_light) {
             ThemePolarity::Dark => &self.dark,
             ThemePolarity::Light => &self.light,

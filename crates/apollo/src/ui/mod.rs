@@ -2,11 +2,8 @@
 pub mod audio_extract;
 #[cfg(any(windows, test))]
 pub mod audio_mix;
-#[cfg(windows)]
-pub mod components;
-pub mod design;
-#[cfg(windows)]
-mod dropdown;
+#[cfg(any(windows, test))]
+mod field_specs;
 #[cfg(windows)]
 pub mod file_intake;
 #[cfg(any(windows, test))]
@@ -16,14 +13,11 @@ mod frame_position;
 #[cfg(any(windows, test))]
 mod frame_preview;
 #[cfg(any(windows, test))]
-mod icons;
-#[cfg(any(windows, test))]
 pub mod layout;
 #[cfg(any(windows, test))]
 mod media_lifecycle;
-#[cfg(any(windows, test))]
-mod motion;
-mod number;
+#[cfg(windows)]
+mod operation_icons;
 #[cfg(windows)]
 mod output;
 pub mod queue;
@@ -35,14 +29,8 @@ pub mod root;
 mod shell;
 #[cfg(windows)]
 mod shortcuts;
-#[cfg(any(windows, test))]
-mod slider;
-#[cfg(windows)]
-mod text_input;
 #[cfg(windows)]
 mod title_bar;
-#[cfg(any(windows, test))]
-mod typeface_picker;
 #[cfg(any(windows, test))]
 pub mod upscale;
 #[cfg(any(windows, test))]

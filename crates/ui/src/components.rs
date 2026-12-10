@@ -27,7 +27,7 @@ pub enum Tone {
 pub use super::icons::IconRole;
 use super::icons::SPINNER_PATH;
 
-pub(super) type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Disabled and busy controls cannot carry an activation callback.
 pub enum ActionState {
@@ -59,7 +59,7 @@ impl<'a> Button<'a> {
         }
     }
 
-    pub(super) fn truncate_label(mut self) -> Self {
+    pub fn truncate_label(mut self) -> Self {
         self.truncate_label = true;
         self
     }
@@ -77,15 +77,11 @@ impl<'a> Button<'a> {
     }
 
     /// Icon-only buttons are square; use this height when measuring their width.
-    pub(super) fn minimum_height(&self) -> Pixels {
+    pub fn minimum_height(&self) -> Pixels {
         control_height()
     }
 
-    pub(super) fn measured_width_with(
-        &self,
-        text: &WindowTextSystem,
-        icon: Option<IconRole>,
-    ) -> Pixels {
+    pub fn measured_width_with(&self, text: &WindowTextSystem, icon: Option<IconRole>) -> Pixels {
         let icon_width = if icon.is_some() {
             M.icon_size + M.tight
         } else {
@@ -127,7 +123,7 @@ impl<'a> Button<'a> {
     }
 
     /// Square action inside a joined control whose outer border owns one pixel per edge.
-    pub(super) fn render_joined_icon(
+    pub fn render_joined_icon(
         self,
         icon: IconRole,
         palette: Palette,
@@ -326,7 +322,7 @@ fn label_width(
     })
 }
 
-pub(super) fn text_width(text: &WindowTextSystem, role: TextRole, label: &str) -> Pixels {
+pub fn text_width(text: &WindowTextSystem, role: TextRole, label: &str) -> Pixels {
     px(super::design::cached_text_width(role, label, || {
         let typography = role.resolve();
         let run = TextRun {
@@ -345,13 +341,13 @@ pub(super) fn text_width(text: &WindowTextSystem, role: TextRole, label: &str) -
     }))
 }
 
-pub(super) fn control_text_offset(window: &Window) -> Pixels {
+pub(crate) fn control_text_offset(window: &Window) -> Pixels {
     text_center_offset(TextRole::Control, window)
 }
 
 /// Center a stable capital-height reference instead of the font's full line box.
 /// GPUI caches the reference layout for the resolved font and size.
-pub(super) fn text_center_offset(role: TextRole, window: &Window) -> Pixels {
+pub fn text_center_offset(role: TextRole, window: &Window) -> Pixels {
     let offset = super::design::cached_text_offset(role, || {
         let typography = role.resolve();
         let text = window.text_system();
@@ -407,14 +403,14 @@ pub fn icon_action(
 }
 
 /// Shared minimum control height in effective logical pixels.
-pub(super) fn control_height() -> Pixels {
+pub fn control_height() -> Pixels {
     ui_px(M.compact_height)
         .max(px(TextRole::Control.resolve().line_height) + ui_px(2. * (M.tight + M.rule)))
 }
 
 /// All settings steppers use one measured editor width, including signed
 /// fractional values. Longer custom dimensions can scroll within the editor.
-pub(super) fn number_editor_width(window: &Window) -> Pixels {
+pub fn number_editor_width(window: &Window) -> Pixels {
     ui_px(56.).max(
         text_width(window.text_system(), TextRole::Control, "-70.0") + ui_px(2. * M.compact + 2.),
     )
@@ -422,11 +418,11 @@ pub(super) fn number_editor_width(window: &Window) -> Pixels {
 
 /// Measure only the displayed unit so the complete control ends flush with
 /// its row. The editor width and the gap do not depend on the unit length.
-pub(super) fn number_unit_width(window: &Window, unit: &str) -> Pixels {
+pub(crate) fn number_unit_width(window: &Window, unit: &str) -> Pixels {
     text_width(window.text_system(), TextRole::Control, unit)
 }
 
-pub(super) fn number_with_unit(
+pub fn number_with_unit(
     control: impl IntoElement,
     unit: &'static str,
     palette: Palette,
@@ -451,7 +447,7 @@ pub(super) fn number_with_unit(
 }
 
 /// The shared joined shell keeps the field and both buttons the same size.
-pub(super) fn number_stepper(
+pub fn number_stepper(
     decrement: Stateful<Div>,
     field: impl IntoElement,
     increment: Stateful<Div>,
@@ -497,13 +493,10 @@ pub fn selector(items: impl IntoIterator<Item = Stateful<Div>>) -> Div {
         .children(items)
 }
 
-pub(super) const SEGMENTED_PADDING: f32 = 2.;
+pub const SEGMENTED_PADDING: f32 = 2.;
 
 /// Joined settings choices, with the same button focus and interaction contract.
-pub(super) fn segmented_selector(
-    items: impl IntoIterator<Item = Stateful<Div>>,
-    palette: Palette,
-) -> Div {
+pub fn segmented_selector(items: impl IntoIterator<Item = Stateful<Div>>, palette: Palette) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -524,7 +517,7 @@ pub(super) fn segmented_selector(
 
 /// Paint-only entry feedback. Keep element identity stable across policy changes;
 /// GPUI snaps one-shot animations to their end when reduced motion is enabled.
-pub(super) fn fade_in<E: Styled + IntoElement + 'static>(
+pub(crate) fn fade_in<E: Styled + IntoElement + 'static>(
     element: E,
     id: impl Into<ElementId>,
     duration_ms: u64,
@@ -557,7 +550,7 @@ pub fn heading(label: impl Into<gpui::SharedString>) -> Div {
 }
 
 /// Keep operation headings aligned, whether or not they have trailing actions.
-pub(super) fn section_header(
+pub fn section_header(
     label: &'static str,
     actions: impl IntoIterator<Item = Stateful<Div>>,
 ) -> Div {
@@ -578,13 +571,13 @@ pub(super) fn section_header(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum TrackChoice {
+pub enum TrackChoice {
     Multiple,
     Single,
 }
 
 /// Share track identity and selection styling; the caller owns row fill and accessories.
-pub(super) fn track_choice(
+pub fn track_choice(
     id: impl Into<ElementId>,
     kind: TrackChoice,
     title: String,
@@ -668,11 +661,11 @@ pub(super) fn track_choice(
     with_tooltip(row, accessible, palette)
 }
 
-pub(super) const THEME_PREVIEW_WIDTH: f32 = 224.;
+pub(crate) const THEME_PREVIEW_WIDTH: f32 = 224.;
 
 /// A stable-sized, keyboard-selectable visual choice. The caller owns the
 /// thumbnail and the persisted value; selection never changes card geometry.
-pub(super) fn preview_choice(
+pub fn preview_choice(
     id: impl Into<ElementId>,
     label: &str,
     thumbnail: Div,
@@ -737,7 +730,7 @@ pub fn separator(palette: Palette) -> Div {
 }
 
 /// Settings section boundaries are decorative, not control outlines.
-pub(super) fn section_separator(palette: Palette) -> Div {
+pub fn section_separator(palette: Palette) -> Div {
     separator_line(palette.section_separator())
 }
 
@@ -944,7 +937,7 @@ fn determinate_fraction(fraction: Option<f32>) -> Option<f32> {
 }
 
 /// Shared measured track. The owner supplies adjacent visible progress text.
-pub(super) fn progress_track(
+pub fn progress_track(
     id: impl Into<ElementId>,
     label: &str,
     fraction: f32,
@@ -1102,11 +1095,11 @@ pub fn toggle_switch(
 }
 
 /// Keep warning indicators aligned and sized consistently across surfaces.
-pub(super) fn warning_slot_size(window: &Window) -> Pixels {
+pub fn warning_slot_size(window: &Window) -> Pixels {
     window.pixel_snap(ui_px(20.))
 }
 
-pub(super) fn warning_indicator(role: TextRole, palette: Palette, window: &Window) -> Div {
+pub fn warning_indicator(role: TextRole, palette: Palette, window: &Window) -> Div {
     div()
         .size(warning_slot_size(window))
         .flex_shrink_0()
@@ -1138,13 +1131,13 @@ thread_local! {
     static HELP_TOOLTIPS: Cell<app_core::settings::HelpTooltips> = const { Cell::new(app_core::settings::HelpTooltips::Default) };
 }
 
-pub(super) fn apply_help_tooltips(preference: app_core::settings::HelpTooltips) {
+pub fn apply_help_tooltips(preference: app_core::settings::HelpTooltips) {
     HELP_TOOLTIPS.set(preference);
 }
 
 /// Opt in only for nonessential help. The ordinary tooltip path is unaffected
 /// so errors, full paths, truncated text and icon-only action names remain available.
-pub(super) fn with_help_tooltip(
+pub fn with_help_tooltip(
     trigger: Stateful<Div>,
     text: impl Into<String>,
     redundant: bool,
@@ -1157,7 +1150,7 @@ pub(super) fn with_help_tooltip(
     }
 }
 
-pub(super) fn with_tooltip(
+pub fn with_tooltip(
     trigger: Stateful<Div>,
     text: impl Into<String>,
     palette: Palette,
@@ -1442,15 +1435,14 @@ mod tests {
         };
         let alternatives = ["Queue", "Queue (99)"];
         let reserved = reserve_label_width("Queue", &alternatives, M.related, measure);
-        for count in [0, 1, 99] {
-            let label = crate::ui::queue_count_label(count);
+        for label in ["Queue", "Queue (1)", "Queue (99)"] {
             assert_eq!(
-                reserve_label_width(&label, &alternatives, M.related, measure),
+                reserve_label_width(label, &alternatives, M.related, measure),
                 reserved
             );
         }
-        let label = crate::ui::queue_count_label(1000);
-        assert!(reserve_label_width(&label, &alternatives, M.related, measure) > reserved);
+        let label = "Queue (1000)";
+        assert!(reserve_label_width(label, &alternatives, M.related, measure) > reserved);
     }
 
     #[test]

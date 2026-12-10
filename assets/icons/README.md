@@ -1,6 +1,6 @@
 # Interface icons
 
-Lucide 0.468.0 is the default icon pack. Existing SVG files and paths remain unchanged. `crates/apollo/src/ui/icons.rs` is the authoritative manifest and semantic resolver; features use `IconRole`, not filenames. The upstream pin and license notices are in `THIRD_PARTY_NOTICES.md`.
+Lucide 0.468.0 is the default icon pack. Existing SVG files and paths remain unchanged. `crates/ui/src/icons.rs` is the authoritative manifest and semantic resolver; features use `IconRole`, not filenames. The upstream pin and license notices are in `THIRD_PARTY_NOTICES.md`.
 
 ## Semantic coverage
 

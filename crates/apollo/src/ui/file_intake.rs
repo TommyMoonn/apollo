@@ -1,7 +1,7 @@
 //! Source-first GPUI presentation. Actions are supplied by the root.
 use gpui::{Div, Stateful, div, prelude::*, rgba};
 
-use super::{
+use ::ui::{
     components,
     design::{METRICS as M, Palette, TextRole, ui_px},
 };

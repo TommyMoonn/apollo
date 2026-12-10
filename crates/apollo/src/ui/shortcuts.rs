@@ -3,7 +3,7 @@ use app_core::settings::shortcuts::binding_error;
 
 /// Local input owners opt out of global shortcuts without consuming printable
 /// key-down events (Windows must still translate them into character input).
-pub(super) const LOCAL_INPUT_CONTEXT: &str = "ApolloLocalInput";
+use ::ui::text_input::LOCAL_INPUT_CONTEXT;
 
 pub(super) fn local_input(window: &gpui::Window) -> bool {
     window

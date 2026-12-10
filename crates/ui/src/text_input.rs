@@ -1,11 +1,9 @@
 //! Single-line native text input for operation filenames and numeric fields. GPUI owns IME delivery.
 use super::{
-    audio_mix::GAIN_SPEC,
     components::{self, ActionState, Button, IconRole, Tone},
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
     number::NumberSpec,
 };
-use ::media::audio_mix::model::TrackGain;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId, InspectorElementId,
@@ -15,10 +13,12 @@ use gpui::{
 };
 use std::ops::Range;
 
-pub(super) struct Changed(pub String);
-pub(super) struct Settled;
+pub const LOCAL_INPUT_CONTEXT: &str = "ApolloLocalInput";
 
-pub(super) struct TextInput {
+pub struct Changed(pub String);
+pub struct Settled;
+
+pub struct TextInput {
     focus: FocusHandle,
     label: String,
     placeholder: Option<SharedString>,
@@ -45,12 +45,12 @@ impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<Settled> for TextInput {}
 
 impl TextInput {
-    pub(super) fn new(value: String, cx: &mut Context<Self>) -> Self {
+    pub fn new_labeled(value: String, label: &str, cx: &mut Context<Self>) -> Self {
         let end = value.len();
         let content: SharedString = value.into();
         Self {
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            label: "Filename stem".to_owned(),
+            label: label.to_owned(),
             placeholder: None,
             bordered: true,
             stepper: false,
@@ -72,29 +72,17 @@ impl TextInput {
             palette: Palette::DARK,
         }
     }
-    pub(super) fn new_labeled(value: String, label: &str, cx: &mut Context<Self>) -> Self {
-        let mut input = Self::new(value, cx);
-        input.label = label.to_owned();
-        input
-    }
-    pub(super) fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+    pub(crate) fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = Some(placeholder.into());
     }
-    pub(super) fn set_borderless(&mut self) {
+    pub(crate) fn set_borderless(&mut self) {
         self.bordered = false;
     }
-    pub(super) fn set_joined_field(&mut self) {
+    pub fn set_joined_field(&mut self) {
         self.set_borderless();
         self.joined_field = true;
     }
-    pub(super) fn new_timestamp(
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::new_settled_text(value, "Current timestamp", window, cx)
-    }
-    pub(super) fn new_settled_text(
+    pub fn new_settled_text(
         value: String,
         label: &str,
         window: &mut Window,
@@ -109,15 +97,7 @@ impl TextInput {
         }));
         input
     }
-    pub(super) fn new_gain(
-        gain: TrackGain,
-        label: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::new_number(gain.tenths_db(), label, GAIN_SPEC, window, cx)
-    }
-    pub(super) fn new_stepper(
+    pub fn new_stepper(
         value: i16,
         label: String,
         spec: NumberSpec,
@@ -131,7 +111,7 @@ impl TextInput {
     }
     /// A plain numeric field that commits complete edits instead of publishing
     /// intermediate keystrokes. Sliders and joined steppers share this policy.
-    pub(super) fn new_committed_number(
+    pub(crate) fn new_committed_number(
         value: i16,
         label: String,
         spec: NumberSpec,
@@ -142,15 +122,14 @@ impl TextInput {
         input.commit_number_on_finish = true;
         input
     }
-    pub(super) fn new_number(
+    pub fn new_number(
         value: i16,
         label: String,
         spec: NumberSpec,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut input = Self::new(spec.format(value), cx);
-        input.label = label;
+        let mut input = Self::new_labeled(spec.format(value), &label, cx);
         input.number = Some((value, spec));
         input._blur_subscription = Some(cx.on_blur(&input.focus, window, |input, window, cx| {
             input.selecting = false;
@@ -163,22 +142,7 @@ impl TextInput {
         }));
         input
     }
-    pub(super) fn sync_gain(
-        &mut self,
-        gain: TrackGain,
-        enabled: bool,
-        palette: Palette,
-        window: &Window,
-    ) {
-        self.sync_number(gain.tenths_db(), enabled, palette, window);
-    }
-    pub(super) fn sync_number(
-        &mut self,
-        value: i16,
-        enabled: bool,
-        palette: Palette,
-        window: &Window,
-    ) {
+    pub fn sync_number(&mut self, value: i16, enabled: bool, palette: Palette, window: &Window) {
         self.enabled = enabled;
         self.palette = palette;
         if let Some((previous, spec)) = self.number
@@ -240,7 +204,7 @@ impl TextInput {
             self.committed = self.content.clone();
         }
     }
-    pub(super) fn sync(&mut self, value: &str, enabled: bool, palette: Palette) {
+    pub fn sync(&mut self, value: &str, enabled: bool, palette: Palette) {
         self.enabled = enabled;
         self.palette = palette;
         if self.committed.as_ref() != value {
@@ -255,7 +219,7 @@ impl TextInput {
             }
         }
     }
-    pub(super) fn sync_settled_text(
+    pub fn sync_settled_text(
         &mut self,
         value: &str,
         enabled: bool,
@@ -269,10 +233,10 @@ impl TextInput {
             self.sync(value, enabled, palette);
         }
     }
-    pub(super) fn text(&self) -> &str {
+    pub fn text(&self) -> &str {
         self.content.as_ref()
     }
-    pub(super) fn restore_text(&mut self, value: &str) {
+    pub fn restore_text(&mut self, value: &str) {
         if self.committed.as_ref() != value || self.content.as_ref() != value {
             self.content = value.to_owned().into();
             self.committed = self.content.clone();
@@ -283,10 +247,10 @@ impl TextInput {
             self.layout = None;
         }
     }
-    pub(super) fn focus_handle(&self) -> FocusHandle {
+    pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }
-    pub(super) fn composing(&self) -> bool {
+    pub fn composing(&self) -> bool {
         self.marked.is_some()
     }
     fn selection(&self) -> Range<usize> {
@@ -823,7 +787,7 @@ impl Render for TextInput {
             .when(self.enabled, |element| {
                 element
                     .track_focus(&self.focus)
-                    .key_context(super::shortcuts::LOCAL_INPUT_CONTEXT)
+                    .key_context(LOCAL_INPUT_CONTEXT)
                     .tab_index(0)
                     .cursor(CursorStyle::IBeam)
                     .when(bordered, |element| {

@@ -5,18 +5,20 @@ use gpui::{
 };
 
 use crate::ui::{
-    self,
+    field_specs::{
+        CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_HEIGHT_SPEC,
+        WINDOW_OPACITY_SPEC, WINDOW_WIDTH_SPEC,
+    },
+    shell,
+};
+use ::ui::{
     components::{self, ActionState, Button, IconRole, Tone},
     design::{
         DensityMetrics, METRICS as M, Palette, TextRole, inset_radius_px,
         material_preview_colors as scene_colors, preview_radius_px, radius_px, ui_px,
     },
     icons,
-    number::{
-        CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, NumberSpec, UI_ZOOM_SPEC,
-        WINDOW_HEIGHT_SPEC, WINDOW_OPACITY_SPEC, WINDOW_WIDTH_SPEC,
-    },
-    shell,
+    number::NumberSpec,
 };
 use app_core::settings::{
     self, DefaultOperation, HelpTooltips, InterfaceDensity, InterfaceSettings, RadiusChoice,
@@ -681,7 +683,7 @@ impl ApolloRoot {
         .fold(ui_px(M.header_identity_min_width), |width, label| {
             width.max(label)
         });
-        let slider_width = ui::slider::control_width(window);
+        let slider_width = ::ui::slider::control_width(window);
         let backdrop_width = Button::new("measure-blur", "Blur", Tone::Quiet)
             .measured_width(window)
             + Button::new("measure-mica", "Mica", Tone::Quiet).measured_width(window)
@@ -1157,7 +1159,7 @@ impl ApolloRoot {
         let slider_row = |label: &'static str,
                           spec: NumberSpec,
                           value: u8,
-                          slider: &gpui::Entity<ui::slider::Slider>,
+                          slider: &gpui::Entity<::ui::slider::Slider>,
                           cx: &mut Context<Self>| {
             slider.update(cx, |slider, _| {
                 slider.sync(value, self.can_navigate(), palette)
@@ -1172,7 +1174,7 @@ impl ApolloRoot {
         let stepper_row = |label: &'static str,
                            spec: NumberSpec,
                            value: u8,
-                           input: &gpui::Entity<ui::text_input::TextInput>,
+                           input: &gpui::Entity<::ui::text_input::TextInput>,
                            cx: &mut Context<Self>| {
             input.update(cx, |input, _| {
                 input.sync_number(i16::from(value), self.can_navigate(), palette, window);
@@ -1264,7 +1266,7 @@ impl ApolloRoot {
                 })
         });
         let requested = self.core.settings().typeface();
-        let effective = ui::design::effective_typeface();
+        let effective = ::ui::design::effective_typeface();
         let warning_slot_size = components::warning_slot_size(window);
         let fallback_warning = (requested != effective.as_ref()).then(|| {
             let reason = format!(

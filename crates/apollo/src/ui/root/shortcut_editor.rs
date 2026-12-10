@@ -1,7 +1,7 @@
 //! Settings-only keyboard capture and explicit conflict resolution.
 use gpui::{Context, Div, KeyDownEvent, Pixels, Window, div, prelude::*};
 
-use crate::ui::{
+use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, ui_px},
 };

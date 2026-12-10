@@ -74,16 +74,16 @@ mod view {
     };
 
     use super::FamilyList;
-    use crate::ui::{
+    use crate::{
         components::{self, ActionState, Button, IconRole, Tone},
         design::{METRICS as M, Palette, radius_px, ui_px},
         dropdown::menu_option,
         text_input::{Changed, TextInput},
     };
 
-    pub(in crate::ui) struct FamilySelected(pub String);
+    pub struct FamilySelected(pub String);
 
-    pub(in crate::ui) struct TypefacePicker {
+    pub struct TypefacePicker {
         families: FamilyList,
         loading: bool,
         selected: String,
@@ -415,7 +415,7 @@ mod view {
                 })
                 .id("typeface-selector")
                 .when(open, |element| {
-                    element.key_context(super::super::shortcuts::LOCAL_INPUT_CONTEXT)
+                    element.key_context(crate::text_input::LOCAL_INPUT_CONTEXT)
                 })
                 .on_key_down(cx.listener(Self::key_down));
             let Some(target) = bounds.get().filter(|_| open) else {
@@ -538,7 +538,7 @@ mod view {
                         .child(components::fade_in(
                             menu,
                             "typeface-entry",
-                            crate::ui::design::effective_motion().detail_ms,
+                            crate::design::effective_motion().detail_ms,
                             0.25,
                         )),
                 )
@@ -549,7 +549,7 @@ mod view {
 }
 
 #[cfg(windows)]
-pub(super) use view::{FamilySelected, TypefacePicker};
+pub use view::{FamilySelected, TypefacePicker};
 
 #[cfg(test)]
 mod tests {

@@ -43,7 +43,7 @@ impl SliderRange {
 #[cfg(windows)]
 mod view {
     use super::{NumberSpec, SliderRange};
-    use crate::ui::{
+    use crate::{
         components,
         design::{METRICS as M, Palette, radius_px, ui_px},
         motion::{PointerDrag, detail_spring},
@@ -56,12 +56,12 @@ mod view {
     };
     use std::{cell::Cell, rc::Rc};
 
-    pub(in crate::ui) struct SliderChanged {
+    pub struct SliderChanged {
         pub value: u8,
         pub settled: bool,
     }
 
-    pub(in crate::ui) struct Slider {
+    pub struct Slider {
         id: &'static str,
         label: &'static str,
         unit: &'static str,
@@ -203,7 +203,7 @@ mod view {
     /// Paint the moving fill and thumb inside one measured layout element.
     /// Listen during window capture so a drag keeps tracking outside the track
     /// without starting a GPUI drag-and-drop preview (which refreshes the window).
-    pub(in crate::ui) fn slider_track(
+    pub fn slider_track(
         measured: Rc<Cell<Option<Bounds<Pixels>>>>,
         fraction: f32,
         colors: [u32; 3],
@@ -257,7 +257,7 @@ mod view {
     }
 
     /// Reserve enough space for the widest supported appearance slider.
-    pub(in crate::ui) fn control_width(window: &Window) -> Pixels {
+    pub fn control_width(window: &Window) -> Pixels {
         width_for_unit(window, "px").max(width_for_unit(window, "%"))
     }
 
@@ -406,24 +406,31 @@ mod view {
 }
 
 #[cfg(windows)]
-pub(super) use view::{Slider, SliderChanged, control_width, slider_track};
+pub use view::{Slider, SliderChanged, control_width, slider_track};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use crate::ui::number::{
-        CONTRAST_SPEC, CORNER_RADIUS_SPEC, FONT_SIZE_SPEC, UI_ZOOM_SPEC, WINDOW_OPACITY_SPEC,
-    };
+    const fn spec(minimum: i16, maximum: i16, step: i16) -> NumberSpec {
+        NumberSpec {
+            minimum,
+            maximum,
+            step,
+            unit: "%",
+            whole_units: true,
+        }
+    }
+    const STEPPED: NumberSpec = spec(80, 150, 5);
 
     #[test]
     fn slider_and_numeric_entry_agree_on_supported_values() {
         for spec in [
-            FONT_SIZE_SPEC,
-            UI_ZOOM_SPEC,
-            CORNER_RADIUS_SPEC,
-            WINDOW_OPACITY_SPEC,
-            CONTRAST_SPEC,
+            spec(6, 72, 1),
+            STEPPED,
+            spec(0, 24, 1),
+            spec(60, 95, 1),
+            spec(0, 100, 1),
         ] {
             let range = SliderRange::new(spec);
             assert_eq!(range.value_at(-0.1), range.min);
@@ -437,11 +444,11 @@ mod tests {
     }
 
     #[test]
-    fn stepped_slider_drag_and_keyboard_reach_only_valid_zoom_values() {
-        let range = SliderRange::new(UI_ZOOM_SPEC);
+    fn stepped_slider_drag_and_keyboard_reach_only_valid_values() {
+        let range = SliderRange::new(STEPPED);
         for i in 0..=1000 {
             let value = range.value_at(i as f32 / 1000.);
-            assert!(UI_ZOOM_SPEC.parse(&value.to_string()).is_some());
+            assert!(STEPPED.parse(&value.to_string()).is_some());
         }
         assert_eq!(range.value_at(0.5), 115);
         assert_eq!(range.offset(100, 1), 105);

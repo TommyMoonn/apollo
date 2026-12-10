@@ -9,7 +9,6 @@ use settings_view::SettingsPage;
 use shortcut_editor::ShortcutEdit;
 
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -46,12 +45,14 @@ use app_core::{
 };
 
 use super::{
-    components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
-    design::{FONT_FAMILY, METRICS as M, Palette, TextRole, WORDMARK_FAMILY, radius_px, ui_px},
     file_intake,
-    motion::SmoothScroll,
     queue::{self, FinishedAction, WaitingAction, WaitingControls},
     shell, title_bar,
+};
+use ::ui::{
+    components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
+    design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
+    motion::SmoothScroll,
     typeface_picker::{FamilySelected, TypefacePicker},
 };
 
@@ -165,7 +166,7 @@ const REMUX_FORMATS: [MediaContainer; 2] = [MediaContainer::Mp4, MediaContainer:
 struct OutputControls {
     operation: Operation,
     session: u64,
-    input: gpui::Entity<super::text_input::TextInput>,
+    input: gpui::Entity<::ui::text_input::TextInput>,
     _subscription: gpui::Subscription,
     _observation: gpui::Subscription,
 }
@@ -173,44 +174,44 @@ struct OutputControls {
 struct FormatControl {
     session: u64,
     operation: Operation,
-    input: gpui::Entity<super::dropdown::Dropdown>,
+    input: gpui::Entity<::ui::dropdown::Dropdown>,
     _subscription: gpui::Subscription,
 }
 struct SharedTimestampControl {
     session: u64,
-    input: gpui::Entity<super::text_input::TextInput>,
+    input: gpui::Entity<::ui::text_input::TextInput>,
     _subscription: gpui::Subscription,
     _observation: gpui::Subscription,
 }
 struct MixerTrackControl {
     presentation: super::audio_mix::TrackPresentation,
     metadata: String,
-    gain: gpui::Entity<super::text_input::TextInput>,
+    gain: gpui::Entity<::ui::text_input::TextInput>,
     _subscription: gpui::Subscription,
 }
 struct MixerControls {
     session: u64,
     tracks: Vec<MixerTrackControl>,
     shared_gain: Option<(
-        gpui::Entity<super::text_input::TextInput>,
+        gpui::Entity<::ui::text_input::TextInput>,
         gpui::Subscription,
     )>,
     targets: Vec<(
-        gpui::Entity<super::text_input::TextInput>,
+        gpui::Entity<::ui::text_input::TextInput>,
         gpui::Subscription,
     )>,
 }
 struct UpscaleControls {
     session: u64,
     values: [String; 2],
-    inputs: [gpui::Entity<super::text_input::TextInput>; 2],
+    inputs: [gpui::Entity<::ui::text_input::TextInput>; 2],
     _subscriptions: [gpui::Subscription; 2],
     _observations: [gpui::Subscription; 2],
 }
 struct UpscaleEncodingControls {
     session: u64,
-    codec: gpui::Entity<super::dropdown::Dropdown>,
-    encoder: gpui::Entity<super::dropdown::Dropdown>,
+    codec: gpui::Entity<::ui::dropdown::Dropdown>,
+    encoder: gpui::Entity<::ui::dropdown::Dropdown>,
     _subscriptions: [gpui::Subscription; 2],
 }
 struct UpscaleQualityControl {
@@ -218,16 +219,16 @@ struct UpscaleQualityControl {
     codec: ::media::upscale::model::VideoCodec,
     backend: ::media::upscale::model::VideoEncoderBackend,
     value: String,
-    input: gpui::Entity<super::text_input::TextInput>,
+    input: gpui::Entity<::ui::text_input::TextInput>,
     _subscription: gpui::Subscription,
     _observation: gpui::Subscription,
 }
 struct FramePositionControls {
     session: u64,
-    input: gpui::Entity<super::text_input::TextInput>,
+    input: gpui::Entity<::ui::text_input::TextInput>,
     scrubber: gpui::Entity<super::frame_position::Scrubber>,
-    step: gpui::Entity<super::dropdown::Dropdown>,
-    custom_step: gpui::Entity<super::text_input::TextInput>,
+    step: gpui::Entity<::ui::dropdown::Dropdown>,
+    custom_step: gpui::Entity<::ui::text_input::TextInput>,
     custom_text: String,
     _subscriptions: [gpui::Subscription; 7],
 }
@@ -240,7 +241,7 @@ struct ApolloRoot {
     shortcut_edit: Option<ShortcutEdit>,
     shortcut_space_down: bool,
     shortcut_focus: HashMap<Command, FocusHandle>,
-    entrance: super::design::SurfaceEntrance<SurfaceKey>,
+    entrance: ::ui::design::SurfaceEntrance<SurfaceKey>,
     focus: FocusHandle,
     whole_page_scroll: Rc<Cell<bool>>,
     dialog_focus: FocusHandle,
@@ -285,7 +286,7 @@ struct ApolloRoot {
     file_dialog: FileDialogOwner,
     dialog_origin: Option<InputDialogOrigin>,
     settings_path: Option<PathBuf>,
-    themes: super::design::themes::ResolvedThemes,
+    themes: ::ui::design::themes::ResolvedThemes,
     theme_message: Option<String>,
     theme_export_id: Option<String>,
     theme_remove_id: Option<String>,
@@ -295,24 +296,24 @@ struct ApolloRoot {
     settings_dirty: bool,
     typeface_picker: gpui::Entity<TypefacePicker>,
     _typeface_subscription: Subscription,
-    default_operation_dropdown: gpui::Entity<super::dropdown::Dropdown>,
+    default_operation_dropdown: gpui::Entity<::ui::dropdown::Dropdown>,
     _default_operation_subscription: Subscription,
-    window_size_dropdown: gpui::Entity<super::dropdown::Dropdown>,
-    window_width_input: gpui::Entity<super::text_input::TextInput>,
-    window_height_input: gpui::Entity<super::text_input::TextInput>,
+    window_size_dropdown: gpui::Entity<::ui::dropdown::Dropdown>,
+    window_width_input: gpui::Entity<::ui::text_input::TextInput>,
+    window_height_input: gpui::Entity<::ui::text_input::TextInput>,
     _window_preference_subscriptions: [Subscription; 3],
     _window_bounds_subscription: Option<Subscription>,
     window_geometry_save: Option<Task<()>>,
     window_preference_error: Option<String>,
-    font_size_input: gpui::Entity<super::text_input::TextInput>,
+    font_size_input: gpui::Entity<::ui::text_input::TextInput>,
     _font_size_subscription: Subscription,
-    ui_zoom_input: gpui::Entity<super::text_input::TextInput>,
+    ui_zoom_input: gpui::Entity<::ui::text_input::TextInput>,
     _ui_zoom_subscription: Subscription,
-    corner_radius_slider: gpui::Entity<super::slider::Slider>,
+    corner_radius_slider: gpui::Entity<::ui::slider::Slider>,
     _corner_radius_subscription: Subscription,
-    window_opacity_slider: gpui::Entity<super::slider::Slider>,
+    window_opacity_slider: gpui::Entity<::ui::slider::Slider>,
     _window_opacity_subscription: Subscription,
-    contrast_slider: gpui::Entity<super::slider::Slider>,
+    contrast_slider: gpui::Entity<::ui::slider::Slider>,
     _contrast_subscription: Subscription,
     translucency_focus: FocusHandle,
     translucency_dependents_focus: FocusHandle,
@@ -350,23 +351,23 @@ impl ApolloRoot {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let themes =
-            super::design::themes::ResolvedThemes::load(&preferences, settings_path.as_deref());
-        super::design::apply_typeface(preferences.typeface(), cx.text_system());
-        super::design::apply_font_size(preferences.font_size());
-        super::design::apply_ui_zoom(preferences.ui_zoom());
-        super::design::apply_content_width_constraint(preferences.constrain_content_width());
-        super::design::apply_corner_radius(preferences.corner_radius());
-        super::design::apply_density(preferences.interface_density());
-        super::icons::apply_pack(preferences.icon_pack());
+            ::ui::design::themes::ResolvedThemes::load(&preferences, settings_path.as_deref());
+        ::ui::design::apply_typeface(preferences.typeface(), cx.text_system());
+        ::ui::design::apply_font_size(preferences.font_size());
+        ::ui::design::apply_ui_zoom(preferences.ui_zoom());
+        ::ui::design::apply_content_width_constraint(preferences.constrain_content_width());
+        ::ui::design::apply_corner_radius(preferences.corner_radius());
+        ::ui::design::apply_density(preferences.interface_density());
+        ::ui::icons::apply_pack(preferences.icon_pack());
         components::apply_help_tooltips(preferences.interface.help_tooltips);
         let reduced = preferences.reduce_motion().resolve(native::reduce_motion());
         cx.set_reduce_motion(reduced);
-        super::design::apply_motion(preferences.animation_speed(), reduced);
+        ::ui::design::apply_motion(preferences.animation_speed(), reduced);
         let font_size_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
+            ::ui::text_input::TextInput::new_stepper(
                 i16::from(preferences.font_size()),
                 "Font size".into(),
-                super::number::FONT_SIZE_SPEC,
+                super::field_specs::FONT_SIZE_SPEC,
                 window,
                 cx,
             )
@@ -374,17 +375,17 @@ impl ApolloRoot {
         let font_size_subscription = cx.subscribe_in(
             &font_size_input,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
+            |root, _, changed: &::ui::text_input::Changed, window, cx| {
                 if let Ok(value) = changed.0.parse::<u8>() {
                     root.set_font_size_preference(value, window, cx);
                 }
             },
         );
         let ui_zoom_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
+            ::ui::text_input::TextInput::new_stepper(
                 i16::from(preferences.ui_zoom()),
                 "UI zoom".into(),
-                super::number::UI_ZOOM_SPEC,
+                super::field_specs::UI_ZOOM_SPEC,
                 window,
                 cx,
             )
@@ -392,17 +393,17 @@ impl ApolloRoot {
         let ui_zoom_subscription = cx.subscribe_in(
             &ui_zoom_input,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
+            |root, _, changed: &::ui::text_input::Changed, window, cx| {
                 if let Ok(value) = changed.0.parse::<u8>() {
                     root.set_ui_zoom_preference(value, window, cx);
                 }
             },
         );
         let corner_radius_slider = cx.new(|cx| {
-            super::slider::Slider::new(
+            ::ui::slider::Slider::new(
                 "corner-radius-slider",
                 "Corner radius",
-                super::number::CORNER_RADIUS_SPEC,
+                super::field_specs::CORNER_RADIUS_SPEC,
                 preferences.corner_radius(),
                 window,
                 cx,
@@ -411,7 +412,7 @@ impl ApolloRoot {
         let corner_radius_subscription = cx.subscribe_in(
             &corner_radius_slider,
             window,
-            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+            |root, _, changed: &::ui::slider::SliderChanged, window, cx| {
                 root.change_corner_radius(
                     |settings| settings.set_corner_radius(changed.value),
                     changed.settled,
@@ -421,10 +422,10 @@ impl ApolloRoot {
             },
         );
         let window_opacity_slider = cx.new(|cx| {
-            super::slider::Slider::new(
+            ::ui::slider::Slider::new(
                 "window-opacity-slider",
                 "Opacity",
-                super::number::WINDOW_OPACITY_SPEC,
+                super::field_specs::WINDOW_OPACITY_SPEC,
                 preferences.window_opacity(),
                 window,
                 cx,
@@ -433,7 +434,7 @@ impl ApolloRoot {
         let window_opacity_subscription = cx.subscribe_in(
             &window_opacity_slider,
             window,
-            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+            |root, _, changed: &::ui::slider::SliderChanged, window, cx| {
                 root.set_window_opacity_preference(changed.value, changed.settled, window, cx);
             },
         );
@@ -444,10 +445,10 @@ impl ApolloRoot {
             high_contrast: native::high_contrast_enabled(),
         };
         let contrast_slider = cx.new(|cx| {
-            super::slider::Slider::new(
+            ::ui::slider::Slider::new(
                 "contrast-slider",
                 "Increase contrast",
-                super::number::CONTRAST_SPEC,
+                super::field_specs::CONTRAST_SPEC,
                 preferences.effective_contrast(window_capabilities).value(),
                 window,
                 cx,
@@ -456,7 +457,7 @@ impl ApolloRoot {
         let contrast_subscription = cx.subscribe_in(
             &contrast_slider,
             window,
-            |root, _, changed: &super::slider::SliderChanged, window, cx| {
+            |root, _, changed: &::ui::slider::SliderChanged, window, cx| {
                 root.set_contrast_preference(changed.value, changed.settled, window, cx);
             },
         );
@@ -469,7 +470,7 @@ impl ApolloRoot {
             },
         );
         let default_operation_dropdown = cx.new(|cx| {
-            super::dropdown::Dropdown::new(
+            ::ui::dropdown::Dropdown::new(
                 "Default operation",
                 &settings_view::DEFAULT_OPERATION_LABELS,
                 settings_view::default_operation_index(preferences.interface.default_operation),
@@ -479,7 +480,7 @@ impl ApolloRoot {
         let default_operation_subscription = cx.subscribe_in(
             &default_operation_dropdown,
             window,
-            |root, _, selected: &super::dropdown::Selected, window, cx| {
+            |root, _, selected: &::ui::dropdown::Selected, window, cx| {
                 if let Some(&value) = settings_view::DEFAULT_OPERATIONS.get(selected.0) {
                     root.change_interface(
                         |preferences| preferences.default_operation = value,
@@ -491,7 +492,7 @@ impl ApolloRoot {
         );
         let window_preferences = preferences.interface.window;
         let window_size_dropdown = cx.new(|cx| {
-            super::dropdown::Dropdown::new(
+            ::ui::dropdown::Dropdown::new(
                 "Default window size",
                 &settings_view::WINDOW_SIZE_LABELS,
                 settings_view::window_size_index(window_preferences.size),
@@ -501,26 +502,26 @@ impl ApolloRoot {
         let window_size_subscription = cx.subscribe_in(
             &window_size_dropdown,
             window,
-            |root, _, selected: &super::dropdown::Selected, window, cx| {
+            |root, _, selected: &::ui::dropdown::Selected, window, cx| {
                 if let Some(&value) = settings_view::WINDOW_SIZES.get(selected.0) {
                     root.change_interface(|p| p.window.size = value, window, cx);
                 }
             },
         );
         let window_width_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
+            ::ui::text_input::TextInput::new_stepper(
                 window_preferences.custom_width as i16,
                 "Window width".into(),
-                super::number::WINDOW_WIDTH_SPEC,
+                super::field_specs::WINDOW_WIDTH_SPEC,
                 window,
                 cx,
             )
         });
         let window_height_input = cx.new(|cx| {
-            super::text_input::TextInput::new_stepper(
+            ::ui::text_input::TextInput::new_stepper(
                 window_preferences.custom_height as i16,
                 "Window height".into(),
-                super::number::WINDOW_HEIGHT_SPEC,
+                super::field_specs::WINDOW_HEIGHT_SPEC,
                 window,
                 cx,
             )
@@ -528,7 +529,7 @@ impl ApolloRoot {
         let width_subscription = cx.subscribe_in(
             &window_width_input,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
+            |root, _, changed: &::ui::text_input::Changed, window, cx| {
                 if let Ok(value) = changed.0.parse::<u16>() {
                     root.change_interface(|p| p.window.custom_width = value, window, cx);
                 }
@@ -537,7 +538,7 @@ impl ApolloRoot {
         let height_subscription = cx.subscribe_in(
             &window_height_input,
             window,
-            |root, _, changed: &super::text_input::Changed, window, cx| {
+            |root, _, changed: &::ui::text_input::Changed, window, cx| {
                 if let Ok(value) = changed.0.parse::<u16>() {
                     root.change_interface(|p| p.window.custom_height = value, window, cx);
                 }
@@ -1539,10 +1540,8 @@ impl ApolloRoot {
     }
 
     fn ensure_mixer_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use super::{
-            audio_mix::{AudioMixPresentation, parse_track_gain},
-            text_input::{Changed, TextInput},
-        };
+        use super::audio_mix::{AudioMixPresentation, parse_track_gain};
+        use ::ui::text_input::{Changed, TextInput};
         use app_core::app::audio_mix::MixerAction;
         let Some((session, media, draft)) = self.core.audio_mix_context() else {
             return;
@@ -1559,9 +1558,10 @@ impl ApolloRoot {
                     let id = presentation.stream_index;
                     let label = format!("{} (stream {id}) gain", presentation.title);
                     let gain = cx.new(|cx| {
-                        TextInput::new_gain(
-                            draft.track_gain(id).unwrap_or_default(),
+                        TextInput::new_number(
+                            draft.track_gain(id).unwrap_or_default().tenths_db(),
                             label,
+                            super::audio_mix::GAIN_SPEC,
                             window,
                             cx,
                         )
@@ -1629,7 +1629,13 @@ impl ApolloRoot {
                 .collect();
             let shared_gain = self.core.shared_defaults_editor().map(|edit| {
                 let gain = cx.new(|cx| {
-                    TextInput::new_gain(edit.mix_gain, "Default track gain".into(), window, cx)
+                    TextInput::new_number(
+                        edit.mix_gain.tenths_db(),
+                        "Default track gain".into(),
+                        super::audio_mix::GAIN_SPEC,
+                        window,
+                        cx,
+                    )
                 });
                 let subscription = cx.subscribe(&gain, move |root, _, change: &Changed, cx| {
                     if root.can_navigate()
@@ -1714,14 +1720,14 @@ impl ApolloRoot {
                 MixerAction::ResetGains,
                 !controls.tracks.is_empty(),
             ));
-        let gain_width = ui_px(super::design::TRACK_GAIN_CONTROL_WIDTH).max(
+        let gain_width = ui_px(super::audio_mix::TRACK_GAIN_CONTROL_WIDTH).max(
             components::text_width(window.text_system(), TextRole::Control, "-60.0")
                 + components::text_width(window.text_system(), TextRole::Secondary, "dB")
                 + ui_px(2. * (M.compact + M.rule) + M.tight),
         );
         let narrow = shell::content_width(window)
             < (ui_px(480. - 2. * M.inset) + gain_width
-                - ui_px(super::design::TRACK_GAIN_CONTROL_WIDTH));
+                - ui_px(super::audio_mix::TRACK_GAIN_CONTROL_WIDTH));
         let rows = controls
             .tracks
             .iter()
@@ -1730,8 +1736,8 @@ impl ApolloRoot {
                 let id = info.stream_index;
                 let selected = draft.is_selected(id);
                 track.gain.update(cx, |field, _| {
-                    field.sync_gain(
-                        draft.track_gain(id).unwrap_or_default(),
+                    field.sync_number(
+                        draft.track_gain(id).unwrap_or_default().tenths_db(),
                         enabled,
                         palette,
                         window,
@@ -1793,7 +1799,7 @@ impl ApolloRoot {
         div()
             .flex()
             .flex_col()
-            .gap(ui_px(super::design::density_metrics().row_gap))
+            .gap(ui_px(::ui::design::density_metrics().row_gap))
             .w_full()
             .min_w_0()
             .child(header)
@@ -1814,7 +1820,7 @@ impl ApolloRoot {
         div()
             .flex()
             .flex_col()
-            .gap(ui_px(super::design::density_metrics().row_gap))
+            .gap(ui_px(::ui::design::density_metrics().row_gap))
             .w_full()
             .min_w_0()
             .child(components::section_header("Audio track", []))
@@ -1995,11 +2001,11 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, bool) {
-        use super::{
-            text_input::{Changed, TextInput},
-            upscale::{PRESET_TARGETS, parse_custom_dimensions, sizing_preview, target_label},
+        use super::upscale::{
+            PRESET_TARGETS, parse_custom_dimensions, sizing_preview, target_label,
         };
         use ::media::upscale::model::UpscaleTarget;
+        use ::ui::text_input::{Changed, TextInput};
         let Some((session, media, draft)) = self.core.upscale_context() else {
             return (
                 components::inline_message("The source is no longer available.", palette),
@@ -2197,16 +2203,16 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
         sizing_valid: bool,
     ) -> (gpui::Div, bool) {
-        use super::{
-            dropdown::{Dropdown, Selected},
-            text_input::{Changed, TextInput},
-            upscale::{
-                CODEC_OPTIONS, ENCODER_OPTIONS, EncodingState, configuration_ready,
-                encoding_format_error, encoding_state, parse_quality, quality_range,
-                recommended_encoder,
-            },
+        use super::upscale::{
+            CODEC_OPTIONS, ENCODER_OPTIONS, EncodingState, configuration_ready,
+            encoding_format_error, encoding_state, parse_quality, quality_range,
+            recommended_encoder,
         };
         use ::media::upscale::model::{EncoderQuality, VideoCodec, VideoEncoderSelection};
+        use ::ui::{
+            dropdown::{Dropdown, Selected},
+            text_input::{Changed, TextInput},
+        };
         let Some((session, media, draft)) = self.core.upscale_context() else {
             return (div(), false);
         };
@@ -2505,14 +2511,16 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use super::{
-            dropdown::{Dropdown, Selected},
             frame_capture::{format_duration, parse_custom_step, scrubber_maximum},
             frame_position::{Scrubbed, Scrubber},
-            text_input::{Changed, Settled, TextInput},
         };
         use ::media::frame_capture::{
             frame_index::{FrameDirection, FrameStep},
             model::FramePosition,
+        };
+        use ::ui::{
+            dropdown::{Dropdown, Selected},
+            text_input::{Changed, Settled, TextInput},
         };
         use app_core::app::frame_capture::PositionSettle;
         let Some((media, editor)) = self.core.frame_context() else {
@@ -2680,7 +2688,9 @@ impl ApolloRoot {
             .as_ref()
             .is_none_or(|controls| controls.session != session)
         {
-            let input = cx.new(|cx| TextInput::new_timestamp(text.clone(), window, cx));
+            let input = cx.new(|cx| {
+                TextInput::new_settled_text(text.clone(), "Current timestamp", window, cx)
+            });
             let scrubber = cx.new(|cx| Scrubber::new(window, cx));
             let step = cx.new(|cx| Dropdown::new("Frame step", &STEP_LABELS, step_index, cx));
             let custom_step = cx.new(|cx| {
@@ -2880,7 +2890,7 @@ impl ApolloRoot {
             scrubber.sync(value, maximum, enabled, palette)
         });
         // Reserve source geometry independently of the accepted image dimensions.
-        let preview_width = (f32::from(shell::content_width(window)) / super::design::zoom_scale()
+        let preview_width = (f32::from(shell::content_width(window)) / ::ui::design::zoom_scale()
             - M.related)
             .max(1.);
         let preview_size =
@@ -3077,7 +3087,7 @@ impl ApolloRoot {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
-        use super::dropdown::{Dropdown, Selected};
+        use ::ui::dropdown::{Dropdown, Selected};
         let labels: &'static [&'static str] = match operation {
             Operation::AudioExtract => &super::audio_extract::FORMAT_OPTIONS,
             Operation::FrameCapture => &["PNG", "JPEG"],
@@ -3349,7 +3359,7 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, gpui::Div) {
-        use super::text_input::{Changed, TextInput};
+        use ::ui::text_input::{Changed, TextInput};
         let Some(edit) = self.core.shared_defaults_editor() else {
             return (div(), div());
         };
@@ -3565,8 +3575,8 @@ impl ApolloRoot {
             audio_mix::audio_mix_ready_feedback,
             output,
             remux::{RemuxPresentation, remux_ready_feedback},
-            text_input::{Changed, TextInput},
         };
+        use ::ui::text_input::{Changed, TextInput};
         use app_core::app::dialogs::OutputDraft;
         let mixer_sections = if operation == Operation::AudioMix {
             Some([
@@ -3723,7 +3733,7 @@ impl ApolloRoot {
             .as_ref()
             .is_none_or(|field| field.session != session || field.operation != operation)
         {
-            let input = cx.new(|cx| TextInput::new(stem.clone(), cx));
+            let input = cx.new(|cx| TextInput::new_labeled(stem.clone(), "Filename stem", cx));
             let subscription = cx.subscribe(&input, move |root, _, change: &Changed, cx| {
                 if !root.operation_editing_enabled() {
                     return;
@@ -4161,7 +4171,7 @@ impl ApolloRoot {
     ) {
         let before = self.core.settings().clone();
         self.core.settings_mut().set_typeface(family);
-        super::design::apply_typeface(self.core.settings().typeface(), cx.text_system());
+        ::ui::design::apply_typeface(self.core.settings().typeface(), cx.text_system());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4173,7 +4183,7 @@ impl ApolloRoot {
         if self.core.settings() == &before {
             return;
         }
-        super::design::apply_font_size(self.core.settings().font_size());
+        ::ui::design::apply_font_size(self.core.settings().font_size());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4185,7 +4195,7 @@ impl ApolloRoot {
         if self.core.settings() == &before {
             return;
         }
-        super::design::apply_ui_zoom(self.core.settings().ui_zoom());
+        ::ui::design::apply_ui_zoom(self.core.settings().ui_zoom());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4204,7 +4214,7 @@ impl ApolloRoot {
         self.core
             .settings_mut()
             .set_constrain_content_width(enabled);
-        super::design::apply_content_width_constraint(enabled);
+        ::ui::design::apply_content_width_constraint(enabled);
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4232,7 +4242,7 @@ impl ApolloRoot {
             self.persist_settings();
         }
         if changed {
-            super::design::apply_corner_radius(radius);
+            ::ui::design::apply_corner_radius(radius);
             window.refresh();
             cx.notify();
         }
@@ -4249,7 +4259,7 @@ impl ApolloRoot {
         if self.core.settings() == &before {
             return;
         }
-        super::design::apply_density(self.core.settings().interface_density());
+        ::ui::design::apply_density(self.core.settings().interface_density());
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4266,7 +4276,7 @@ impl ApolloRoot {
         if self.core.settings() == &before {
             return;
         }
-        super::icons::apply_pack(preference);
+        ::ui::icons::apply_pack(preference);
         self.persist_changed_settings(&before);
         window.refresh();
         cx.notify();
@@ -4500,10 +4510,10 @@ impl ApolloRoot {
             .settings()
             .reduce_motion()
             .resolve(native::reduce_motion());
-        let old = super::design::effective_motion();
+        let old = ::ui::design::effective_motion();
         cx.set_reduce_motion(reduced);
-        super::design::apply_motion(self.core.settings().animation_speed(), reduced);
-        if old != super::design::effective_motion() {
+        ::ui::design::apply_motion(self.core.settings().animation_speed(), reduced);
+        if old != ::ui::design::effective_motion() {
             window.refresh();
             cx.notify();
         }
@@ -4602,7 +4612,11 @@ impl ApolloRoot {
         window: &Window,
     ) -> gpui::Stateful<gpui::Div> {
         if self.core.settings().interface.show_operation_icons {
-            button.render_leading_icon(super::icons::operation_icon(operation), palette, window)
+            button.render_leading_icon(
+                super::operation_icons::operation_icon(operation),
+                palette,
+                window,
+            )
         } else {
             button.render(palette, window)
         }
@@ -5566,7 +5580,7 @@ impl Render for ApolloRoot {
             let entrance = self.entrance.sample(
                 SurfaceKey::current(&self.core),
                 Instant::now(),
-                super::design::effective_motion().surface_ms,
+                ::ui::design::effective_motion().surface_ms,
             );
             if entrance.running {
                 window.request_animation_frame();
@@ -5802,37 +5816,7 @@ fn native_window_appearance(theme: ThemePreference) -> Option<WindowAppearance> 
 
 async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
     let (opening, display_id, work, placement) = cx.update(|cx| {
-        let fonts = cx.text_system();
-        fonts
-            .add_fonts(vec![
-                Cow::Borrowed(
-                    include_bytes!(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../assets/fonts/Geist-Variable.ttf"
-                    ))
-                    .as_slice(),
-                ),
-                Cow::Borrowed(
-                    include_bytes!(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../assets/fonts/FiraCode-Regular.ttf"
-                    ))
-                    .as_slice(),
-                ),
-            ])
-            .map_err(|error| format!("Could not register Apollo's fonts: {error:#}"))?;
-        for (family, weight) in [
-            (FONT_FAMILY, 400),
-            (FONT_FAMILY, 500),
-            (FONT_FAMILY, 600),
-            (WORDMARK_FAMILY, 400),
-        ] {
-            if !super::design::gpui_resolves_face(fonts, family, weight) {
-                return Err(format!(
-                    "The bundled {family} font weight {weight} could not be resolved."
-                ));
-            }
-        }
+        ::ui::icons::register_fonts(cx.text_system())?;
         let (settings_path, preferences, settings_error) = match settings::settings_path() {
             Ok(path) => {
                 let (preferences, error) = AppSettings::load(&path);
@@ -5937,7 +5921,7 @@ pub fn run() -> ExitCode {
     let failed = Rc::new(Cell::new(false));
     let startup_failed = Rc::clone(&failed);
     gpui_platform::application()
-        .with_assets(super::icons::Assets)
+        .with_assets(::ui::icons::Assets)
         .run(move |cx: &mut App| {
             // Respect the OS text-smoothing preference instead of forcing ClearType.
             cx.set_text_rendering_mode(TextRenderingMode::PlatformDefault);

@@ -229,8 +229,30 @@ pub(super) fn codec_label(codec: VideoCodec) -> &'static str {
     }
 }
 
+/// Upscale boundaries use the full positive-even u32 domain, not NumberSpec's
+/// signed fixed-precision range. Never overflow or admit a zero boundary.
+#[cfg(any(windows, test))]
+pub(super) fn step_even_dimension(value: u32, increase: bool) -> Option<u32> {
+    let next = if increase {
+        value.checked_add(2)
+    } else {
+        value.checked_sub(2)
+    }?;
+    (next > 0 && next.is_multiple_of(2)).then_some(next)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dimension_steps_preserve_positive_even_bounds_without_overflow() {
+        use super::step_even_dimension;
+        assert_eq!(step_even_dimension(3840, true), Some(3842));
+        assert_eq!(step_even_dimension(3840, false), Some(3838));
+        assert_eq!(step_even_dimension(2, false), None);
+        assert_eq!(step_even_dimension(u32::MAX - 1, true), None);
+        assert_eq!(step_even_dimension(3841, true), None);
+    }
+
     use std::ffi::OsString;
 
     use ::media::{

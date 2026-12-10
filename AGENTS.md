@@ -32,10 +32,10 @@ Use the Rust toolchain selected by `rust-toolchain.toml` and run Cargo with `--l
 
 ## Where code lives
 
-The virtual root Cargo workspace owns release metadata, profiles, the lockfile and the target directory. The native application member is `crates/apollo`; `crates/core` (library `app_core`) owns application workflows, the scheduler and typed preferences; `crates/media` is the renderer-neutral engine. Root `assets/` and `tests/fixtures/` remain shared. Apollo depends on `app_core` and `media`, and core depends on `media`; neither core nor media depends on the renderer.
+The virtual root Cargo workspace owns release metadata, profiles, the lockfile and the target directory. The native application member is `crates/apollo`; `crates/core` (library `app_core`) owns application workflows, the scheduler and typed preferences; `crates/media` is the renderer-neutral engine; `crates/ui` owns shared appearance, assets and GPUI controls. Root `assets/` and `tests/fixtures/` remain shared. Apollo depends on `ui`, `app_core` and `media`. UI uses only core appearance preferences and constants; core depends on `media`. Neither core nor media depends on the renderer.
 
 - `crates/apollo/src/main.rs` starts the GPUI application via `crates/apollo/src/ui/root.rs`. `crates/core/src/app/` owns renderer-independent application state and route transitions.
-- `crates/apollo/src/ui/` contains operation screens, queue and batch views, shared controls, layout, typography and themes.
+- `crates/apollo/src/ui/` contains operation screens, queue and batch views, shell layout, operation-specific numeric specifications and icon mapping. `crates/ui/src/` owns shared controls, design tokens, themes, typography, motion and embedded assets.
 - `crates/media/src/media/` handles media intake, probing, tool discovery, stream models, child processes, output publication and progress parsing.
 - `crates/core/src/queue/` handles queued requests, execution order and job state.
 - `crates/media/src/audio_mix/`, `crates/media/src/upscale/`, `crates/media/src/remux/`, `crates/media/src/audio_extract/` and `crates/media/src/frame_capture/` contain editable drafts, operation requests, validation, command construction and execution. Frame Capture also handles frame indexing, previews and bounded clipboard extraction/PNG decoding. `crates/core/src/platform/clipboard.rs` owns background native clipboard publication, DIBV5 conversion and the retirement claim. `crates/core/src/app/frame_capture.rs` owns interactive editor state and worker settlement; `crates/apollo/src/ui/root.rs` routes editor actions and `crates/apollo/src/ui/frame_preview.rs` owns preview presentation. Keep exact position, session identity and request generation separate from renderer resources.
@@ -69,7 +69,7 @@ Prefer early returns and readable control flow. Write comments for invariants an
 
 ## Build a consistent, accessible interface
 
-Follow [the UI design guide](docs/DESIGN.md). New GPUI views use `crates/apollo/src/ui/design.rs`, `crates/apollo/src/ui/components.rs` and the shared page layout in `crates/apollo/src/ui/shell.rs`.
+Follow [the UI design guide](docs/DESIGN.md). New GPUI views use `crates/ui/src/design.rs`, `crates/ui/src/components.rs` and the shared page layout in `crates/apollo/src/ui/shell.rs`.
 
 Handle applicable loading, empty, error, success and cancellation states. Keep dimensions stable when feedback changes. Preserve keyboard access, visible focus, readable labels and appropriate hit areas. Follow the shared motion policy and keep animations restrained.
 

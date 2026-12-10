@@ -3,11 +3,7 @@ use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*};
 
 use crate::ui::{
     audio_mix::{GAIN_SPEC, TARGET_FIELDS},
-    components::{self, ActionState, Button, Tone},
-    design::{METRICS as M, Palette, ui_px},
-    number::{NumberSpec, step_even_dimension},
-    text_input::{Changed, Settled, TextInput},
-    upscale::{codec_label, encoder_option_label, target_label},
+    upscale::{codec_label, encoder_option_label, step_even_dimension, target_label},
 };
 use ::media::{
     audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
@@ -23,6 +19,12 @@ use ::media::{
         },
         sizing::validate_target_boundary,
     },
+};
+use ::ui::{
+    components::{self, ActionState, Button, Tone},
+    design::{METRICS as M, Palette, ui_px},
+    number::NumberSpec,
+    text_input::{Changed, Settled, TextInput},
 };
 use app_core::{
     app::{
@@ -1004,7 +1006,7 @@ impl ApolloRoot {
             return div();
         };
         input.update(cx, |input, _| {
-            input.sync_gain(gain, enabled, palette, window)
+            input.sync_number(gain.tenths_db(), enabled, palette, window)
         });
         section("Audio tracks")
             .child(preference_row("Track selection", None, tracks, palette))

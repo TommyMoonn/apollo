@@ -1,81 +1,6 @@
-//! Shared numeric input validation and stepping.
-/// Shared numeric field contract for whole-unit and fixed-precision controls.
-#[cfg(any(windows, test))]
-#[derive(Clone, Copy)]
-pub(super) struct NumberSpec {
-    pub minimum: i16,
-    pub maximum: i16,
-    pub step: i16,
-    pub unit: &'static str,
-    pub whole_units: bool,
-}
-#[cfg(any(windows, test))]
-impl NumberSpec {
-    pub fn step_value(self, value: i16) -> i16 {
-        stepped_tenths(value, self.step, self.minimum, self.maximum)
-    }
-    #[cfg(windows)]
-    pub fn format(self, value: i16) -> String {
-        if self.whole_units {
-            value.to_string()
-        } else {
-            format!("{:.1}", f64::from(value) / 10.)
-        }
-    }
-    /// Compact range text for settings labels, using the same bounds as validation.
-    pub fn range_hint(self) -> String {
-        let bound = |value: i16| {
-            let text = if self.whole_units {
-                value.to_string()
-            } else if value % 10 == 0 {
-                (value / 10).to_string()
-            } else {
-                format!("{:.1}", f64::from(value) / 10.)
-            };
-            text.replace('-', "−")
-        };
-        let gap = if self.unit == "%" { "" } else { " " };
-        format!(
-            "({}–{}{}{})",
-            bound(self.minimum),
-            bound(self.maximum),
-            gap,
-            self.unit
-        )
-    }
+//! Numeric field policies for application preferences.
+use ::ui::number::NumberSpec;
 
-    /// Clamp a complete whole-unit edit at commit, not while the user types.
-    pub fn parse_committed(self, text: &str) -> Option<i16> {
-        if !self.whole_units {
-            return self.parse(text);
-        }
-        let text = text.trim();
-        let text = text.strip_suffix(self.unit).unwrap_or(text).trim();
-        let value = text.parse::<i64>().ok()?;
-        Some(self.step_value(value.clamp(i64::from(self.minimum), i64::from(self.maximum)) as i16))
-    }
-    pub fn parse(self, text: &str) -> Option<i16> {
-        let text = text.trim();
-        let text = text.strip_suffix(self.unit).unwrap_or(text).trim();
-        if self.whole_units {
-            let value = text.parse::<i16>().ok()?;
-            return ((self.minimum..=self.maximum).contains(&value)
-                && self.step_value(value) == value)
-                .then_some(value);
-        }
-        let value = text.parse::<f64>().ok()?;
-        if !value.is_finite() {
-            return None;
-        }
-        Some(
-            self.step_value(
-                (value * 10.)
-                    .clamp(f64::from(self.minimum), f64::from(self.maximum))
-                    .round() as i16,
-            ),
-        )
-    }
-}
 #[cfg(any(windows, test))]
 pub(super) const FONT_SIZE_SPEC: NumberSpec = NumberSpec {
     minimum: app_core::settings::MIN_FONT_SIZE as i16,
@@ -116,10 +41,6 @@ pub(super) const CORNER_RADIUS_SPEC: NumberSpec = NumberSpec {
     unit: "px",
     whole_units: true,
 };
-pub(super) fn stepped_tenths(value: i16, step: i16, minimum: i16, maximum: i16) -> i16 {
-    ((f64::from(value) / f64::from(step)).round() as i16 * step).clamp(minimum, maximum)
-}
-
 #[cfg(windows)]
 pub(super) const WINDOW_WIDTH_SPEC: NumberSpec = NumberSpec {
     minimum: app_core::settings::window::MIN_WIDTH as i16,
@@ -134,18 +55,6 @@ pub(super) const WINDOW_HEIGHT_SPEC: NumberSpec = NumberSpec {
     ..WINDOW_WIDTH_SPEC
 };
 
-/// Upscale boundaries use the full positive-even u32 domain, not NumberSpec's
-/// signed fixed-precision range. Never overflow or admit a zero boundary.
-#[cfg(any(windows, test))]
-pub(super) fn step_even_dimension(value: u32, increase: bool) -> Option<u32> {
-    let next = if increase {
-        value.checked_add(2)
-    } else {
-        value.checked_sub(2)
-    }?;
-    (next > 0 && next.is_multiple_of(2)).then_some(next)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -156,25 +65,6 @@ mod tests {
     fn range_hints_use_display_units_not_internal_tenths() {
         assert_eq!(FONT_SIZE_SPEC.range_hint(), "(6–72 px)");
         assert_eq!(UI_ZOOM_SPEC.range_hint(), "(80–150%)");
-        assert_eq!(crate::ui::audio_mix::GAIN_SPEC.range_hint(), "(−60–12 dB)");
-        let fractional = super::NumberSpec {
-            minimum: -15,
-            maximum: 5,
-            step: 1,
-            unit: "dB",
-            whole_units: false,
-        };
-        assert_eq!(fractional.range_hint(), "(−1.5–0.5 dB)");
-    }
-
-    #[test]
-    fn dimension_steps_preserve_positive_even_bounds_without_overflow() {
-        use super::step_even_dimension;
-        assert_eq!(step_even_dimension(3840, true), Some(3842));
-        assert_eq!(step_even_dimension(3840, false), Some(3838));
-        assert_eq!(step_even_dimension(2, false), None);
-        assert_eq!(step_even_dimension(u32::MAX - 1, true), None);
-        assert_eq!(step_even_dimension(3841, true), None);
     }
 
     #[test]
