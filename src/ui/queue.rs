@@ -536,8 +536,48 @@ mod view {
         )
     }
 
+    pub(crate) fn bulk_edit_buttons(
+        bulk_edit_groups: &[crate::app::queue::BulkEditGroup],
+        palette: Palette,
+        window: &Window,
+        mut bulk_edit_action: impl FnMut(crate::app::Operation) -> (ActionState, Option<FocusHandle>),
+    ) -> Vec<Stateful<Div>> {
+        bulk_edit_groups
+            .iter()
+            .map(|group| {
+                let label = if bulk_edit_groups.len() == 1 {
+                    "Edit all".to_owned()
+                } else {
+                    format!("Edit all · {}", group.operation.label())
+                };
+                let index = crate::app::Operation::ALL
+                    .iter()
+                    .position(|operation| *operation == group.operation)
+                    .expect("bulk edit operation is supported");
+                let (state, focus) = bulk_edit_action(group.operation);
+                let mut button = Button::new(("queue-bulk-edit", index), &label, Tone::Standard);
+                button.state = state;
+                let description = format!(
+                    "Edit shared {} settings for {} compatible waiting entries. {} entries have custom settings.",
+                    group.operation.label(),
+                    group.count,
+                    group.overridden,
+                );
+                let element = button
+                    .render_leading_icon(IconRole::Edit, palette, window)
+                    .aria_description(description);
+                if let Some(focus) = focus {
+                    element.track_focus(&focus)
+                } else {
+                    element
+                }
+            })
+            .collect()
+    }
+
     pub(crate) struct BodyState<'a> {
         pub pending_entries: &'a [PendingEntryRow],
+        pub bulk_edit_buttons: Vec<Stateful<Div>>,
         pub active_cancel: Option<Stateful<Div>>,
         pub clear_finished: Option<Stateful<Div>>,
         pub action_error: Option<&'a str>,
@@ -559,6 +599,7 @@ mod view {
     ) -> Div {
         let BodyState {
             pending_entries,
+            mut bulk_edit_buttons,
             active_cancel,
             clear_finished,
             action_error,
@@ -652,16 +693,16 @@ mod view {
                             .when(section_index > 0, |group| {
                                 group.child(components::separator(palette))
                             })
-                            .child(div().flex().flex_col().min_w_0().gap(ui_px(M.rule)).child(
-                                components::section_header(
-                                    section.title(),
-                                    if section == Section::Finished {
-                                        clear_finished.take()
-                                    } else {
-                                        None
-                                    },
-                                ),
-                            ))
+                            .child(div().flex().flex_col().min_w_0().gap(ui_px(M.rule)).child({
+                                let actions = match section {
+                                    Section::Waiting => std::mem::take(&mut bulk_edit_buttons),
+                                    Section::Finished => {
+                                        clear_finished.take().into_iter().collect::<Vec<_>>()
+                                    }
+                                    Section::Processing => Vec::new(),
+                                };
+                                components::section_header(section.title(), actions)
+                            }))
                             .children(section.jobs(jobs).enumerate().map(|(index, job)| {
                                 let active = queue.active_job() == Some(job.id());
                                 let cancelling = active && queue.cancellation_pending();
@@ -1198,7 +1239,7 @@ mod view {
     }
 }
 #[cfg(windows)]
-pub(crate) use view::{BodyState, HeaderState, body, header};
+pub(crate) use view::{BodyState, HeaderState, body, bulk_edit_buttons, header};
 
 #[cfg(test)]
 mod tests {

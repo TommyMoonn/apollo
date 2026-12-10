@@ -326,7 +326,7 @@ impl super::Application {
         &mut self,
     ) -> Option<&mut super::editor::OperationEditorState> {
         let id = self.source_entry?;
-        let editor = self.queue.entry_editor_mut(id)?;
+        let editor = self.queue.entry_editor_user_edit_mut(id)?;
         self.queue_action_error = None;
         Some(editor)
     }

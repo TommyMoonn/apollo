@@ -1,5 +1,7 @@
 //! Batch configuration, inspection and atomic queue admission.
-use super::{Application, BatchOrigin, NavigationState, Operation, editor::OperationEditorState};
+use super::{
+    Application, BatchOrigin, NavigationState, Operation, ShellOrigin, editor::OperationEditorState,
+};
 use crate::{
     audio_extract::model::{AudioExtractFormat, BatchTrackPolicy},
     audio_mix::{draft::AudioMixDraft, model::AudioMixDefaults},
@@ -123,11 +125,58 @@ pub(crate) enum BatchEditTarget {
         allow(dead_code, reason = "GPUI entry is Windows-only")
     )]
     Item(BatchItemId),
+    #[cfg_attr(
+        not(any(windows, test)),
+        allow(dead_code, reason = "GPUI entry is Windows-only")
+    )]
+    QueueBulk(Operation),
+}
+
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(
+        dead_code,
+        reason = "Queue bulk editing is part of the Windows GPUI surface"
+    )
+)]
+pub(crate) struct QueueBulkEdit {
+    pub(crate) origin: ShellOrigin,
+    pub(crate) targets: Vec<super::queue::entries::QueueEntryId>,
+    pub(crate) initial_defaults: BatchDefaults,
+    pub(crate) overridden: usize,
+    pub(crate) withdrawn: usize,
+    pub(crate) replace_overrides: bool,
+    pub(crate) replacement_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(
+        dead_code,
+        reason = "Queue bulk editing is part of the Windows GPUI surface"
+    )
+)]
+pub(crate) struct QueueBulkEditSummary {
+    pub(crate) operation: Operation,
+    pub(crate) total: usize,
+    pub(crate) overridden: usize,
+    pub(crate) withdrawn: usize,
+    pub(crate) replace_overrides: bool,
+    pub(crate) dirty: bool,
 }
 
 pub(crate) struct BatchEditState {
     pub(crate) target: BatchEditTarget,
     pub(crate) editor: OperationEditorState,
+    #[cfg_attr(
+        not(any(windows, test)),
+        allow(
+            dead_code,
+            reason = "Queue bulk editing is part of the Windows GPUI surface"
+        )
+    )]
+    pub(crate) queue_bulk: Option<QueueBulkEdit>,
 }
 
 impl Deref for BatchEditState {
@@ -182,32 +231,7 @@ impl BatchSetupState {
     }
 
     fn initial_defaults(&self) -> Option<BatchDefaults> {
-        if self.operation == Operation::AudioMix {
-            return Some(BatchDefaults::AudioMix(self.seed.audio_mix));
-        }
-        if self.operation == Operation::VideoUpscale {
-            let prefs = self.seed.upscale;
-            return Some(BatchDefaults::Upscale {
-                target: prefs.target,
-                codec: prefs.codec,
-                encoder_settings: prefs.encoder_settings,
-            });
-        }
-        if self.operation == Operation::Remux {
-            return Some(BatchDefaults::Remux {
-                container: self.seed.remux.container,
-            });
-        }
-        if self.operation == Operation::AudioExtract {
-            return Some(BatchDefaults::AudioExtract {
-                format: self.seed.audio_extract.format,
-                track_policy: self.seed.audio_extract.batch_track_policy,
-            });
-        }
-        Some(BatchDefaults::FrameCapture {
-            timestamp: FrameTimestamp::ZERO,
-            format: self.seed.frame_capture.format,
-        })
+        Some(initial_batch_defaults(self.operation, self.seed))
     }
 
     fn initialize_defaults_if_ready(&mut self) {
@@ -515,6 +539,7 @@ impl Application {
                     item.operation.clone(),
                 )
             }
+            BatchEditTarget::QueueBulk(_) => return false,
         };
         let session_id = self.source.allocate_session_id();
         let mut editor = OperationEditorState::new(session_id, source_identity, media, operation);
@@ -539,7 +564,69 @@ impl Application {
         {
             editor.audio_extract.clear_stream_selection(&editor.media);
         }
-        self.batch_edit = Some(BatchEditState { target, editor });
+        self.batch_edit = Some(BatchEditState {
+            target,
+            editor,
+            queue_bulk: None,
+        });
+        self.show_batch_edit();
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn begin_queue_bulk_edit(&mut self, operation: Operation) -> bool {
+        if self.is_closing() || !matches!(self.navigation(), NavigationState::Queue { .. }) {
+            return false;
+        }
+        let Some(origin) = self.queue_origin() else {
+            return false;
+        };
+        let session_id = self.source.allocate_session_id();
+        let source = &mut self.source;
+        let (targets, overridden, withdrawn) = match self
+            .queue
+            .begin_bulk_edit(operation, || source.allocate_session_id())
+        {
+            Ok(targets) => targets,
+            Err(error) => {
+                self.queue_action_error = Some(error);
+                return false;
+            }
+        };
+        let Some(first_path) = targets
+            .first()
+            .and_then(|id| self.queue.entry_editor(*id))
+            .map(|editor| editor.media.path.clone())
+        else {
+            self.queue_action_error =
+                Some("The selected queue entries are no longer available.".into());
+            return false;
+        };
+        let media = MediaFile {
+            path: first_path,
+            duration: None,
+            streams: Vec::new(),
+            video_streams: Vec::new(),
+            audio_streams: Vec::new(),
+        };
+        let seed = self.settings.operations;
+        let mut editor = OperationEditorState::seeded(session_id, None, media, operation, seed);
+        let defaults = initial_batch_defaults(operation, seed);
+        apply_batch_defaults(&mut editor, &defaults);
+        self.batch_edit = Some(BatchEditState {
+            target: BatchEditTarget::QueueBulk(operation),
+            editor,
+            queue_bulk: Some(QueueBulkEdit {
+                origin,
+                targets,
+                initial_defaults: defaults,
+                overridden,
+                withdrawn,
+                replace_overrides: false,
+                replacement_confirmed: false,
+            }),
+        });
+        self.queue_action_error = None;
         self.show_batch_edit();
         true
     }
@@ -554,7 +641,11 @@ impl Application {
     #[cfg(any(windows, test))]
     pub(crate) fn shared_defaults_editor(&self) -> Option<&OperationEditorState> {
         let edit = self.active_batch_editor()?;
-        (edit.target == BatchEditTarget::Defaults).then_some(&edit.editor)
+        matches!(
+            edit.target,
+            BatchEditTarget::Defaults | BatchEditTarget::QueueBulk(_)
+        )
+        .then_some(&edit.editor)
     }
 
     #[cfg(any(windows, test))]
@@ -562,10 +653,10 @@ impl Application {
         if self.is_closing() || self.active_batch_editor()?.session_id != session {
             return None;
         }
-        let edit = &mut self.batch_edit.as_mut()?.editor;
-        edit.error = None;
-        edit.error_details_open = false;
-        Some(edit)
+        let edit = self.batch_edit.as_mut()?;
+        edit.editor.error = None;
+        edit.editor.error_details_open = false;
+        Some(&mut edit.editor)
     }
 
     #[cfg(any(windows, test))]
@@ -578,9 +669,111 @@ impl Application {
     }
 
     #[cfg(any(windows, test))]
+    pub(crate) fn queue_bulk_edit_summary(&self) -> Option<QueueBulkEditSummary> {
+        let edit = self.active_batch_editor()?;
+        let BatchEditTarget::QueueBulk(operation) = edit.target else {
+            return None;
+        };
+        let bulk = edit.queue_bulk.as_ref()?;
+        Some(QueueBulkEditSummary {
+            operation,
+            total: bulk.targets.len(),
+            overridden: bulk.overridden,
+            withdrawn: bulk.withdrawn,
+            replace_overrides: bulk.replace_overrides,
+            dirty: batch_defaults_from_editor(&edit.editor).as_ref()
+                != Some(&bulk.initial_defaults),
+        })
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn queue_bulk_edit_dirty(&self) -> bool {
+        self.queue_bulk_edit_summary()
+            .is_some_and(|summary| summary.dirty)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn queue_bulk_edit_requires_confirmation(&self) -> bool {
+        self.queue_bulk_edit_summary()
+            .is_some_and(|summary| summary.replace_overrides && summary.overridden > 0)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_queue_bulk_replace_overrides(&mut self, replace: bool) -> bool {
+        let Some(edit) = self
+            .batch_edit
+            .as_mut()
+            .filter(|edit| matches!(edit.target, BatchEditTarget::QueueBulk(_)))
+        else {
+            return false;
+        };
+        let Some(bulk) = edit.queue_bulk.as_mut() else {
+            return false;
+        };
+        bulk.replace_overrides = replace;
+        bulk.replacement_confirmed = false;
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn confirm_queue_bulk_override_replacement(&mut self) -> bool {
+        if !self.queue_bulk_edit_requires_confirmation() {
+            return false;
+        }
+        let Some(bulk) = self
+            .batch_edit
+            .as_mut()
+            .and_then(|edit| edit.queue_bulk.as_mut())
+        else {
+            return false;
+        };
+        bulk.replacement_confirmed = true;
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn discard_queue_bulk_edit(&mut self) -> bool {
+        if self.navigation() != NavigationState::BatchEdit {
+            return false;
+        }
+        let Some(bulk) = self
+            .batch_edit
+            .as_ref()
+            .and_then(|edit| edit.queue_bulk.as_ref())
+        else {
+            return false;
+        };
+        let origin = bulk.origin;
+        self.batch_edit = None;
+        self.show_queue(origin);
+        true
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn finish_batch_edit(&mut self) -> bool {
         if !matches!(self.navigation(), NavigationState::BatchEdit) {
             return false;
+        }
+        if self.queue_bulk_edit_dirty() {
+            return false;
+        }
+        self.close_batch_edit()
+    }
+
+    #[cfg(any(windows, test))]
+    fn close_batch_edit(&mut self) -> bool {
+        if !matches!(self.navigation(), NavigationState::BatchEdit) {
+            return false;
+        }
+        if let Some(bulk) = self
+            .batch_edit
+            .as_ref()
+            .and_then(|edit| edit.queue_bulk.as_ref())
+        {
+            let origin = bulk.origin;
+            self.batch_edit = None;
+            self.show_queue(origin);
+            return true;
         }
         if self.batch_edit.as_ref().is_some_and(|edit| {
             matches!(edit.target, BatchEditTarget::Item(_))
@@ -599,6 +792,49 @@ impl Application {
     pub(crate) fn save_batch_edit(&mut self) -> bool {
         if self.is_closing() || self.navigation() != NavigationState::BatchEdit {
             return false;
+        }
+        if let Some(summary) = self.queue_bulk_edit_summary() {
+            let Some(edit) = self.batch_edit.as_ref() else {
+                return false;
+            };
+            let Some(defaults) = batch_defaults_from_editor(&edit.editor) else {
+                return false;
+            };
+            if defaults.operation() != summary.operation {
+                return false;
+            }
+            let Some(bulk) = edit.queue_bulk.as_ref() else {
+                return false;
+            };
+            if summary.replace_overrides && summary.overridden > 0 && !bulk.replacement_confirmed {
+                return false;
+            }
+            let apply_count = if summary.replace_overrides {
+                summary.total
+            } else {
+                summary.total.saturating_sub(summary.overridden)
+            };
+            if apply_count == 0 {
+                return false;
+            }
+            let origin = bulk.origin;
+            let targets = bulk.targets.clone();
+            match self
+                .queue
+                .apply_bulk_defaults(&targets, &defaults, summary.replace_overrides)
+            {
+                Ok(_) => {
+                    self.batch_edit = None;
+                    self.show_queue(origin);
+                    return true;
+                }
+                Err(error) => {
+                    if let Some(edit) = self.batch_edit.as_mut() {
+                        edit.editor.error = Some(MediaError::invalid_request(error));
+                    }
+                    return false;
+                }
+            }
         }
         let capabilities = self.discovery.upscale_capabilities();
         let Some(edit) = self.batch_edit.as_mut() else {
@@ -638,8 +874,9 @@ impl Application {
                 item.readiness = BatchReadiness::Ready;
                 item.reason = None;
             }
+            BatchEditTarget::QueueBulk(_) => unreachable!("queue bulk edits were handled above"),
         }
-        self.finish_batch_edit()
+        self.close_batch_edit()
     }
 
     #[cfg(any(windows, test))]
@@ -986,7 +1223,37 @@ pub(crate) fn batch_defaults_from_editor(edit: &OperationEditorState) -> Option<
     }
 }
 
-fn apply_batch_defaults(edit: &mut OperationEditorState, defaults: &BatchDefaults) {
+fn initial_batch_defaults(operation: Operation, seed: OperationDefaults) -> BatchDefaults {
+    match operation {
+        Operation::AudioMix => BatchDefaults::AudioMix(seed.audio_mix),
+        Operation::VideoUpscale => BatchDefaults::Upscale {
+            target: seed.upscale.target,
+            codec: seed.upscale.codec,
+            encoder_settings: seed.upscale.encoder_settings,
+        },
+        Operation::Remux => BatchDefaults::Remux {
+            container: seed.remux.container,
+        },
+        Operation::AudioExtract => BatchDefaults::AudioExtract {
+            format: seed.audio_extract.format,
+            track_policy: seed.audio_extract.batch_track_policy,
+        },
+        Operation::FrameCapture => BatchDefaults::FrameCapture {
+            timestamp: FrameTimestamp::ZERO,
+            format: seed.frame_capture.format,
+        },
+    }
+}
+
+pub(crate) fn media_supports_operation(media: &MediaFile, operation: Operation) -> bool {
+    match operation {
+        Operation::AudioMix | Operation::AudioExtract => !media.audio_streams.is_empty(),
+        Operation::VideoUpscale | Operation::FrameCapture => !media.video_streams.is_empty(),
+        Operation::Remux => !media.streams.is_empty(),
+    }
+}
+
+pub(crate) fn apply_batch_defaults(edit: &mut OperationEditorState, defaults: &BatchDefaults) {
     let media = &edit.media;
     match defaults {
         BatchDefaults::AudioMix(prefs) => {
@@ -1059,11 +1326,7 @@ fn refresh_batch_item(
     let media = media.clone();
     item.operation = None;
     item.reason = None;
-    let incompatible = match operation {
-        Operation::AudioMix | Operation::AudioExtract => media.audio_streams.is_empty(),
-        Operation::VideoUpscale | Operation::FrameCapture => media.video_streams.is_empty(),
-        Operation::Remux => media.streams.is_empty(),
-    };
+    let incompatible = !media_supports_operation(&media, operation);
     if incompatible {
         item.readiness = BatchReadiness::Incompatible;
         item.reason = Some(match operation {

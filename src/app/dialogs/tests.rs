@@ -429,6 +429,7 @@ fn native_output_completion_targets_the_original_editor_and_clears_picker_failur
     app.batch_edit = Some(BatchEditState {
         target: BatchEditTarget::Item(BatchItemId(0)),
         editor,
+        queue_bulk: None,
     });
     app.show_batch_edit();
     let origin = InputDialogOrigin::capture(&app);

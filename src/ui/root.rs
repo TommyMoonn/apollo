@@ -62,6 +62,12 @@ enum ExitState {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BulkEditConfirmation {
+    Discard,
+    ReplaceOverrides,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LandingContent {
     ToolsUnavailable,
@@ -248,6 +254,7 @@ struct ApolloRoot {
     previous_focus: Option<FocusHandle>,
     queue_cancel_confirming: bool,
     queue_removal: Option<(QueueRemoval, String, Option<usize>)>,
+    bulk_edit_confirmation: Option<BulkEditConfirmation>,
     queue_cancel_focus: FocusHandle,
     queue_back_focus: FocusHandle,
     batch_add_focus: FocusHandle,
@@ -265,6 +272,7 @@ struct ApolloRoot {
     pending_batch_operation: Option<Operation>,
     confirmation_modal: ConfirmationModal,
     batch_operation_focus: [FocusHandle; Operation::ALL.len()],
+    queue_bulk_focus: [FocusHandle; Operation::ALL.len()],
     batch_defaults_focus: FocusHandle,
     batch_submit_focus: FocusHandle,
     batch_start_focus: FocusHandle,
@@ -576,6 +584,9 @@ impl ApolloRoot {
             batch_operation_focus: std::array::from_fn(|_| {
                 cx.focus_handle().tab_stop(true).tab_index(0)
             }),
+            queue_bulk_focus: std::array::from_fn(|_| {
+                cx.focus_handle().tab_stop(true).tab_index(0)
+            }),
             batch_defaults_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_submit_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_start_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -645,6 +656,7 @@ impl ApolloRoot {
             previous_focus: None,
             queue_cancel_confirming: false,
             queue_removal: None,
+            bulk_edit_confirmation: None,
             queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             queue_back_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             batch_add_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -1432,6 +1444,7 @@ impl ApolloRoot {
     fn can_navigate(&self) -> bool {
         self.exit == ExitState::Open
             && self.pending_batch_operation.is_none()
+            && self.bulk_edit_confirmation.is_none()
             && self.theme_remove_id.is_none()
             && self.shortcut_edit.is_none()
             && !self.queue_cancel_confirming
@@ -3241,6 +3254,14 @@ impl ApolloRoot {
         let Some(target) = self.core.active_batch_editor().map(|edit| edit.target) else {
             return;
         };
+        if !apply && self.core.queue_bulk_edit_dirty() {
+            self.request_bulk_edit_confirmation(BulkEditConfirmation::Discard, window, cx);
+            return;
+        }
+        if apply && self.core.queue_bulk_edit_requires_confirmation() {
+            self.request_bulk_edit_confirmation(BulkEditConfirmation::ReplaceOverrides, window, cx);
+            return;
+        }
         let done = if apply {
             self.core.save_batch_edit()
         } else {
@@ -3265,8 +3286,127 @@ impl ApolloRoot {
             crate::app::batch::BatchEditTarget::Item(id) => {
                 self.batch_item_focus.get(&id).unwrap_or(&self.focus)
             }
+            crate::app::batch::BatchEditTarget::QueueBulk(operation) => {
+                let index = Operation::ALL
+                    .iter()
+                    .position(|candidate| *candidate == operation)
+                    .expect("queue bulk operation is supported");
+                &self.queue_bulk_focus[index]
+            }
         };
         window.focus(focus, cx);
+    }
+
+    fn request_bulk_edit_confirmation(
+        &mut self,
+        confirmation: BulkEditConfirmation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bulk_edit_confirmation.is_some() {
+            return;
+        }
+        self.invalidate_drag();
+        self.previous_focus = window.focused(cx);
+        self.bulk_edit_confirmation = Some(confirmation);
+        self.confirmation_modal.focus_cancel(window, cx);
+        cx.notify();
+    }
+
+    fn resolve_bulk_edit_confirmation(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(confirmation) = self.bulk_edit_confirmation.take() else {
+            return;
+        };
+        let operation = self
+            .core
+            .queue_bulk_edit_summary()
+            .map(|summary| summary.operation);
+        let done = if confirmed {
+            match confirmation {
+                BulkEditConfirmation::Discard => self.core.discard_queue_bulk_edit(),
+                BulkEditConfirmation::ReplaceOverrides => {
+                    self.core.confirm_queue_bulk_override_replacement()
+                        && self.core.save_batch_edit()
+                }
+            }
+        } else {
+            if confirmation == BulkEditConfirmation::ReplaceOverrides {
+                self.core.set_queue_bulk_replace_overrides(false);
+            }
+            false
+        };
+        let previous = self.previous_focus.take();
+        let focus = if done {
+            operation
+                .and_then(|operation| {
+                    Operation::ALL
+                        .iter()
+                        .position(|candidate| *candidate == operation)
+                })
+                .map(|index| self.queue_bulk_focus[index].clone())
+                .unwrap_or_else(|| self.queue_back_focus.clone())
+        } else {
+            previous.unwrap_or_else(|| self.focus.clone())
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn bulk_edit_confirmation_view(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Deferred {
+        let confirmation = self
+            .bulk_edit_confirmation
+            .expect("bulk edit confirmation is visible");
+        let summary = self.core.queue_bulk_edit_summary();
+        let (title, message, keep_label, confirm_label) = match confirmation {
+            BulkEditConfirmation::Discard => {
+                let total = summary.map_or(0, |summary| summary.total);
+                let withdrawn = summary.map_or(0, |summary| summary.withdrawn);
+                let message = if withdrawn > 0 {
+                    format!(
+                        "Discard unapplied shared settings for {total} files? {withdrawn} waiting jobs will remain in Next start."
+                    )
+                } else {
+                    format!(
+                        "Discard unapplied shared settings for {total} files? Queue entries remain unchanged."
+                    )
+                };
+                (
+                    "Discard bulk changes?",
+                    message,
+                    "Keep editing",
+                    "Discard changes",
+                )
+            }
+            BulkEditConfirmation::ReplaceOverrides => (
+                "Replace custom settings?",
+                format!(
+                    "Replace individually configured settings on {} files? Their per-file settings will be lost.",
+                    summary.map_or(0, |summary| summary.overridden)
+                ),
+                "Keep custom settings",
+                "Replace settings",
+            ),
+        };
+        let mut keep = Button::new("bulk-confirm-keep", keep_label, Tone::Standard);
+        keep.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+            root.resolve_bulk_edit_confirmation(false, window, cx);
+        })));
+        let mut confirm = Button::new("bulk-confirm-action", confirm_label, Tone::Destructive);
+        confirm.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+            root.resolve_bulk_edit_confirmation(true, window, cx);
+        })));
+        self.confirmation_modal
+            .render(title, &message, keep, confirm, palette, window)
     }
 
     fn shared_defaults_ready(&self, session: u64, cx: &App) -> bool {
@@ -3312,6 +3452,7 @@ impl ApolloRoot {
         let Some(edit) = self.core.shared_defaults_editor() else {
             return (div(), div());
         };
+        let bulk_summary = self.core.queue_bulk_edit_summary();
         let session = edit.session_id;
         let operation = edit.active_operation;
         let enabled = self.can_navigate();
@@ -3330,6 +3471,67 @@ impl ApolloRoot {
         let timestamp = edit.frame_capture.timestamp_text().to_owned();
         let mut body = div().flex().flex_col().gap(ui_px(M.related)).w_full();
         let mut ready = true;
+        if let Some(summary) = bulk_summary {
+            let applied = if summary.replace_overrides {
+                summary.total
+            } else {
+                summary.total.saturating_sub(summary.overridden)
+            };
+            let scope = if summary.overridden > 0 && !summary.replace_overrides {
+                format!(
+                    "{applied} of {} compatible files · {} custom settings preserved · {} moved to Next start · New imports excluded",
+                    summary.total, summary.overridden, summary.withdrawn
+                )
+            } else if summary.overridden > 0 {
+                format!(
+                    "All {} compatible files · {} custom settings will be replaced · {} moved to Next start · New imports excluded",
+                    summary.total, summary.overridden, summary.withdrawn
+                )
+            } else {
+                format!(
+                    "{} compatible files captured · {} moved to Next start · New imports and incompatible files excluded",
+                    summary.total, summary.withdrawn
+                )
+            };
+            body = body.child(TextRole::Secondary.apply(div().w_full()).child(scope));
+            if summary.overridden > 0 {
+                let replace = summary.replace_overrides;
+                let mut preserve = Button::new(
+                    "preserve-bulk-overrides",
+                    "Preserve custom settings",
+                    Tone::Standard,
+                );
+                let click = cx.listener(move |root, _, _, cx| {
+                    if root.can_navigate() && root.core.set_queue_bulk_replace_overrides(!replace) {
+                        cx.notify();
+                    }
+                });
+                preserve.state = if replace {
+                    ActionState::Enabled(Box::new(click))
+                } else {
+                    ActionState::Selected(Box::new(click))
+                };
+                body = body.child(components::section_header(
+                    "Per-file settings",
+                    [preserve
+                        .render(palette, window)
+                        .aria_description(if replace {
+                            "Custom per-file settings will be replaced when Apply is confirmed."
+                        } else {
+                            "Preserve settings configured individually in each source workspace."
+                        })],
+                ));
+                if applied == 0 {
+                    body = body.child(components::inline_message(
+                        "All selected files have custom settings. Turn off Preserve custom settings to replace them.",
+                        palette,
+                    ));
+                }
+            }
+        }
+        if let Some(error) = edit.error.as_ref() {
+            body = body.child(components::inline_message(error.message(), palette));
+        }
         match operation {
             Operation::AudioMix => {
                 body = body
@@ -3414,16 +3616,26 @@ impl ApolloRoot {
             super::CANCEL_BATCH_EDIT_LABEL,
             Tone::Standard,
         );
-        let mut apply = Button::new(
-            "apply-batch-defaults",
-            super::APPLY_BATCH_DEFAULTS_LABEL,
-            Tone::Primary,
+        let apply_label = bulk_summary.map_or_else(
+            || super::APPLY_BATCH_DEFAULTS_LABEL.to_owned(),
+            |summary| {
+                let count = if summary.replace_overrides {
+                    summary.total
+                } else {
+                    summary.total.saturating_sub(summary.overridden)
+                };
+                format!("Apply to {count} files")
+            },
         );
+        let mut apply = Button::new("apply-batch-defaults", &apply_label, Tone::Primary);
         if enabled {
             cancel.state = ActionState::Enabled(Box::new(
                 cx.listener(|root, _, window, cx| root.finish_batch_edit(false, window, cx)),
             ));
-            if ready && self.shared_defaults_ready(session, cx) {
+            let bulk_has_targets = bulk_summary.is_none_or(|summary| {
+                summary.replace_overrides || summary.total > summary.overridden
+            });
+            if ready && bulk_has_targets && self.shared_defaults_ready(session, cx) {
                 apply.state =
                     ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
                         if root.shared_defaults_ready(session, cx) {
@@ -4723,11 +4935,14 @@ impl ApolloRoot {
         if self.queue_removal.is_some() {
             self.resolve_queue_removal(false, window, cx);
         }
+        if self.bulk_edit_confirmation.is_some() {
+            self.resolve_bulk_edit_confirmation(false, window, cx);
+        }
         if self.pending_batch_operation.is_some() {
             self.resolve_batch_operation(false, window, cx);
         }
         self.invalidate_drag();
-        if self.core.queue.scheduler().pending_count() == 0 {
+        if self.core.queue.scheduler().pending_count() == 0 && !self.core.queue_bulk_edit_dirty() {
             self.begin_close(window, cx);
         } else {
             self.previous_focus = window.focused(cx);
@@ -4822,14 +5037,13 @@ impl ApolloRoot {
                 root.begin_close(window, cx);
             }
         })));
-        self.confirmation_modal.render(
-            "Exit Apollo?",
-            "Cancel unfinished jobs and exit? Completed files are kept.",
-            keep,
-            exit,
-            palette,
-            window,
-        )
+        let message = if self.core.queue_bulk_edit_dirty() {
+            "Discard unapplied bulk settings, cancel unfinished jobs and exit? Completed files are kept."
+        } else {
+            "Cancel unfinished jobs and exit? Completed files are kept."
+        };
+        self.confirmation_modal
+            .render("Exit Apollo?", message, keep, exit, palette, window)
     }
 
     fn exit_view(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> gpui::Div {
@@ -5405,6 +5619,7 @@ impl Render for ApolloRoot {
                     .core
                     .queue
                     .pending_entry_rows(self.core.discovery.upscale_capabilities());
+                let bulk_edit_groups = self.core.queue.bulk_edit_groups();
                 let pending_entry_ids: HashSet<_> =
                     pending_entries.iter().map(|entry| entry.id).collect();
                 self.pending_entry_focus
@@ -5551,6 +5766,33 @@ impl Render for ApolloRoot {
                         scheduler,
                         queue::BodyState {
                             pending_entries: &pending_entries,
+                            bulk_edit_buttons: queue::bulk_edit_buttons(
+                                &bulk_edit_groups,
+                                palette,
+                                window,
+                                |operation| {
+                                    if !self.can_navigate() {
+                                        return (ActionState::Disabled, None);
+                                    }
+                                    let index = Operation::ALL
+                                        .iter()
+                                        .position(|candidate| *candidate == operation)
+                                        .expect("bulk edit operation is supported");
+                                    let state = ActionState::Enabled(Box::new(cx.listener(
+                                        move |root, _, window, cx| {
+                                            if root.can_navigate() {
+                                                if root.core.begin_queue_bulk_edit(operation) {
+                                                    root.invalidate_drag();
+                                                    root.resume_frame_position(cx);
+                                                    window.focus(&root.focus, cx);
+                                                }
+                                                cx.notify();
+                                            }
+                                        },
+                                    )));
+                                    (state, Some(self.queue_bulk_focus[index].clone()))
+                                },
+                            ),
                             active_cancel,
                             clear_finished: (!finished_ids.is_empty()).then_some(clear),
                             action_error: self.core.queue_action_error.as_deref(),
@@ -5675,21 +5917,37 @@ impl Render for ApolloRoot {
             NavigationState::BatchEdit => {
                 let edit = self.core.active_batch_editor();
                 let shared = self.core.shared_defaults_editor().is_some();
+                let bulk_summary = self.core.queue_bulk_edit_summary();
                 let operation = edit.map(|edit| edit.active_operation);
-                let subtitle = edit.filter(|_| !shared).map(|edit| {
-                    let presentation = super::workspace::WorkspacePresentation::with_metadata(
-                        &edit.media,
-                        self.core.settings.interface.show_source_metadata,
-                    );
-                    match presentation.metadata {
-                        Some(metadata) => format!("{} · {metadata}", presentation.file_name),
-                        None => presentation.file_name,
-                    }
-                });
+                let subtitle = bulk_summary
+                    .map(|summary| {
+                        format!(
+                            "{} compatible files · {}",
+                            summary.total,
+                            summary.operation.label()
+                        )
+                    })
+                    .or_else(|| {
+                        edit.filter(|_| !shared).map(|edit| {
+                            let presentation =
+                                super::workspace::WorkspacePresentation::with_metadata(
+                                    &edit.media,
+                                    self.core.settings.interface.show_source_metadata,
+                                );
+                            match presentation.metadata {
+                                Some(metadata) => {
+                                    format!("{} · {metadata}", presentation.file_name)
+                                }
+                                None => presentation.file_name,
+                            }
+                        })
+                    });
                 let header = shell::header(
                     shell::header_row(
                         Some(back.render_icon(components::IconRole::Back, palette, window)),
-                        if shared {
+                        if bulk_summary.is_some() {
+                            "Edit all"
+                        } else if shared {
                             "Edit shared settings"
                         } else {
                             "Edit settings"
@@ -5889,6 +6147,7 @@ impl Render for ApolloRoot {
                     // as an activation. Enter remains available for actions.
                     if root.exit == ExitState::Open
                         && root.pending_batch_operation.is_none()
+                        && root.bulk_edit_confirmation.is_none()
                         && !root.queue_cancel_confirming
                         && root.queue_removal.is_none()
                         && root.theme_remove_id.is_none()
@@ -5907,6 +6166,7 @@ impl Render for ApolloRoot {
             .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
                 if root.pending_batch_operation.is_some()
                     || root.exit == ExitState::Confirming
+                    || root.bulk_edit_confirmation.is_some()
                     || root.queue_cancel_confirming
                     || root.queue_removal.is_some()
                     || root.theme_remove_id.is_some()
@@ -5914,6 +6174,8 @@ impl Render for ApolloRoot {
                     if event.keystroke.key == "escape" {
                         if root.pending_batch_operation.is_some() {
                             root.resolve_batch_operation(false, window, cx);
+                        } else if root.bulk_edit_confirmation.is_some() {
+                            root.resolve_bulk_edit_confirmation(false, window, cx);
                         } else if root.exit == ExitState::Confirming {
                             root.dismiss_close(window, cx);
                         } else if root.queue_removal.is_some() {
@@ -5983,6 +6245,8 @@ impl Render for ApolloRoot {
                     })
                     .children(if self.exit == ExitState::Confirming {
                         Some(self.exit_confirmation_view(palette, window, cx))
+                    } else if self.bulk_edit_confirmation.is_some() {
+                        Some(self.bulk_edit_confirmation_view(palette, window, cx))
                     } else if self.queue_removal.is_some() {
                         Some(self.queue_removal_view(palette, window, cx))
                     } else if self.queue_cancel_confirming {
