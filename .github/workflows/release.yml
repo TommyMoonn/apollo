@@ -163,6 +163,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.verify.outputs.artifact-id }}
           path: artifacts/publish
+          merge-multiple: true
       - name: Recheck transfer and publish
         shell: pwsh
         env:

@@ -80,6 +80,7 @@ jobs:
         with:
           artifact-ids: ${{ inputs.artifact-id }}
           path: artifacts/verified
+          merge-multiple: true
       - name: Verify artifact identity and integrity
         id: verified
         shell: pwsh

@@ -2,9 +2,33 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-11
+
+Apollo 0.8.0 rebuilds the Windows interface with GPUI, unifies single-file and batch processing in Queue, and introduces customizable appearance and operation defaults.
+
+### Added
+
+- Frame Capture playback with play/pause, custom frame steps from 1 to 100, and tenfold step controls. Pausing retains the selected frame for capture or clipboard copying.
+- Appearance settings for light, dark and system modes, built-in theme families, custom JSON theme import and export, typeface, font size, UI zoom, density, corner radius and five icon packs.
+- Motion preferences for animation speed and reduced motion, plus native Blur and Mica translucency with live preview and independent contrast adjustment. Windows High Contrast is respected without discarding saved preferences.
+- Interface settings for startup page, default operation, window geometry and optional content-width constraint; editable keyboard shortcuts and persistent defaults for all five operations and output destinations.
+- Queue actions to duplicate jobs, remove pending or waiting jobs, retry failed or cancelled jobs, open completed outputs and reveal them in File Explorer.
+
 ### Changed
 
-- Replace surface-treatment cards and the opacity-only control with a translucency switch, live preview, native Blur/Mica choice and independent contrast adjustment. Respect Windows High Contrast without losing saved appearance preferences.
+- Replaced the egui/eframe interface with GPUI, including the title bar, shared controls, operation forms, Queue, Settings and native dialogs. All five media operations remain available.
+- Every imported file enters Queue immediately. Single-file intake opens the source workspace; multi-file intake opens Queue. Start validates and admits the unfinished set together, without a separate Add to queue or Batch setup step.
+- Edit individual waiting jobs in the normal source workspace, or use Edit all for compatible operations. Shared edits preserve per-file overrides by default; replacement requires confirmation.
+- Queue history remains available across navigation during the current session. Waiting work can be reordered or removed without interrupting the active job; Clear finished removes terminal records only.
+- Output publication selects numbered filenames when ordinary destinations already exist, without overwriting source media or previous outputs. Retries retain exact destination requirements and reject collisions.
+- Frame Capture uses a persistent preview decoder with bounded frame read-ahead and cached timing data. Playback uses sequential decoding and retains recent frames for subsequent navigation.
+- Base media-tool discovery no longer waits for optional NVIDIA capability checks; CPU processing remains available while those checks run.
+
+### Fixed
+
+- Retired source and editor sessions reject obsolete inspection, frame navigation, preview and clipboard results.
+- Queue cancellation, stop-after-current and removal preserve active-job ownership until execution and output cleanup settle. Changed source files and conflicting destinations are revalidated before launch.
+- Removed redundant initial source inspection status text while retaining the centered loading indicator.
 
 ## [0.7.0] - 2026-09-16
 
@@ -204,7 +228,8 @@ Apollo 0.1.0 is the first public Windows release, bringing focused Audio Mix and
 - Missing optional FFprobe metadata falls back to usable media and track labels instead of preventing intake or selection.
 - Upscale sizing preserves the source aspect ratio within the selected target boundary without default cropping, stretching, or black padding.
 
-[Unreleased]: https://github.com/TommyMoonn/apollo/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/TommyMoonn/apollo/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/TommyMoonn/apollo/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/TommyMoonn/apollo/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/TommyMoonn/apollo/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/TommyMoonn/apollo/compare/v0.4.0...v0.5.0
