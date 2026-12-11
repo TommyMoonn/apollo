@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-11
+
+Apollo 0.8.1 refines Queue reordering, startup and Home interactions.
+
+### Added
+
+- Drag-and-drop reordering for pending and waiting jobs using a dedicated row handle. The existing move controls remain available.
+
+### Changed
+
+- Open files from the central Home surface, including the drop instruction and surrounding space. The Queue footer and its surrounding gutter remain separate from the file picker.
+- Home uses a subtle entrance fade on startup and when returning from another page, respecting animation speed and reduced motion preferences.
+- Tooltips appear after a short hover delay and switch immediately between nearby controls while a tooltip is active or has just closed.
+- Removed Edit all from Queue. Edit each pending or waiting job independently in its source workspace.
+- Repository tooling uses simpler shared CLI helpers and release metadata handling. `just review` was removed in favor of Git commands; `just test-scripts` and required CI now run both tooling test suites. Coverage remains available on demand rather than running automatically.
+
+### Fixed
+
+- The native window is initialized before activation to avoid showing an empty window frame on startup.
+- Queue drag previews and placeholders preserve the original row typography and measured height. Row dividers use tighter, symmetric spacing.
+
 ## [0.8.0] - 2026-12-11
 
 Apollo 0.8.0 rebuilds the Windows interface with GPUI, unifies single-file and batch processing in Queue, and introduces customizable appearance and operation defaults.
@@ -228,7 +249,8 @@ Apollo 0.1.0 is the first public Windows release, bringing focused Audio Mix and
 - Missing optional FFprobe metadata falls back to usable media and track labels instead of preventing intake or selection.
 - Upscale sizing preserves the source aspect ratio within the selected target boundary without default cropping, stretching, or black padding.
 
-[Unreleased]: https://github.com/TommyMoonn/apollo/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/TommyMoonn/apollo/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/TommyMoonn/apollo/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/TommyMoonn/apollo/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/TommyMoonn/apollo/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/TommyMoonn/apollo/compare/v0.5.0...v0.6.0

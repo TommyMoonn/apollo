@@ -4,7 +4,7 @@ members = ["crates/apollo", "crates/core", "crates/media", "crates/ui", "crates/
 default-members = ["crates/apollo"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.98.1"
 license = "GPL-3.0-only"
