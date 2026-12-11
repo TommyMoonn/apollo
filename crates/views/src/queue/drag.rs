@@ -52,8 +52,21 @@ fn shift(rows: &[RowGeometry], source: usize, target: usize, index: usize) -> f3
     0.
 }
 
+fn projected_index(source: usize, target: usize, index: usize) -> usize {
+    if index == source {
+        target
+    } else if source < index && index <= target {
+        index - 1
+    } else if target <= index && index < source {
+        index + 1
+    } else {
+        index
+    }
+}
+
 #[cfg(windows)]
 mod native {
+    use super::super::view::with_row_separator;
     use super::*;
     use ::ui::{
         components::{self, IconRole},
@@ -299,7 +312,7 @@ mod native {
                         .bg(rgba(palette.hover()))
                         .text_color(rgba(palette.foreground))
                 })
-                .cursor_grab()
+                .cursor_pointer()
                 .child(grip_icon(palette.secondary()))
                 .on_drag(QueueDragItem(id), move |item, offset, window, cx| {
                     let pointer = window.mouse_position();
@@ -329,9 +342,16 @@ mod native {
             Some(components::with_tooltip(handle, "Drag to reorder", palette))
         }
 
-        pub(crate) fn wrap(&self, id: WaitingTarget, row: Div, palette: Palette) -> Div {
+        pub(crate) fn wrap(
+            &self,
+            id: WaitingTarget,
+            row: Div,
+            palette: Palette,
+            index: usize,
+            group_preceded: bool,
+        ) -> Div {
             let state = self.state.borrow();
-            let (offset, placeholder, dragging) = state
+            let (offset, placeholder, dragging, position) = state
                 .session
                 .as_ref()
                 .and_then(|session| {
@@ -340,9 +360,10 @@ mod native {
                         shift(&session.rows, session.source, session.target, index),
                         index == session.source,
                         true,
+                        projected_index(session.source, session.target, index),
                     ))
                 })
-                .unwrap_or((0., false, false));
+                .unwrap_or((0., false, false, index));
             drop(state);
             let measure = self.state.clone();
             let duration = effective_motion().detail_ms;
@@ -375,30 +396,34 @@ mod native {
                     .right_0(),
                 )
                 .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(row.opacity(if placeholder { 0. } else { 1. }))
-                        .when(placeholder, |slot| {
-                            slot.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .rounded(radius_px())
-                                    .border(ui_px(M.rule))
-                                    .border_dashed()
-                                    .border_color(rgba(palette.secondary()))
-                                    .bg(rgba(palette.hover())),
-                            )
-                        })
-                        .with_spring(
-                            key(id, "queue-shift", "pending-shift"),
-                            spring,
-                            |element, y| element.top(px(y)),
-                        ),
+                    with_row_separator(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(row.opacity(if placeholder { 0. } else { 1. }))
+                            .when(placeholder, |slot| {
+                                slot.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .rounded(radius_px())
+                                        .border(ui_px(M.rule))
+                                        .border_dashed()
+                                        .border_color(rgba(palette.secondary()))
+                                        .bg(rgba(palette.hover())),
+                                )
+                            }),
+                        palette,
+                        group_preceded || position > 0,
+                    )
+                    .with_spring(
+                        key(id, "queue-shift", "pending-shift"),
+                        spring,
+                        |element, y| element.top(px(y)),
+                    ),
                 )
         }
     }
@@ -415,7 +440,11 @@ mod native {
     }
 
     fn grip_icon(color: u32) -> gpui::Svg {
+        // Center the visible glyph against the two-line text, without moving
+        // the handle hit area or changing row layout.
         svg()
+            .relative()
+            .top(ui_px(2.))
             .path(IconRole::Grip.path())
             .size(ui_px(16.))
             .text_color(rgba(color))
@@ -505,6 +534,19 @@ mod tests {
         assert_eq!(destination(&rows, 0, 90.), 2);
         assert_eq!(destination(&rows, 2, -100.), 0);
         assert_eq!(destination(&rows, 2, 88.), 2);
+    }
+
+    #[test]
+    fn projected_order_tracks_first_row_in_both_directions() {
+        // Moving either endpoint must leave exactly one first row, even
+        // though the original layout slots are retained until drop.
+        for (source, target, expected) in [(0, 2, [2, 0, 1]), (2, 0, [1, 2, 0]), (1, 1, [0, 1, 2])]
+        {
+            assert_eq!(
+                std::array::from_fn::<_, 3, _>(|i| projected_index(source, target, i)),
+                expected
+            );
+        }
     }
 
     #[test]

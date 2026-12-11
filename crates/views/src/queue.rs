@@ -816,9 +816,6 @@ mod view {
                                     .flex()
                                     .flex_col()
                                     .gap(ui_px(density_metrics().row_gap))
-                                    .when(index > 0, |row| {
-                                        row.child(components::separator(palette))
-                                    })
                                     .child(row(
                                         job,
                                         cancelling,
@@ -870,9 +867,15 @@ mod view {
                                     }
                                 }
                                 if section == Section::Waiting {
-                                    drag.wrap(WaitingTarget::Admitted(job.id()), content, palette)
+                                    drag.wrap(
+                                        WaitingTarget::Admitted(job.id()),
+                                        content,
+                                        palette,
+                                        index,
+                                        false,
+                                    )
                                 } else {
-                                    content
+                                    with_row_separator(content, palette, index > 0)
                                 }
                             }))
                             .children(if section == Section::Waiting {
@@ -918,92 +921,82 @@ mod view {
                                             }
                                         });
                                         let actions = components::selector(actions).justify_end();
-                                        let content = div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(ui_px(density_metrics().row_gap))
-                                            .when(index > 0 || count > 0, |row| {
-                                                row.child(components::separator(palette))
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .when(stacked(section), |row| {
-                                                        row.flex_col().items_start()
-                                                    })
-                                                    .gap(ui_px(M.related))
-                                                    .child(
-                                                        div()
-                                                            .when(stacked(section), |identity| {
-                                                                identity.w_full()
-                                                            })
-                                                            .when(!stacked(section), |identity| {
-                                                                identity.flex_1()
-                                                            })
-                                                            .min_w_0()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(ui_px(M.tight))
-                                                            .children(drag.grip(
-                                                                WaitingTarget::Pending(entry.id),
-                                                                entry.name.clone(),
-                                                                entry.operation.label().to_owned(),
-                                                                palette,
-                                                                reorder_enabled,
-                                                            ))
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .gap(ui_px(M.tight))
-                                                                    .child(
-                                                                        TextRole::Body
-                                                                            .apply(div())
-                                                                            .min_w_0()
-                                                                            .truncate()
-                                                                            .child(
-                                                                                entry.name.clone(),
-                                                                            ),
-                                                                    )
-                                                                    .child(
-                                                                        TextRole::Status
-                                                                            .apply(div())
-                                                                            .min_w_0()
-                                                                            .truncate()
-                                                                            .child(format!(
-                                                                                "{} · {}{}",
-                                                                                entry
-                                                                                    .operation
-                                                                                    .label(),
-                                                                                entry.status,
-                                                                                if queue.can_edit()
-                                                                                {
-                                                                                    ""
-                                                                                } else {
-                                                                                    " · Next start"
-                                                                                }
-                                                                            )),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        actions
-                                                            .when(stacked(section), |actions| {
-                                                                actions.w_full()
-                                                            })
-                                                            .when(!stacked(section), |actions| {
-                                                                actions.flex_shrink_0()
-                                                            }),
-                                                    ),
-                                            );
+                                        let content = div().flex().flex_col().child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .when(stacked(section), |row| {
+                                                    row.flex_col().items_start()
+                                                })
+                                                .gap(ui_px(M.related))
+                                                .child(
+                                                    div()
+                                                        .when(stacked(section), |identity| {
+                                                            identity.w_full()
+                                                        })
+                                                        .when(!stacked(section), |identity| {
+                                                            identity.flex_1()
+                                                        })
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(ui_px(M.tight))
+                                                        .children(drag.grip(
+                                                            WaitingTarget::Pending(entry.id),
+                                                            entry.name.clone(),
+                                                            entry.operation.label().to_owned(),
+                                                            palette,
+                                                            reorder_enabled,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .gap(ui_px(M.tight))
+                                                                .child(
+                                                                    TextRole::Body
+                                                                        .apply(div())
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .child(entry.name.clone()),
+                                                                )
+                                                                .child(
+                                                                    TextRole::Status
+                                                                        .apply(div())
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .child(format!(
+                                                                            "{} · {}{}",
+                                                                            entry.operation.label(),
+                                                                            entry.status,
+                                                                            if queue.can_edit() {
+                                                                                ""
+                                                                            } else {
+                                                                                " · Next start"
+                                                                            }
+                                                                        )),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    actions
+                                                        .when(stacked(section), |actions| {
+                                                            actions.w_full()
+                                                        })
+                                                        .when(!stacked(section), |actions| {
+                                                            actions.flex_shrink_0()
+                                                        }),
+                                                ),
+                                        );
                                         drag.wrap(
                                             WaitingTarget::Pending(entry.id),
                                             content,
                                             palette,
+                                            index,
+                                            count > 0,
                                         )
                                     })
                                     .collect::<Vec<_>>()
@@ -1012,92 +1005,82 @@ mod view {
                                     .iter()
                                     .enumerate()
                                     .map(|(index, entry)| {
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(ui_px(density_metrics().row_gap))
-                                            .when(index > 0 || count > 0, |row| {
-                                                row.child(components::separator(palette))
-                                            })
-                                            .child(
-                                                div()
-                                                    .id(("cancelled-entry", entry.id.get()))
-                                                    .role(Role::Group)
-                                                    .aria_label(format!(
-                                                        "{}, {}, Cancelled",
-                                                        entry.name,
-                                                        entry.operation.label()
-                                                    ))
-                                                    .flex()
-                                                    .items_center()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .flex_shrink_0()
-                                                    .py(ui_px(density_metrics().extra_row_padding))
-                                                    .gap(ui_px(M.related))
-                                                    .when(stacked(section), |row| {
-                                                        row.flex_col().items_start()
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .when(stacked(section), |identity| {
-                                                                identity.w_full()
-                                                            })
-                                                            .when(!stacked(section), |identity| {
-                                                                identity.flex_1()
-                                                            })
-                                                            .min_w_0()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .justify_center()
-                                                            .gap(ui_px(
-                                                                density_metrics().detail_gap,
-                                                            ))
-                                                            .child(components::with_tooltip(
-                                                                TextRole::Body
-                                                                    .apply(div())
-                                                                    .id("cancelled-source-name")
-                                                                    .truncate()
-                                                                    .child(entry.name.clone()),
-                                                                entry.name.clone(),
+                                        let content = div().flex().flex_col().child(
+                                            div()
+                                                .id(("cancelled-entry", entry.id.get()))
+                                                .role(Role::Group)
+                                                .aria_label(format!(
+                                                    "{}, {}, Cancelled",
+                                                    entry.name,
+                                                    entry.operation.label()
+                                                ))
+                                                .flex()
+                                                .items_center()
+                                                .w_full()
+                                                .min_w_0()
+                                                .flex_shrink_0()
+                                                .py(ui_px(density_metrics().extra_row_padding))
+                                                .gap(ui_px(M.related))
+                                                .when(stacked(section), |row| {
+                                                    row.flex_col().items_start()
+                                                })
+                                                .child(
+                                                    div()
+                                                        .when(stacked(section), |identity| {
+                                                            identity.w_full()
+                                                        })
+                                                        .when(!stacked(section), |identity| {
+                                                            identity.flex_1()
+                                                        })
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .justify_center()
+                                                        .gap(ui_px(density_metrics().detail_gap))
+                                                        .child(components::with_tooltip(
+                                                            TextRole::Body
+                                                                .apply(div())
+                                                                .id("cancelled-source-name")
+                                                                .truncate()
+                                                                .child(entry.name.clone()),
+                                                            entry.name.clone(),
+                                                            palette,
+                                                        ))
+                                                        .child(
+                                                            TextRole::Secondary
+                                                                .apply(div())
+                                                                .text_color(rgba(
+                                                                    palette.secondary(),
+                                                                ))
+                                                                .child(entry.operation.label()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(ui_px(M.related))
+                                                        .when(stacked(section), |group| {
+                                                            group.w_full()
+                                                        })
+                                                        .when(!stacked(section), |group| {
+                                                            group.w(finished_width).flex_shrink_0()
+                                                        })
+                                                        .child(
+                                                            components::status(
+                                                                Some(StatusIcon::Cancelled),
+                                                                "Cancelled",
                                                                 palette,
-                                                            ))
-                                                            .child(
-                                                                TextRole::Secondary
-                                                                    .apply(div())
-                                                                    .text_color(rgba(
-                                                                        palette.secondary(),
-                                                                    ))
-                                                                    .child(entry.operation.label()),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(ui_px(M.related))
-                                                            .when(stacked(section), |group| {
-                                                                group.w_full()
-                                                            })
-                                                            .when(!stacked(section), |group| {
-                                                                group
-                                                                    .w(finished_width)
-                                                                    .flex_shrink_0()
-                                                            })
-                                                            .child(
-                                                                components::status(
-                                                                    Some(StatusIcon::Cancelled),
-                                                                    "Cancelled",
-                                                                    palette,
-                                                                    window,
-                                                                    None,
-                                                                )
-                                                                .when(!stacked(section), |status| {
-                                                                    status.w(status_width)
-                                                                }),
-                                                            ),
-                                                    ),
-                                            )
+                                                                window,
+                                                                None,
+                                                            )
+                                                            .when(!stacked(section), |status| {
+                                                                status.w(status_width)
+                                                            }),
+                                                        ),
+                                                ),
+                                        );
+                                        with_row_separator(content, palette, index > 0 || count > 0)
                                     })
                                     .collect::<Vec<_>>()
                             } else {
@@ -1106,6 +1089,21 @@ mod view {
                     }),
             )
     }
+    // The section's existing gap owns all inter-row spacing. Paint the rule
+    // halfway through it, outside the row's measured bounds, so every drag
+    // slot measures only its content (including the first row).
+    pub(super) fn with_row_separator(row: Div, palette: Palette, visible: bool) -> Div {
+        row.relative().when(visible, |row| {
+            row.child(
+                components::separator(palette)
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(-ui_px((density_metrics().queue_gap + M.rule) / 2.)),
+            )
+        })
+    }
+
     fn waiting_icon(action: WaitingAction) -> IconRole {
         match action {
             WaitingAction::Earlier => IconRole::MoveEarlier,
