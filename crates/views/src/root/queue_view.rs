@@ -10,7 +10,7 @@ use ::ui::{
 };
 use app_core::{
     app::{
-        Operation, QueueAction,
+        QueueAction,
         queue::{
             QueueConfirmation, QueueEffect, QueueRemoval, WaitingTarget, entries::QueueEntryId,
         },
@@ -58,7 +58,6 @@ pub(super) struct QueuePresentation {
     pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
     expanded_failure: Option<JobId>,
     finished_error: Option<(JobId, String)>,
-    queue_bulk_focus: [FocusHandle; Operation::ALL.len()],
 }
 
 impl QueuePresentation {
@@ -75,9 +74,6 @@ impl QueuePresentation {
             pending_entry_focus: HashMap::new(),
             expanded_failure: None,
             finished_error: None,
-            queue_bulk_focus: std::array::from_fn(|_| {
-                cx.focus_handle().tab_stop(true).tab_index(0)
-            }),
         }
     }
 
@@ -91,14 +87,6 @@ impl QueuePresentation {
 
     pub(super) fn back_focus(&self) -> &FocusHandle {
         &self.queue_back_focus
-    }
-
-    pub(super) fn bulk_focus(&self, operation: Operation) -> &FocusHandle {
-        Operation::ALL
-            .iter()
-            .position(|candidate| *candidate == operation)
-            .map(|index| &self.queue_bulk_focus[index])
-            .unwrap_or(&self.queue_back_focus)
     }
 
     pub(super) fn pending_edit_focus(&self, id: QueueEntryId) -> Option<&FocusHandle> {
@@ -740,7 +728,6 @@ impl ApolloRoot {
             .pending_entry_rows(self.core.discovery().upscale_capabilities());
         let cancelled_entries = self.core.queue().cancelled_entry_rows();
         let has_finished = !finished_ids.is_empty() || !cancelled_entries.is_empty();
-        let bulk_edit_groups = self.core.queue().bulk_edit_groups();
         let pending_entry_ids: HashSet<_> = pending_entries.iter().map(|entry| entry.id).collect();
         self.queue_ui
             .pending_entry_focus
@@ -893,33 +880,6 @@ impl ApolloRoot {
                 queue::BodyState {
                     pending_entries: &pending_entries,
                     cancelled_entries: &cancelled_entries,
-                    bulk_edit_buttons: queue::bulk_edit_buttons(
-                        &bulk_edit_groups,
-                        palette,
-                        window,
-                        |operation| {
-                            if !self.can_navigate() {
-                                return (ActionState::Disabled, None);
-                            }
-                            let index = Operation::ALL
-                                .iter()
-                                .position(|candidate| *candidate == operation)
-                                .expect("bulk edit operation is supported");
-                            let state = ActionState::Enabled(Box::new(cx.listener(
-                                move |root, _, window, cx| {
-                                    if root.can_navigate() {
-                                        if root.core.begin_queue_bulk_edit(operation) {
-                                            root.invalidate_drag();
-                                            root.resume_frame_position(cx);
-                                            window.focus(&root.focus, cx);
-                                        }
-                                        cx.notify();
-                                    }
-                                },
-                            )));
-                            (state, Some(self.queue_ui.queue_bulk_focus[index].clone()))
-                        },
-                    ),
                     active_cancel,
                     clear_finished: has_finished.then_some(clear),
                     action_error: self.core.queue_action_error().map(String::as_str),

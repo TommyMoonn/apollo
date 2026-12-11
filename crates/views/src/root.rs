@@ -5,7 +5,6 @@ mod appearance;
 mod audio_extract_form;
 #[path = "audio_mix/form.rs"]
 mod audio_mix_form;
-mod bulk_edit;
 #[path = "frame_capture/form.rs"]
 mod frame_capture_form;
 mod intake;
@@ -24,7 +23,6 @@ use crate::settings_file::SettingsFile;
 use crate::surface::{LandingContent, SurfaceKey, landing_content};
 use appearance::AppearanceState;
 use audio_mix_form::MixerControls;
-use bulk_edit::BulkEditPresentation;
 use frame_capture_form::FrameCapturePresentation;
 use intake::IntakeState;
 use lifecycle::{ExitState, ForegroundLifecycle};
@@ -65,7 +63,6 @@ struct ApolloRoot {
     retry_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     queue_ui: QueuePresentation,
-    bulk_ui: BulkEditPresentation,
     open_focus: FocusHandle,
     operation_ui: OperationPresentation,
     confirmation_modal: ConfirmationModal,
@@ -113,7 +110,6 @@ impl ApolloRoot {
             retry_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             previous_focus: None,
             queue_ui: QueuePresentation::new(cx),
-            bulk_ui: BulkEditPresentation::default(),
         };
         root.install_appearance_observers(window, cx);
         root.install_window_geometry_observer(window, cx);
@@ -148,7 +144,6 @@ impl Render for ApolloRoot {
         let (palette, opacity) = self.resolved_appearance(window);
         self.frame_ui.sync_preview(&self.core, window);
         self.retire_operation_controls();
-        self.retire_bulk_edit_controls();
         self.retire_mixer_controls();
         self.retire_upscale_controls();
         self.reset_drop_if_inactive(cx);
@@ -338,7 +333,6 @@ impl Render for ApolloRoot {
                 self.render_settings_page(palette, window, cx),
                 div(),
             ),
-            NavigationState::BatchEdit => self.render_bulk_edit(back, palette, window, cx),
         };
         let scheduler = self.core.queue().scheduler();
         let progress = queue_progress_state(
@@ -511,8 +505,6 @@ impl Render for ApolloRoot {
                     })
                     .children(if self.lifecycle.exit == ExitState::Confirming {
                         Some(self.exit_confirmation_view(palette, window, cx))
-                    } else if self.bulk_ui.has_confirmation() {
-                        Some(self.bulk_edit_confirmation_view(palette, window, cx))
                     } else if self.queue_ui.has_removal() {
                         Some(self.queue_removal_view(palette, window, cx))
                     } else if self.queue_ui.has_confirmation() {

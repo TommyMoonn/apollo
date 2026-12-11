@@ -1,5 +1,5 @@
 //! Typed defaults for future operation drafts, never admitted requests.
-use ::media::audio_extract::model::{AudioExtractDefaults, AudioExtractFormat, BatchTrackPolicy};
+use ::media::audio_extract::model::{AudioExtractDefaults, AudioExtractFormat};
 use ::media::audio_mix::model::{
     AudioMixDefaults, LoudnessTargets, OutputContainer, TrackGain, TrackPolicy,
 };
@@ -264,7 +264,6 @@ mod audio_extract {
     ) -> Result<S::Ok, S::Error> {
         json!({
             "format": match prefs.format { AudioExtractFormat::Original => "original", AudioExtractFormat::Aac => "aac", AudioExtractFormat::Flac => "flac" },
-            "batch_track_policy": match prefs.batch_track_policy { BatchTrackPolicy::ReviewMultiple => "review_multiple", BatchTrackPolicy::First => "first" },
         }).serialize(serializer)
     }
 
@@ -277,10 +276,6 @@ mod audio_extract {
                 Some("aac") => AudioExtractFormat::Aac,
                 Some("flac") => AudioExtractFormat::Flac,
                 _ => AudioExtractFormat::Original,
-            },
-            batch_track_policy: match value.get("batch_track_policy").and_then(Value::as_str) {
-                Some("first") => BatchTrackPolicy::First,
-                _ => BatchTrackPolicy::ReviewMultiple,
             },
         })
     }
@@ -411,9 +406,10 @@ mod tests {
             settings.operations.audio_extract.format,
             AudioExtractFormat::Flac
         );
-        assert_eq!(
-            settings.operations.audio_extract.batch_track_policy,
-            BatchTrackPolicy::First
+        assert!(
+            serde_json::to_value(&settings).unwrap()["operations"]["audio_extract"]
+                .get("batch_track_policy")
+                .is_none()
         );
         let restored: AppSettings =
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
@@ -436,10 +432,6 @@ mod tests {
         assert_eq!(
             malformed.operations.audio_extract.format,
             AudioExtractFormat::Aac
-        );
-        assert_eq!(
-            malformed.operations.audio_extract.batch_track_policy,
-            BatchTrackPolicy::ReviewMultiple
         );
     }
     #[test]

@@ -1,8 +1,7 @@
 //! Application integration with the existing queue scheduler.
 
 pub mod entries;
-use super::batch::BatchDefaults;
-use super::{Application, NavigationState, Operation, editor::OperationEditorState};
+use super::{Application, Operation, editor::OperationEditorState};
 use ::media::media::batch::{BatchInspectionOwner, BatchInspectionResult};
 
 #[cfg(test)]
@@ -23,13 +22,6 @@ use std::{
 pub enum WaitingTarget {
     Pending(entries::QueueEntryId),
     Admitted(JobId),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BulkEditGroup {
-    pub operation: Operation,
-    pub count: usize,
-    pub overridden: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,167 +45,6 @@ pub enum QueueConfirmation {
 }
 
 impl QueueWorkflow {
-    pub fn bulk_edit_groups(&self) -> Vec<BulkEditGroup> {
-        Operation::ALL
-            .into_iter()
-            .filter_map(|operation| {
-                let targets = self.bulk_edit_targets(operation);
-                (targets.len() > 1).then(|| BulkEditGroup {
-                    operation,
-                    count: targets.len(),
-                    overridden: self.bulk_override_count(&targets, operation),
-                })
-            })
-            .collect()
-    }
-
-    fn bulk_edit_targets(&self, operation: Operation) -> Vec<WaitingTarget> {
-        let mut targets = Vec::new();
-        for job in self.scheduler.waiting_jobs() {
-            if Operation::from(job.operation()) != operation
-                || !super::batch::media_supports_operation(job.media(), operation)
-            {
-                continue;
-            }
-            if let Some(entry) = self.entries.entry_for_job(job.id())
-                && !self
-                    .entries
-                    .bulk_edit_info(entry)
-                    .is_some_and(|(entry_operation, media, _)| {
-                        entry_operation == operation
-                            && super::batch::media_supports_operation(media, operation)
-                    })
-            {
-                continue;
-            }
-            targets.push(WaitingTarget::Admitted(job.id()));
-        }
-        for id in self.entries.pending_ids() {
-            if self.entries.is_editable(id)
-                && self
-                    .entries
-                    .bulk_edit_info(id)
-                    .is_some_and(|(entry_operation, media, _)| {
-                        entry_operation == operation
-                            && super::batch::media_supports_operation(media, operation)
-                    })
-            {
-                targets.push(WaitingTarget::Pending(id));
-            }
-        }
-        targets
-    }
-
-    fn can_bulk_edit_target(&self, target: WaitingTarget, operation: Operation) -> bool {
-        match target {
-            WaitingTarget::Pending(id) => {
-                self.entries.is_editable(id)
-                    && self
-                        .entries
-                        .bulk_edit_info(id)
-                        .is_some_and(|(entry_operation, media, _)| {
-                            entry_operation == operation
-                                && super::batch::media_supports_operation(media, operation)
-                        })
-            }
-            WaitingTarget::Admitted(id) => self
-                .scheduler
-                .waiting_jobs()
-                .find(|job| job.id() == id)
-                .is_some_and(|job| {
-                    Operation::from(job.operation()) == operation
-                        && super::batch::media_supports_operation(job.media(), operation)
-                        && self.entries.entry_for_job(id).is_none_or(|entry| {
-                            self.entries.bulk_edit_info(entry).is_some_and(
-                                |(entry_operation, media, _)| {
-                                    entry_operation == operation
-                                        && super::batch::media_supports_operation(media, operation)
-                                },
-                            )
-                        })
-                }),
-        }
-    }
-
-    fn bulk_override_count(&self, targets: &[WaitingTarget], operation: Operation) -> usize {
-        targets
-            .iter()
-            .filter(|target| match target {
-                WaitingTarget::Pending(id) => {
-                    self.entries.is_overridden(*id, operation).unwrap_or(true)
-                }
-                WaitingTarget::Admitted(id) => self
-                    .entries
-                    .entry_for_job(*id)
-                    .and_then(|entry| self.entries.is_overridden(entry, operation))
-                    .unwrap_or(true),
-            })
-            .count()
-    }
-
-    pub(crate) fn begin_bulk_edit(
-        &mut self,
-        operation: Operation,
-        mut allocate_session: impl FnMut() -> u64,
-    ) -> Result<(Vec<entries::QueueEntryId>, usize, usize), String> {
-        let targets = self.bulk_edit_targets(operation);
-        if targets.len() < 2 {
-            return Err("At least two compatible waiting entries are required.".into());
-        }
-        if targets
-            .iter()
-            .any(|target| !self.can_bulk_edit_target(*target, operation))
-        {
-            return Err("A selected entry is no longer eligible for bulk editing.".into());
-        }
-        let untracked_waiting = targets
-            .iter()
-            .filter(|target| {
-                matches!(target, WaitingTarget::Admitted(id) if self.entries.entry_for_job(*id).is_none())
-            })
-            .count();
-        if !self.entries.can_allocate(untracked_waiting) {
-            return Err("Queue entry identifiers are exhausted.".into());
-        }
-        let withdrawn = targets
-            .iter()
-            .filter(|target| matches!(target, WaitingTarget::Admitted(_)))
-            .count();
-
-        // Validate the complete snapshot before withdrawing any admitted jobs. The scheduler
-        // and entry owner are mutated synchronously, so every validated waiting job remains
-        // withdrawable until this transaction finishes.
-        let mut entry_ids = Vec::with_capacity(targets.len());
-        for target in targets {
-            match target {
-                WaitingTarget::Pending(id) => entry_ids.push(id),
-                WaitingTarget::Admitted(id) => {
-                    let session = if self.entries.entry_for_job(id).is_none() {
-                        allocate_session()
-                    } else {
-                        0
-                    };
-                    entry_ids.push(self.withdraw_waiting(id, session)?);
-                }
-            }
-        }
-        let overridden = self
-            .entries
-            .bulk_override_count(&entry_ids, operation)
-            .ok_or("A selected entry changed while bulk editing began.")?;
-        Ok((entry_ids, overridden, withdrawn))
-    }
-
-    pub(crate) fn apply_bulk_defaults(
-        &mut self,
-        targets: &[entries::QueueEntryId],
-        defaults: &BatchDefaults,
-        replace_overrides: bool,
-    ) -> Result<usize, String> {
-        self.entries
-            .apply_shared_defaults(targets, defaults, replace_overrides)
-    }
-
     pub(crate) fn waiting_targets(&self) -> impl Iterator<Item = WaitingTarget> + '_ {
         self.entries
             .pending_ids()
@@ -313,11 +144,7 @@ impl QueueWorkflow {
             Operation::from(job.operation()),
         );
         editor.hydrate(job.operation());
-        let entry = self.entries.insert_ready_from_request(
-            identity,
-            editor,
-            Operation::from(job.operation()),
-        )?;
+        let entry = self.entries.insert_ready(identity, editor)?;
         if !self.scheduler.remove_waiting(id) {
             self.entries.remove_pending(entry);
             return Err("This job is no longer waiting.".into());
@@ -358,11 +185,7 @@ impl QueueWorkflow {
                         Operation::from(&operation),
                     );
                     editor.hydrate(&operation);
-                    self.entries.insert_ready_from_request(
-                        identity,
-                        editor,
-                        Operation::from(&operation),
-                    )
+                    self.entries.insert_ready(identity, editor)
                 }
             }
         }
@@ -775,13 +598,6 @@ impl QueueWorkflow {
         self.entries.editor_mut(id)
     }
 
-    pub(crate) fn entry_editor_user_edit_mut(
-        &mut self,
-        id: entries::QueueEntryId,
-    ) -> Option<&mut OperationEditorState> {
-        self.entries.editor_user_edit_mut(id)
-    }
-
     pub(crate) fn entry_editor_any_mut(
         &mut self,
         id: entries::QueueEntryId,
@@ -898,7 +714,7 @@ impl Application {
     }
 
     fn start_gate(&self) -> Result<(), &'static str> {
-        if self.is_closing() || matches!(self.navigation(), NavigationState::BatchEdit) {
+        if self.is_closing() {
             return Err("Starting is not available in the current view.");
         }
         if !self.queue.scheduler().can_edit() {

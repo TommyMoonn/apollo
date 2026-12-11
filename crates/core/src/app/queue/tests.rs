@@ -438,6 +438,51 @@ fn idle_waiting_edit_reuses_entry_and_start_admits_updated_draft() {
 }
 
 #[test]
+fn editing_one_waiting_job_leaves_other_entries_and_requests_unchanged() {
+    use crate::app::ShellOrigin;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let first = add_start_entry(&mut app, directory.path(), "first", 100);
+    let second = add_start_entry(&mut app, directory.path(), "second", 101);
+    let admitted = app
+        .queue
+        .admit_pending(app.discovery.upscale_capabilities())
+        .unwrap();
+    let first_job = admitted[0].1;
+    let second_job = admitted[1].1;
+    let second_request = app.queue.scheduler().jobs()[1].operation().clone();
+    let pending = add_start_entry(&mut app, directory.path(), "pending", 102);
+    let pending_draft = app.queue.entry_editor(pending).unwrap().remux.clone();
+
+    app.show_queue(ShellOrigin::NoSource);
+    assert!(app.open_waiting_job(first_job));
+    assert_eq!(app.source_entry, Some(first));
+    let output = directory.path().join("edited.mkv");
+    let session = app.remux_context().unwrap().0;
+    app.remux_draft_mut(session)
+        .unwrap()
+        .set_custom_output_path(output.clone());
+
+    assert_eq!(
+        app.queue.entry_editor(first).unwrap().remux.output_path(),
+        output
+    );
+    assert_eq!(
+        app.queue.entry_editor(pending).unwrap().remux,
+        pending_draft
+    );
+    let jobs = app.queue.scheduler().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id(), second_job);
+    assert_eq!(jobs[0].operation(), &second_request);
+    assert!(app.queue.entry_editor_mut(second).is_none());
+    assert_eq!(
+        app.queue.pending_entry_ids().collect::<Vec<_>>(),
+        [first, pending]
+    );
+}
+
+#[test]
 fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
     use ::media::media::batch::BatchInspectedMedia;
     use std::time::Duration;

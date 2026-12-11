@@ -91,7 +91,6 @@ impl ApolloRoot {
 
     pub(super) fn can_navigate(&self) -> bool {
         self.lifecycle.exit == ExitState::Open
-            && !self.bulk_ui.has_confirmation()
             && self.settings_ui.theme_remove_id.is_none()
             && self.settings_ui.shortcut_edit.is_none()
             && !self.queue_ui.has_confirmation()
@@ -103,7 +102,6 @@ impl ApolloRoot {
         self.can_navigate()
             && match self.core.navigation() {
                 NavigationState::SourceWorkspace { .. } => self.core.source_workspace_is_editable(),
-                NavigationState::BatchEdit => self.core.queue_bulk_edit_summary().is_some(),
                 _ => false,
             }
     }
@@ -139,10 +137,6 @@ impl ApolloRoot {
                 self.persist_settings();
                 self.core.return_from_settings();
             }
-            NavigationState::BatchEdit => {
-                self.finish_bulk_edit(false, window, cx);
-                return;
-            }
             _ => return,
         }
         self.invalidate_drag();
@@ -175,7 +169,6 @@ impl ApolloRoot {
             // Capture Space before a focused modal button records it
             // as an activation. Enter remains available for actions.
             if self.lifecycle.exit == ExitState::Open
-                && !self.bulk_ui.has_confirmation()
                 && !self.queue_ui.has_confirmation()
                 && !self.queue_ui.has_removal()
                 && self.settings_ui.theme_remove_id.is_none()
@@ -209,15 +202,12 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) {
         if self.lifecycle.exit == ExitState::Confirming
-            || self.bulk_ui.has_confirmation()
             || self.queue_ui.has_confirmation()
             || self.queue_ui.has_removal()
             || self.settings_ui.theme_remove_id.is_some()
         {
             if event.keystroke.key == "escape" {
-                if self.bulk_ui.has_confirmation() {
-                    self.resolve_bulk_edit_confirmation(false, window, cx);
-                } else if self.lifecycle.exit == ExitState::Confirming {
+                if self.lifecycle.exit == ExitState::Confirming {
                     self.dismiss_close(window, cx);
                 } else if self.queue_ui.has_removal() {
                     self.resolve_queue_removal(false, window, cx);

@@ -113,19 +113,6 @@ pub(super) fn format_label(format: AudioExtractFormat) -> &'static str {
 }
 
 #[cfg(windows)]
-pub(super) const EXTRACT_TRACK_POLICIES: [(::media::audio_extract::model::BatchTrackPolicy, &str);
-    2] = [
-    (
-        ::media::audio_extract::model::BatchTrackPolicy::ReviewMultiple,
-        "Review multiple",
-    ),
-    (
-        ::media::audio_extract::model::BatchTrackPolicy::First,
-        "First track",
-    ),
-];
-
-#[cfg(windows)]
 pub(super) fn format_index(format: AudioExtractFormat) -> usize {
     FORMATS
         .iter()

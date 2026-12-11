@@ -2,11 +2,8 @@
 use super::{Operation, frame_capture::FrameCaptureEditorState};
 use crate::{queue::QueuedOperation, settings::operations::OperationDefaults};
 use ::media::{
-    audio_extract::{draft::AudioExtractDraft, model::BatchTrackPolicy},
-    audio_mix::{
-        draft::AudioMixDraft,
-        model::{TrackGain, TrackPolicy},
-    },
+    audio_extract::draft::AudioExtractDraft,
+    audio_mix::draft::AudioMixDraft,
     media::{error::MediaError, intake::SourceIdentity, model::MediaFile},
     remux::draft::RemuxDraft,
     upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities},
@@ -18,14 +15,9 @@ pub struct OperationEditorState {
     pub media: MediaFile,
     pub active_operation: Operation,
     pub audio_mix: AudioMixDraft,
-    // Source-independent selection and gain used only by the shared batch editor.
-    pub mix_track_policy: TrackPolicy,
-    pub mix_gain: TrackGain,
     pub upscale: UpscaleDraft,
     pub remux: RemuxDraft,
     pub audio_extract: AudioExtractDraft,
-    // Used only in the source-independent shared batch editor.
-    pub extract_batch_track_policy: BatchTrackPolicy,
     pub frame_capture: FrameCaptureEditorState,
     pub error: Option<MediaError>,
     pub error_details_open: bool,
@@ -58,12 +50,9 @@ impl OperationEditorState {
             session_id,
             active_operation,
             audio_mix: AudioMixDraft::seeded(&media, defaults.audio_mix),
-            mix_track_policy: TrackPolicy::default(),
-            mix_gain: TrackGain::ZERO,
             upscale: UpscaleDraft::seeded(&media, defaults.upscale),
             remux: RemuxDraft::seeded(&media, defaults.remux),
             audio_extract: AudioExtractDraft::seeded(&media, defaults.audio_extract),
-            extract_batch_track_policy: BatchTrackPolicy::default(),
             frame_capture: FrameCaptureEditorState::seeded(
                 session_id,
                 source_identity,

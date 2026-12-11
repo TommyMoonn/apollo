@@ -2,7 +2,6 @@
 use gpui::{Context, Div, Entity, Subscription, Window, div, prelude::*};
 
 use crate::{
-    audio_extract::EXTRACT_TRACK_POLICIES,
     audio_mix::{GAIN_SPEC, TARGET_FIELDS},
     upscale::{codec_label, encoder_option_label, step_even_dimension, target_label},
 };
@@ -861,19 +860,6 @@ impl ApolloRoot {
             (palette, window),
             cx,
         );
-        let tracks = self.operation_default_choices(
-            "default-extract-tracks",
-            EXTRACT_TRACK_POLICIES,
-            prefs.batch_track_policy,
-            |root, policy, cx| {
-                root.change_operation_defaults(
-                    |prefs| prefs.audio_extract.batch_track_policy = policy,
-                    cx,
-                )
-            },
-            (palette, window),
-            cx,
-        );
         div()
             .flex()
             .flex_col()
@@ -885,12 +871,6 @@ impl ApolloRoot {
                 "Output format",
                 Some("Original copies the audio without re-encoding."),
                 formats,
-                palette,
-            ))
-            .child(preference_row(
-                "Batch track selection",
-                Some("Applies to batches; single files always use the first track."),
-                tracks,
                 palette,
             ))
     }

@@ -88,7 +88,7 @@ pub struct FileDialogCompletion {
     pub outcome: DialogOutcome,
 }
 
-/// Input dialogs must not replace a source or append to a different batch after navigation.
+/// Input dialogs must not replace a source or append to a different queue context after navigation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InputDialogOrigin {
     navigation_revision: u64,
@@ -211,7 +211,7 @@ impl Application {
     }
 }
 
-/// The same draft supplies the path and filter in normal, queue and batch editors.
+/// The same draft supplies the path and filter in source and queue-backed editors.
 pub enum OutputDraft<'a> {
     AudioMix(&'a AudioMixDraft),
     Upscale(&'a UpscaleDraft),

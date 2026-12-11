@@ -55,7 +55,6 @@ impl ApolloRoot {
             );
         };
         let enabled = self.operation_editing_enabled();
-        let shared = self.core.shared_defaults_editor().is_some();
         let target = draft.target();
         let custom = UpscaleTarget::Custom {
             max_width: 0,
@@ -87,7 +86,7 @@ impl ApolloRoot {
                             };
                     }
                     let button = button.render(palette, window);
-                    if choice.is_custom() || shared {
+                    if choice.is_custom() {
                         button
                     } else {
                         let (values, error) = sizing_preview(media, choice, None);
@@ -184,24 +183,7 @@ impl ApolloRoot {
                     ),
             );
         }
-        let ([source, boundary, output], message) = if shared {
-            let (width, height) = target.boundary();
-            let error = text_error.map(str::to_owned).or_else(|| {
-                ::media::upscale::sizing::validate_target_boundary(target)
-                    .err()
-                    .map(|error| error.to_string())
-            });
-            (
-                [
-                    String::new(),
-                    format!("{width} × {height} px"),
-                    String::new(),
-                ],
-                error,
-            )
-        } else {
-            sizing_preview(media, target, text_error)
-        };
+        let ([source, boundary, output], message) = sizing_preview(media, target, text_error);
         let (encoding, ready) = self.upscale_encoding(palette, window, cx, message.is_none());
         let body = body
             .child(
@@ -216,7 +198,6 @@ impl ApolloRoot {
                             ("Actual output", output),
                         ]
                         .into_iter()
-                        .filter(|(label, _)| !shared || *label == "Target boundary")
                         .map(|(label, value)| {
                             div()
                                 .flex()
@@ -272,30 +253,12 @@ impl ApolloRoot {
         ];
         let codec = draft.codec();
         let selection = draft.encoder_selection();
-        let shared = self.core.shared_defaults_editor().is_some();
-        let domain_ready = if shared {
-            sizing_valid
-        } else {
-            configuration_ready(media, draft, capabilities, sizing_valid)
-        };
-        let state = if shared {
-            app_core::app::upscale::shared_quality(draft, capabilities)
-                .map_or(EncodingState::Checking, EncodingState::Ready)
-        } else {
-            encoding_state(media, draft, capabilities)
-        };
-        let format_error = if shared {
-            None
-        } else {
-            encoding_format_error(media, codec, selection, &state)
-        };
+        let domain_ready = configuration_ready(media, draft, capabilities, sizing_valid);
+        let state = encoding_state(media, draft, capabilities);
+        let format_error = encoding_format_error(media, codec, selection, &state);
         let enabled = self.operation_editing_enabled();
 
-        let recommendation = if shared {
-            None
-        } else {
-            recommended_encoder(media, codec, capabilities)
-        };
+        let recommendation = recommended_encoder(media, codec, capabilities);
         let codec_index = usize::from(codec == VideoCodec::H265);
         let encoder_index = match selection {
             VideoEncoderSelection::Auto => 0,
@@ -535,16 +498,11 @@ impl ApolloRoot {
         let Some(capabilities) = self.core.discovery().upscale_capabilities() else {
             return false;
         };
-        let shared = self.core.shared_defaults_editor().is_some();
-        let encoder = if shared {
-            app_core::app::upscale::shared_quality(draft, capabilities)
-        } else {
-            draft
-                .request_for_capabilities(media, capabilities)
-                .and_then(|request| request.resolve_video_encoder().ok())
-        };
+        let encoder = draft
+            .request_for_capabilities(media, capabilities)
+            .and_then(|request| request.resolve_video_encoder().ok());
         let Some(encoder) = encoder else {
-            return shared;
+            return false;
         };
         self.upscale_ui.quality.as_ref().is_some_and(|field| {
             field.session == session

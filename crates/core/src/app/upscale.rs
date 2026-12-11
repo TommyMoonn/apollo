@@ -17,14 +17,6 @@ impl Application {
                 let editor = self.source_workspace_editor()?;
                 Some((editor.session_id, &editor.media, &editor.upscale))
             }
-            NavigationState::BatchEdit => {
-                let edit = self.shared_defaults_editor()?;
-                (edit.active_operation == Operation::VideoUpscale).then_some((
-                    edit.session_id,
-                    &edit.media,
-                    &edit.upscale,
-                ))
-            }
             _ => None,
         }
     }
@@ -35,10 +27,6 @@ impl Application {
             || self.upscale_context()?.0 != session
         {
             return None;
-        }
-        if self.navigation() == NavigationState::BatchEdit {
-            let edit = self.shared_defaults_editor_mut(session)?;
-            return Some((&edit.media, &mut edit.upscale));
         }
         self.operation_action_error = None;
         let editor = self.source_workspace_editor_mut()?;
@@ -105,13 +93,9 @@ impl Application {
         let Some(capabilities) = self.discovery.upscale_capabilities() else {
             return false;
         };
-        let encoder = if self.shared_defaults_editor().is_some() {
-            shared_quality(draft, capabilities)
-        } else {
-            draft
-                .request_for_capabilities(media, capabilities)
-                .and_then(|request| request.resolve_video_encoder().ok())
-        };
+        let encoder = draft
+            .request_for_capabilities(media, capabilities)
+            .and_then(|request| request.resolve_video_encoder().ok());
         let Some(encoder) = encoder else {
             return false;
         };
@@ -151,42 +135,6 @@ impl Application {
         edit(draft);
         true
     }
-}
-
-/// The shared defaults editor has no source format or dimensions to validate.
-pub fn shared_quality(
-    draft: &UpscaleDraft,
-    capabilities: ::media::upscale::draft::UpscaleEncoderCapabilities<'_>,
-) -> Option<::media::upscale::model::ResolvedVideoEncoder> {
-    use ::media::media::tools::VideoEncoderCapability;
-    use ::media::upscale::{
-        draft::UpscaleEncoderCapabilities,
-        model::{ResolvedVideoEncoder, VideoEncoderBackend, capability_for_codec},
-    };
-    let codec = draft.codec();
-    let backend = match draft.encoder_selection() {
-        VideoEncoderSelection::Cpu => VideoEncoderBackend::Cpu,
-        VideoEncoderSelection::NvidiaNvenc => VideoEncoderBackend::NvidiaNvenc,
-        VideoEncoderSelection::Auto => match capabilities {
-            UpscaleEncoderCapabilities::Checking => return None,
-            UpscaleEncoderCapabilities::Ready(capabilities) => {
-                if *capability_for_codec(capabilities, codec) == VideoEncoderCapability::Available {
-                    VideoEncoderBackend::NvidiaNvenc
-                } else {
-                    VideoEncoderBackend::Cpu
-                }
-            }
-        },
-    };
-    Some(ResolvedVideoEncoder {
-        backend,
-        quality: match backend {
-            VideoEncoderBackend::Cpu => EncoderQuality::Cpu(draft.cpu_quality(codec)),
-            VideoEncoderBackend::NvidiaNvenc => {
-                EncoderQuality::NvidiaNvenc(draft.nvenc_quality(codec))
-            }
-        },
-    })
 }
 
 #[cfg(test)]

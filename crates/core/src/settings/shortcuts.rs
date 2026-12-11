@@ -32,7 +32,6 @@ const SOURCE: u8 = 2;
 const FRAME: u8 = 4;
 const QUEUE: u8 = 16;
 const SETTINGS: u8 = 32;
-const EDIT: u8 = 64;
 
 impl Command {
     pub const ALL: [Self; 17] = [
@@ -60,7 +59,7 @@ impl Command {
             Self::OpenFiles => HOME | SOURCE | FRAME | QUEUE,
             Self::Settings => HOME | SOURCE | FRAME | QUEUE | SETTINGS,
             Self::OpenQueue => HOME | SOURCE | FRAME,
-            Self::Back => QUEUE | SETTINGS | EDIT,
+            Self::Back => QUEUE | SETTINGS,
             Self::AudioMix
             | Self::Upscale
             | Self::Remux
@@ -274,7 +273,6 @@ impl ShortcutPreferences {
             NavigationState::SourceWorkspace { .. } => SOURCE,
             NavigationState::Queue { .. } => QUEUE,
             NavigationState::Settings { .. } => SETTINGS,
-            NavigationState::BatchEdit => EDIT,
         };
         Command::ALL
             .into_iter()
@@ -439,7 +437,7 @@ mod tests {
             let migrated: ShortcutPreferences = serde_json::from_value(value).unwrap();
             assert_eq!(migrated.resolve(source, expected), Some(Command::Start));
             assert_eq!(migrated.resolve(queue, expected), Some(Command::Start));
-            assert_eq!(migrated.resolve(NavigationState::BatchEdit, expected), None);
+            assert_eq!(migrated.resolve(NavigationState::NoSource, expected), None);
         }
         let prefs: ShortcutPreferences = serde_json::from_value(serde_json::json!({"start": "ctrl+t", "start_queue": "ctrl+s", "process_now": "ctrl+p"})).unwrap();
         assert_eq!(prefs.binding(Command::Start), Some("ctrl+t"));

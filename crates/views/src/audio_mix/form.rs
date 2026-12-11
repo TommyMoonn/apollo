@@ -1,18 +1,14 @@
 //! Native Audio Mix controls, subscriptions and session-scoped form.
-use super::{
-    ApolloRoot,
-    settings_view::{preference_row, section},
-};
+use super::ApolloRoot;
 use crate::{
     audio_mix::{GAIN_SPEC, TARGET_FIELDS},
     shell,
 };
-use ::media::audio_mix::model::TrackPolicy;
 use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
 };
-use gpui::{App, Context, Div, Window, div, prelude::*, rgba};
+use gpui::{Context, Div, Window, div, prelude::*, rgba};
 
 struct MixerTrackControl {
     presentation: crate::audio_mix::TrackPresentation,
@@ -23,10 +19,6 @@ struct MixerTrackControl {
 pub(super) struct MixerControls {
     session: u64,
     tracks: Vec<MixerTrackControl>,
-    shared_gain: Option<(
-        gpui::Entity<::ui::text_input::TextInput>,
-        gpui::Subscription,
-    )>,
     targets: Vec<(
         gpui::Entity<::ui::text_input::TextInput>,
         gpui::Subscription,
@@ -122,30 +114,9 @@ impl ApolloRoot {
                     (input, subscription)
                 })
                 .collect();
-            let shared_gain = self.core.shared_defaults_editor().map(|edit| {
-                let gain = cx.new(|cx| {
-                    TextInput::new_number(
-                        edit.mix_gain.tenths_db(),
-                        "Default track gain".into(),
-                        GAIN_SPEC,
-                        window,
-                        cx,
-                    )
-                });
-                let subscription = cx.subscribe(&gain, move |root, _, change: &Changed, cx| {
-                    if root.can_navigate()
-                        && let Some(value) = parse_track_gain(&change.0)
-                        && root.core.set_shared_mix_gain(session, value)
-                    {
-                        cx.notify();
-                    }
-                });
-                (gain, subscription)
-            });
             self.mixer_controls = Some(MixerControls {
                 session,
                 tracks,
-                shared_gain,
                 targets,
             });
         }
@@ -305,7 +276,7 @@ impl ApolloRoot {
             .child(footer)
     }
 
-    pub(super) fn mixer_normalization(
+    fn mixer_normalization(
         &mut self,
         palette: Palette,
         window: &mut Window,
@@ -424,61 +395,6 @@ impl ApolloRoot {
         body
     }
 
-    pub(super) fn shared_mix_track_defaults(
-        &mut self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.ensure_mixer_controls(window, cx);
-        let Some(edit) = self.core.shared_defaults_editor() else {
-            return div();
-        };
-        let session = edit.session_id;
-        let gain = edit.mix_gain;
-        let tracks = self.operation_default_choices(
-            "batch-mix-tracks",
-            [
-                (TrackPolicy::All, "All tracks"),
-                (TrackPolicy::First, "First track"),
-            ],
-            edit.mix_track_policy,
-            move |root, value, cx| {
-                if root.can_navigate() && root.core.set_shared_mix_track_policy(session, value) {
-                    cx.notify();
-                }
-            },
-            (palette, window),
-            cx,
-        );
-        let enabled = self.can_navigate();
-        let Some((input, _)) = self
-            .mixer_controls
-            .as_ref()
-            .and_then(|controls| controls.shared_gain.as_ref())
-        else {
-            return div();
-        };
-        input.update(cx, |input, _| {
-            input.sync_number(gain.tenths_db(), enabled, palette, window)
-        });
-        section("Audio tracks")
-            .child(preference_row("Track selection", None, tracks, palette))
-            .child(preference_row(
-                "Default track gain",
-                None,
-                components::number_with_unit(
-                    div()
-                        .w(ui_px(70.).max(components::number_editor_width(window)))
-                        .child(input.clone()),
-                    GAIN_SPEC.unit,
-                    palette,
-                    window,
-                ),
-                palette,
-            ))
-    }
-
     pub(super) fn mixer_sections(
         &mut self,
         palette: Palette,
@@ -499,25 +415,5 @@ impl ApolloRoot {
         }) {
             self.mixer_controls = None;
         }
-    }
-
-    pub(super) fn shared_mixer_fields_ready(
-        &self,
-        session: u64,
-        normalization_enabled: bool,
-        cx: &App,
-    ) -> bool {
-        self.mixer_controls.as_ref().is_some_and(|controls| {
-            controls.session == session
-                && controls
-                    .shared_gain
-                    .as_ref()
-                    .is_some_and(|(input, _)| !input.read(cx).composing())
-                && (!normalization_enabled
-                    || controls
-                        .targets
-                        .iter()
-                        .all(|(input, _)| !input.read(cx).composing()))
-        })
     }
 }

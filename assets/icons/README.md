@@ -12,7 +12,7 @@ Lucide 0.468.0 is the default icon pack. Existing SVG files and paths remain unc
 | `Shortcuts` | `keyboard.svg` | Shortcuts tab |
 | `Expand` | `chevron-down.svg` | Dropdown triggers |
 | `MoveEarlier`, `MoveLater` | `arrow-up.svg`, `arrow-down.svg` | Queue ordering |
-| `Edit` | `pencil.svg` | Queue and batch editing |
+| `Edit` | `pencil.svg` | Individual queue editing |
 | `Delete` | `trash.svg` | Remove queue item |
 | `OpenFolder` | `folder.svg` | Open published output folder; file/folder preview sample |
 | `Previous`, `Next` | `chevron-left.svg`, `chevron-right.svg` | Frame stepping and theme galleries |

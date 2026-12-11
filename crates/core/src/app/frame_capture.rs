@@ -695,11 +695,6 @@ impl super::Application {
     }
 
     pub fn frame_draft_mut(&mut self, session: u64) -> Option<&mut FrameCaptureDraft> {
-        if self.shared_defaults_editor().is_some() {
-            let edit = self.shared_defaults_editor_mut(session)?;
-            return (edit.active_operation == super::Operation::FrameCapture)
-                .then_some(&mut edit.frame_capture.selection);
-        }
         if self.is_closing()
             || self.source_workspace_is_inspecting()
             || self.frame_context()?.1.session_id != session

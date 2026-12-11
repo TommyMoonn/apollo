@@ -30,14 +30,6 @@ impl Application {
                 let editor = self.source_workspace_editor()?;
                 Some((editor.session_id, &editor.media, &editor.audio_mix))
             }
-            NavigationState::BatchEdit => {
-                let edit = self.shared_defaults_editor()?;
-                (edit.active_operation == Operation::AudioMix).then_some((
-                    edit.session_id,
-                    &edit.media,
-                    &edit.audio_mix,
-                ))
-            }
             _ => None,
         }
     }
@@ -52,10 +44,6 @@ impl Application {
         {
             return None;
         }
-        if self.navigation() == NavigationState::BatchEdit {
-            let edit = self.shared_defaults_editor_mut(session)?;
-            return Some((&edit.media, &mut edit.audio_mix));
-        }
         self.operation_action_error = None;
         let editor = self.source_workspace_editor_mut()?;
         editor.error = None;
@@ -68,10 +56,6 @@ impl Application {
         &mut self,
     ) -> Option<Result<(), ::media::audio_mix::validation::AudioMixValidationError>> {
         self.audio_mix_context()?;
-        if self.navigation() == NavigationState::BatchEdit {
-            let edit = &mut self.batch_edit.as_mut()?.editor;
-            return Some(edit.audio_mix.validation(&edit.media).clone());
-        }
         let editor = self.source_workspace_editor_any_mut()?;
         Some(editor.audio_mix.validation(&editor.media).clone())
     }

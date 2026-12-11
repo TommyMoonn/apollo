@@ -1,11 +1,11 @@
-//! Native Audio Extract track selection for source and shared defaults.
-use super::{ApolloRoot, settings_view::preference_row};
-use crate::audio_extract::{AudioExtractPresentation, EXTRACT_TRACK_POLICIES};
+//! Native Audio Extract track selection for source editors.
+use super::ApolloRoot;
+use crate::audio_extract::AudioExtractPresentation;
 use ::ui::{
     components,
     design::{Palette, ui_px},
 };
-use gpui::{Context, Div, Window, div, prelude::*, rgba};
+use gpui::{Context, Div, div, prelude::*, rgba};
 
 impl ApolloRoot {
     fn extract_tracks(&mut self, palette: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -53,32 +53,6 @@ impl ApolloRoot {
                     row.hover(move |style| style.bg(rgba(palette.hover())))
                 })
             }))
-    }
-
-    pub(super) fn shared_extract_track_defaults(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let Some(edit) = self.core.shared_defaults_editor() else {
-            return div();
-        };
-        let session = edit.session_id;
-        let tracks = self.operation_default_choices(
-            "batch-extract-tracks",
-            EXTRACT_TRACK_POLICIES,
-            edit.extract_batch_track_policy,
-            move |root, value, cx| {
-                if root.can_navigate() && root.core.set_shared_extract_track_policy(session, value)
-                {
-                    cx.notify();
-                }
-            },
-            (palette, window),
-            cx,
-        );
-        preference_row("Track selection", None, tracks, palette)
     }
 
     pub(super) fn extract_sections(

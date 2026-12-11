@@ -57,45 +57,7 @@ enum EntryState {
     Draft {
         editor: Box<OperationEditorState>,
         admitted: Option<JobId>,
-        overrides: OperationOverrides,
     },
-}
-
-#[derive(Clone, Copy, Default)]
-struct OperationOverrides {
-    audio_mix: bool,
-    upscale: bool,
-    remux: bool,
-    audio_extract: bool,
-    frame_capture: bool,
-}
-
-impl OperationOverrides {
-    fn for_operation(operation: Operation) -> Self {
-        let mut overrides = Self::default();
-        overrides.set(operation, true);
-        overrides
-    }
-
-    fn is_set(self, operation: Operation) -> bool {
-        match operation {
-            Operation::AudioMix => self.audio_mix,
-            Operation::VideoUpscale => self.upscale,
-            Operation::Remux => self.remux,
-            Operation::AudioExtract => self.audio_extract,
-            Operation::FrameCapture => self.frame_capture,
-        }
-    }
-
-    fn set(&mut self, operation: Operation, value: bool) {
-        match operation {
-            Operation::AudioMix => self.audio_mix = value,
-            Operation::VideoUpscale => self.upscale = value,
-            Operation::Remux => self.remux = value,
-            Operation::AudioExtract => self.audio_extract = value,
-            Operation::FrameCapture => self.frame_capture = value,
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -165,33 +127,10 @@ impl QueueEntries {
         self.import(path, seed).map(|id| (id, true))
     }
 
-    #[cfg(test)]
     pub(crate) fn insert_ready(
         &mut self,
         identity: SourceIdentity,
         editor: OperationEditorState,
-    ) -> Result<QueueEntryId, String> {
-        self.insert_ready_with_overrides(identity, editor, OperationOverrides::default())
-    }
-
-    pub(crate) fn insert_ready_from_request(
-        &mut self,
-        identity: SourceIdentity,
-        editor: OperationEditorState,
-        operation: Operation,
-    ) -> Result<QueueEntryId, String> {
-        self.insert_ready_with_overrides(
-            identity,
-            editor,
-            OperationOverrides::for_operation(operation),
-        )
-    }
-
-    fn insert_ready_with_overrides(
-        &mut self,
-        identity: SourceIdentity,
-        editor: OperationEditorState,
-        overrides: OperationOverrides,
     ) -> Result<QueueEntryId, String> {
         let id = QueueEntryId(self.next_id);
         self.next_id = self
@@ -205,16 +144,9 @@ impl QueueEntries {
             state: EntryState::Draft {
                 editor: Box::new(editor),
                 admitted: None,
-                overrides,
             },
         });
         Ok(id)
-    }
-
-    pub(super) fn can_allocate(&self, count: usize) -> bool {
-        u64::try_from(count)
-            .ok()
-            .is_some_and(|count| self.next_id.checked_add(count).is_some())
     }
 
     /// Only unscheduled entries are projected here; admitted rows come from the scheduler.
@@ -312,7 +244,6 @@ impl QueueEntries {
                 EntryState::Draft {
                     editor: Box::new(editor),
                     admitted: None,
-                    overrides: OperationOverrides::default(),
                 }
             }
             Err(reason) => EntryState::Failed {
@@ -348,122 +279,6 @@ impl QueueEntries {
             } => Some(editor),
             _ => None,
         }
-    }
-
-    pub(crate) fn editor_user_edit_mut(
-        &mut self,
-        id: QueueEntryId,
-    ) -> Option<&mut OperationEditorState> {
-        match &mut self.entry_mut(id)?.state {
-            EntryState::Draft {
-                editor,
-                admitted: None,
-                overrides,
-            } => {
-                overrides.set(editor.active_operation, true);
-                Some(editor)
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn bulk_edit_info(&self, id: QueueEntryId) -> Option<(Operation, &MediaFile, bool)> {
-        match &self.entry(id)?.state {
-            EntryState::Draft {
-                editor, overrides, ..
-            } => Some((
-                editor.active_operation,
-                &editor.media,
-                overrides.is_set(editor.active_operation),
-            )),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn is_overridden(&self, id: QueueEntryId, operation: Operation) -> Option<bool> {
-        match &self.entry(id)?.state {
-            EntryState::Draft { overrides, .. } => Some(overrides.is_set(operation)),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn bulk_override_count(
-        &self,
-        ids: &[QueueEntryId],
-        operation: Operation,
-    ) -> Option<usize> {
-        ids.iter().try_fold(0, |count, id| {
-            let entry = self.entry(*id)?;
-            let EntryState::Draft {
-                editor,
-                admitted: None,
-                overrides,
-            } = &entry.state
-            else {
-                return None;
-            };
-            (editor.active_operation == operation)
-                .then_some(count + usize::from(overrides.is_set(operation)))
-        })
-    }
-
-    pub(crate) fn apply_shared_defaults(
-        &mut self,
-        ids: &[QueueEntryId],
-        defaults: &super::super::batch::BatchDefaults,
-        replace_overrides: bool,
-    ) -> Result<usize, String> {
-        use super::super::batch::{apply_batch_defaults, media_supports_operation};
-
-        let operation = defaults.operation();
-        let mut unique = std::collections::HashSet::with_capacity(ids.len());
-        for id in ids {
-            if !unique.insert(*id) {
-                return Err("The bulk edit contains a duplicate queue entry.".into());
-            }
-            let entry = self
-                .entry(*id)
-                .ok_or("A selected queue entry is no longer available.")?;
-            let EntryState::Draft {
-                editor,
-                admitted: None,
-                ..
-            } = &entry.state
-            else {
-                return Err("A selected queue entry is no longer editable.".into());
-            };
-            if editor.active_operation != operation
-                || !media_supports_operation(&editor.media, operation)
-            {
-                return Err(
-                    "A selected queue entry is no longer compatible with these settings.".into(),
-                );
-            }
-        }
-
-        let mut applied = 0;
-        for id in ids {
-            let entry = self
-                .entry_mut(*id)
-                .expect("bulk targets were validated before applying");
-            let EntryState::Draft {
-                editor, overrides, ..
-            } = &mut entry.state
-            else {
-                unreachable!("bulk targets were validated before applying");
-            };
-            if !replace_overrides && overrides.is_set(operation) {
-                continue;
-            }
-            let output_directory = output_directory(editor, operation);
-            apply_batch_defaults(editor, defaults);
-            seed_output_directory(editor, operation, &output_directory);
-            if replace_overrides {
-                overrides.set(operation, false);
-            }
-            applied += 1;
-        }
-        Ok(applied)
     }
 
     pub(crate) fn entry_for_job(&self, job: JobId) -> Option<QueueEntryId> {
@@ -553,14 +368,10 @@ impl QueueEntries {
         session_id: u64,
     ) -> Result<QueueEntryId, String> {
         let entry = self.entry(id).ok_or("This job no longer exists.")?;
-        let EntryState::Draft {
-            editor, overrides, ..
-        } = &entry.state
-        else {
+        let EntryState::Draft { editor, .. } = &entry.state else {
             return Err("Inspect the source before duplicating this job.".into());
         };
         let identity = entry.identity.clone();
-        let overrides = *overrides;
         // Retain typed drafts, not preview caches, in-flight actions or editor identity.
         let mut frame_capture = crate::app::frame_capture::FrameCaptureEditorState::new(
             session_id,
@@ -573,17 +384,14 @@ impl QueueEntries {
             media: editor.media.clone(),
             active_operation: editor.active_operation,
             audio_mix: editor.audio_mix.clone(),
-            mix_track_policy: editor.mix_track_policy,
-            mix_gain: editor.mix_gain,
             upscale: editor.upscale.clone(),
             remux: editor.remux.clone(),
             audio_extract: editor.audio_extract.clone(),
-            extract_batch_track_policy: editor.extract_batch_track_policy,
             frame_capture,
             error: None,
             error_details_open: false,
         };
-        self.insert_ready_with_overrides(identity, copy, overrides)
+        self.insert_ready(identity, copy)
     }
 
     /// Preserve pending order without changing admitted scheduler order.
@@ -774,37 +582,6 @@ type AdmissionCandidate<'a> = (
     &'a MediaFile,
     QueuedOperation,
 );
-
-fn output_directory(editor: &OperationEditorState, operation: Operation) -> PathBuf {
-    match operation {
-        Operation::AudioMix => editor.audio_mix.output_directory().to_path_buf(),
-        Operation::VideoUpscale => editor.upscale.output_directory().to_path_buf(),
-        Operation::Remux => editor.remux.output_directory().to_path_buf(),
-        Operation::AudioExtract => editor.audio_extract.output_directory().to_path_buf(),
-        Operation::FrameCapture => editor
-            .frame_capture
-            .selection
-            .output_directory()
-            .to_path_buf(),
-    }
-}
-
-fn seed_output_directory(
-    editor: &mut OperationEditorState,
-    operation: Operation,
-    directory: &std::path::Path,
-) {
-    match operation {
-        Operation::AudioMix => editor.audio_mix.seed_output_directory(directory),
-        Operation::VideoUpscale => editor.upscale.seed_output_directory(directory),
-        Operation::Remux => editor.remux.seed_output_directory(directory),
-        Operation::AudioExtract => editor.audio_extract.seed_output_directory(directory),
-        Operation::FrameCapture => editor
-            .frame_capture
-            .selection
-            .seed_output_directory(directory),
-    }
-}
 
 impl QueueEntry {
     fn admitted_job(&self) -> Option<JobId> {

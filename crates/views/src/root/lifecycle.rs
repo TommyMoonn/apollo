@@ -126,9 +126,6 @@ impl ApolloRoot {
         if self.queue_ui.has_removal() {
             self.resolve_queue_removal(false, window, cx);
         }
-        if self.bulk_ui.has_confirmation() {
-            self.resolve_bulk_edit_confirmation(false, window, cx);
-        }
         self.invalidate_drag();
         if !self.core.has_unfinished_work() {
             self.begin_close(window, cx);
@@ -229,11 +226,7 @@ impl ApolloRoot {
                 root.begin_close(window, cx);
             }
         })));
-        let message = if self.core.queue_bulk_edit_dirty() {
-            "Discard unapplied bulk settings, cancel unfinished jobs and exit? Completed files are kept."
-        } else {
-            "Cancel unfinished jobs and exit? Completed files are kept."
-        };
+        let message = "Cancel unfinished jobs and exit? Completed files are kept.";
         self.confirmation_modal
             .render("Exit Apollo?", message, keep, exit, palette, window)
     }

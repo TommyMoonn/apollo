@@ -47,7 +47,7 @@ See the [latest release notes](https://github.com/TommyMoonn/apollo/releases/lat
 - **Remuxing:** Copy compatible streams into MP4 or MKV without re-encoding.
 - **Audio extraction:** Copy a selected audio track into MKA, or encode it as AAC or FLAC.
 - **Frame capture:** Seek, step through or play the source preview, then copy a frame to the clipboard or save it as PNG or JPEG.
-- **Queue and batch processing:** Every imported file becomes a pending queue entry. A single file opens its workspace; multiple files open Queue. Start validates and admits the unfinished set together, then processes jobs sequentially. Edit waiting entries individually or use Edit all for compatible operations, preserving per-file overrides by default.
+- **Queue and batch processing:** Every imported file becomes a pending queue entry. A single file opens its workspace; multiple files open Queue. Start validates and admits the unfinished set together, then processes jobs sequentially. Edit waiting entries individually in their normal source workspace. Set defaults for future imports in Settings > Operations.
 - **Appearance and preferences:** Choose light, dark or system appearance, themes, fonts, icon packs, UI size and motion, and customize operation defaults and shortcuts. Preferences persist locally.
 - **Output handling:** Choose the output filename and destination. Apollo publishes the final file only after processing succeeds, adding a numbered suffix if the name is already in use.
 

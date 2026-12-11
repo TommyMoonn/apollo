@@ -24,7 +24,6 @@ pub(super) enum SurfaceKey {
     Operation(Operation, WorkspaceContent),
     Queue,
     Settings,
-    BatchEdit,
 }
 
 impl SurfaceKey {
@@ -50,7 +49,6 @@ impl SurfaceKey {
             }
             NavigationState::Queue { .. } => Self::Queue,
             NavigationState::Settings { .. } => Self::Settings,
-            NavigationState::BatchEdit => Self::BatchEdit,
         }
     }
 }

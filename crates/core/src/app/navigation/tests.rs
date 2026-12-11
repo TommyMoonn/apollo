@@ -62,8 +62,6 @@ fn settings_round_trip_preserves_origin_and_refuses_nested_routes() {
         app.return_from_settings();
         assert_eq!(app.navigation(), route);
     }
-    app.set_navigation(NavigationState::BatchEdit);
-    assert!(!app.enter_settings());
     app.begin_shutdown();
     assert!(!app.enter_settings());
     assert!(!app.enter_queue());

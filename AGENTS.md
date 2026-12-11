@@ -19,7 +19,7 @@ Apollo is a local-first Windows x64 desktop media utility built with Rust and GP
 - Read the affected implementation, callers, tests and relevant guides before editing. Fix root causes and preserve unrelated behavior and user changes.
 - Follow YAGNI. Prefer existing components, standard library facilities and deletion over speculative abstractions, dependencies or duplicated logic.
 - Keep core and media independent of GPUI. Keep one application state owner, one queue scheduler and one source of truth for each draft and preference. Views collect input and present state; domain owners validate and execute it.
-- Preserve atomic queue admission, immutable admitted requests, per-file overrides and session identity. Reuse the existing queue, worker and cancellation paths instead of adding parallel workflows.
+- Preserve atomic queue admission, immutable admitted requests, independent per-file drafts and session identity. Reuse the existing queue, worker and cancellation paths instead of adding parallel workflows.
 - Keep I/O and media processing off the UI thread. Bound background work, reject stale results and preserve orderly shutdown. Rendering must not trigger probing or processing.
 - Use typed states and `Result` with useful error context. Avoid unchecked panics, broad lint suppressions and unnecessary `unsafe`. Explain non-obvious invariants rather than restating code.
 - Reuse shared PowerShell helpers and pass process arguments separately; never build shell commands from untrusted input.

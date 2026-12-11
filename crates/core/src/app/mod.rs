@@ -3,11 +3,9 @@
 mod audio_extract;
 pub mod audio_mix;
 pub mod background;
-mod batch;
 pub mod dialogs;
 pub mod discovery;
 mod editor;
-pub use batch::QueueBulkEditSummary;
 pub use editor::OperationEditorState;
 pub mod queue;
 mod remux;
@@ -33,7 +31,6 @@ pub struct Application {
     pub(crate) pending_source_entry: Option<source::PendingSourceEntry>,
     pub(crate) frame_work: frame_capture::FrameCaptureWork,
     pub(crate) queue: queue::QueueWorkflow,
-    pub(crate) batch_edit: Option<batch::BatchEditState>,
     pub(crate) queue_action_error: Option<String>,
     pub(crate) operation_action_error: Option<(Operation, ::media::media::error::MediaError)>,
 }
@@ -113,9 +110,6 @@ impl Application {
     }
 
     pub fn has_unfinished_work(&self) -> bool {
-        if self.queue_bulk_edit_dirty() {
-            return true;
-        }
         self.unfinished_work_count() > 0
     }
 

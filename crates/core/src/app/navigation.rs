@@ -54,7 +54,6 @@ pub enum NavigationState {
     Settings {
         origin: SettingsOrigin,
     },
-    BatchEdit,
     SourceWorkspace {
         active_operation: Operation,
     },
@@ -137,9 +136,7 @@ impl Application {
                 Some(ShellOrigin::SourceWorkspace { active_operation })
             }
             NavigationState::NoSource => Some(ShellOrigin::NoSource),
-            NavigationState::Queue { .. }
-            | NavigationState::Settings { .. }
-            | NavigationState::BatchEdit => None,
+            NavigationState::Queue { .. } | NavigationState::Settings { .. } => None,
         }
     }
 
@@ -271,10 +268,6 @@ impl Application {
         self.show_workspace(operation);
         self.settings.remember_operation(operation);
         true
-    }
-
-    pub(crate) fn show_batch_edit(&mut self) {
-        self.set_navigation(NavigationState::BatchEdit);
     }
 
     pub fn close_source(&mut self) {

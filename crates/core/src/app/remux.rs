@@ -14,14 +14,6 @@ impl Application {
                 let editor = self.source_workspace_editor()?;
                 Some((editor.session_id, &editor.media, &editor.remux))
             }
-            NavigationState::BatchEdit => {
-                let edit = self.shared_defaults_editor()?;
-                (edit.active_operation == Operation::Remux).then_some((
-                    edit.session_id,
-                    &edit.media,
-                    &edit.remux,
-                ))
-            }
             _ => None,
         }
     }
@@ -32,9 +24,6 @@ impl Application {
             || self.source_workspace_is_inspecting()
         {
             return None;
-        }
-        if self.navigation() == NavigationState::BatchEdit {
-            return Some(&mut self.shared_defaults_editor_mut(session)?.remux);
         }
         self.operation_action_error = None;
         Some(&mut self.source_workspace_editor_mut()?.remux)

@@ -42,9 +42,6 @@ impl OperationPresentation {
 
 impl ApolloRoot {
     fn operation_session(&self, operation: Operation) -> Option<u64> {
-        if let Some(edit) = self.core.shared_defaults_editor() {
-            return (edit.active_operation == operation).then_some(edit.session_id);
-        }
         match operation {
             Operation::Remux => self.core.remux_context().map(|context| context.0),
             Operation::AudioMix => self.core.audio_mix_context().map(|context| context.0),
