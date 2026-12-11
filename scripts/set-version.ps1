@@ -49,24 +49,10 @@ $memberBackups = @(foreach ($relative in $current.Manifest.ManifestPaths) {
     @{ Path = $path; Bytes = [IO.File]::ReadAllBytes($path) }
 })
 
-function Invoke-VersionCargo {
-    param(
-        [Parameter(Mandatory)]
-        [string[]]$CargoArguments
-    )
-
-    $PSNativeCommandUseErrorActionPreference = $false
-    $output = @(& cargo @CargoArguments 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        $details = ($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
-        throw "Cargo failed: cargo $($CargoArguments -join ' ')`n$details"
-    }
-}
-
 $manifestText = [System.IO.File]::ReadAllText($manifestPath)
 $lockText = [System.IO.File]::ReadAllText($lockPath)
 $package = $current.Manifest
-$localPackages = @(Get-ReleaseLockPackages -LockPath $lockPath -Manifest $package)
+$localPackages = @(Get-ReleaseLockPackages -Content $lockText -Manifest $package)
 $updatedManifest = $manifestText.Remove($package.VersionIndex, $package.VersionLength).Insert($package.VersionIndex, $version)
 # Construct an expectation only; Cargo is the sole writer of the lockfile.
 $expectedLock = $lockText
@@ -88,10 +74,11 @@ try {
     [System.IO.File]::WriteAllText($manifestPath, $updatedManifest, [System.Text.UTF8Encoding]::new($hasBom))
 
     Write-CliText -Text 'Refreshing local lock entries through Cargo'
-    Invoke-VersionCargo -CargoArguments @('update', '--workspace', '--manifest-path', $manifestPath)
-    Invoke-VersionCargo -CargoArguments @(
-        'metadata', '--manifest-path', $manifestPath, '--locked', '--format-version', '1', '--no-deps'
-    )
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = @(& cargo update --workspace --manifest-path $manifestPath 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Cargo failed to synchronize the workspace lockfile:`n$($output -join [Environment]::NewLine)"
+    }
 
     # Cargo may normalize CRLF on a Windows checkout. No other lock change is allowed.
     $actualLock = [System.IO.File]::ReadAllText($lockPath)

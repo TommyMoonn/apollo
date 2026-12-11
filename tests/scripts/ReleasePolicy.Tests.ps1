@@ -575,6 +575,8 @@ default-members = ["crates/apollo"]
 [workspace.package]
 version = "1.2.3"
 edition = "2024"
+[workspace.metadata.release-fixture]
+version = "9.9.9"
 '@
     $apolloManifest = @"
 [package]
@@ -584,6 +586,8 @@ edition.workspace = true
 [dependencies]
 local-serde = { package = "serde", path = "../serde" }
 serde = { version = "=$externalVersion", default-features = false }
+[package.metadata.release-fixture]
+version = "9.9.9"
 "@
     $localManifest = @'
 [package]

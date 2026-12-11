@@ -124,7 +124,7 @@ just check-release
 just check-release --tag v0.7.0 --require-changelog
 ```
 
-The direct equivalent is `pwsh -NoProfile -File scripts/check-release.ps1`. It accepts `--project <path>` for an alternate project root. Validation is read-only: the Cargo manifest and root lock entry must agree on a stable `X.Y.Z` version with components from 0 to 65535. A supplied tag must exactly equal `v<version>` and agree with inherited GitHub tag context, if present. Normal checks do not require a release note or changelog entry.
+The direct equivalent is `pwsh -NoProfile -File scripts/check-release.ps1`. It accepts `--project <path>` for an alternate project root. Validation is read-only and does not require Cargo or a dependency cache. The explicit workspace version, inherited member manifests and source-less lock entries must agree on a stable `X.Y.Z` version with components from 0 to 65535. `cargo metadata --locked --no-deps` is not a substitute: it can accept a stale lockfile. A supplied tag must exactly equal `v<version>` and agree with inherited GitHub tag context, if present. Normal checks do not require a release note or changelog entry.
 
 `--require-changelog` requires a supplied or inherited tag, one dated release heading and matching comparison URL in `CHANGELOG.md`, and the corresponding canonical `release-notes/vX.Y.Z.md`. The legacy `--release-changelog` flag remains accepted for compatibility with owner-managed release tooling; it checks the changelog alone. Use the full candidate check for release preparation.
 
