@@ -188,16 +188,7 @@ pub fn page(
             content.pt(ui_px(M.page_vertical_inset).max(clearance + overlay_inset))
         })
         .gap(ui_px(M.related))
-        .child(
-            header
-                .flex_shrink_0()
-                .w_full()
-                .opacity(if entrance.startup {
-                    entrance.opacity
-                } else {
-                    1.
-                }),
-        )
+        .child(header.flex_shrink_0().w_full())
         .child(body)
         .children(footer.map(|footer| footer.flex_shrink_0().w_full().opacity(entrance.opacity)))
         .on_children_prepainted({

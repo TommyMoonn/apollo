@@ -1035,15 +1035,14 @@ pub fn effective_motion() -> MotionPolicy {
     EFFECTIVE_MOTION.with(std::cell::Cell::get)
 }
 
-/// A visible surface owns its entrance clock, independently of element IDs and
-/// render frequency. Ordinary updates cannot restart it. Policy changes settle
-/// an in-flight fade instead of changing its clock or replaying old motion.
+/// The initial surface is immediately visible; later surface changes own their
+/// entrance clock independently of element IDs and render frequency. Policy
+/// changes settle an in-flight fade instead of replaying old motion.
 #[cfg(any(windows, test))]
 pub struct SurfaceEntrance<K> {
     key: Option<K>,
     started: Option<std::time::Instant>,
     duration_ms: u64,
-    startup: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -1053,7 +1052,6 @@ impl<K> Default for SurfaceEntrance<K> {
             key: None,
             started: None,
             duration_ms: 0,
-            startup: false,
         }
     }
 }
@@ -1062,7 +1060,6 @@ impl<K> Default for SurfaceEntrance<K> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EntranceFrame {
     pub opacity: f32,
-    pub startup: bool,
     pub running: bool,
 }
 
@@ -1070,9 +1067,9 @@ pub struct EntranceFrame {
 impl<K: PartialEq> SurfaceEntrance<K> {
     pub fn sample(&mut self, key: K, now: std::time::Instant, duration_ms: u64) -> EntranceFrame {
         if self.key.as_ref() != Some(&key) {
-            self.startup = self.key.is_none();
+            let transitioning = self.key.is_some();
             self.key = Some(key);
-            self.started = (duration_ms != 0).then_some(now);
+            self.started = (transitioning && duration_ms != 0).then_some(now);
         } else if self.duration_ms != duration_ms {
             self.started = None;
         }
@@ -1090,7 +1087,6 @@ impl<K: PartialEq> SurfaceEntrance<K> {
         }
         EntranceFrame {
             opacity,
-            startup: self.startup,
             running: self.started.is_some(),
         }
     }
@@ -1164,24 +1160,36 @@ mod tests {
     }
 
     #[test]
-    fn surface_entrance_runs_once_per_visible_surface_and_settles() {
+    fn initial_surface_is_visible_without_waiting_for_motion() {
         use std::time::{Duration, Instant};
         let mut entry = SurfaceEntrance::default();
         let start = Instant::now();
         let first = entry.sample("landing", start, 300);
-        assert!(first.startup && first.running && first.opacity < 0.2);
-        let middle = entry.sample("landing", start + Duration::from_millis(150), 300);
+        assert!(!first.running && first.opacity == 1.);
+        assert_eq!(
+            entry.sample("landing", start + Duration::from_millis(10), 300),
+            first
+        );
+    }
+
+    #[test]
+    fn surface_entrance_runs_once_per_visible_surface_and_settles() {
+        use std::time::{Duration, Instant};
+        let mut entry = SurfaceEntrance::default();
+        let start = Instant::now();
+        entry.sample("landing", start, 300);
+        let tab = entry.sample("remux", start, 300);
+        assert!(tab.running && tab.opacity < 0.2);
+        let middle = entry.sample("remux", start + Duration::from_millis(150), 300);
         assert!(middle.running && middle.opacity > 0.6 && middle.opacity < 0.9);
-        let done = entry.sample("landing", start + Duration::from_millis(300), 300);
+        let done = entry.sample("remux", start + Duration::from_millis(300), 300);
         assert!(!done.running && done.opacity == 1.);
         assert_eq!(
-            entry.sample("landing", start + Duration::from_secs(2), 300),
+            entry.sample("remux", start + Duration::from_secs(2), 300),
             done
         );
-        let tab = entry.sample("remux", start + Duration::from_secs(2), 300);
-        assert!(!tab.startup && tab.running && tab.opacity == first.opacity);
-        let next = entry.sample("audio", start + Duration::from_millis(2050), 300);
-        assert_eq!(next.opacity, first.opacity);
+        let next = entry.sample("audio", start + Duration::from_secs(2), 300);
+        assert!(next.running && next.opacity == tab.opacity);
         entry.settle();
         assert!(
             !entry

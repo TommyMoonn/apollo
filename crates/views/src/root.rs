@@ -594,6 +594,8 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
         let min_height = f32::from(settings::window::MIN_HEIGHT);
         let opening = cx.open_window(
             WindowOptions {
+                // Keep the native frame hidden while GPUI constructs and draws the root.
+                show: false,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id: Some(display_id),
                 window_background: WindowBackgroundAppearance::Opaque,
@@ -618,31 +620,37 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
     let (owner, always_on_top) = handle
         .update(cx, |root, window, _| {
             native::set_application_icon(window)?;
-            Ok::<_, String>((
-                WindowOwner::from_window(window).ok(),
-                root.core.settings().interface.window.always_on_top,
-            ))
+            let owner = WindowOwner::from_window(window)?;
+            let always_on_top = root.core.settings().interface.window.always_on_top;
+            // open_window has completed the initial root draw. GPUI activates
+            // this window (not the app) to consume its pending native placement.
+            window.activate_window();
+            Ok::<_, String>((owner, always_on_top))
         })
         .map_err(|error| format!("Could not initialize Apollo's window: {error:#}"))??;
-    // Native positioning sends synchronous WM_MOVE/WM_SIZE messages. Run outside
-    // the current App borrow so GPUI can settle its viewport and bounds observers.
-    if let Some(owner) = owner {
-        let placement_error = native::fit_startup_window(
-            owner,
-            u64::from(display_id),
-            work.size.width.as_f32(),
-            placement,
-        )
-        .err();
-        let topmost_error = if always_on_top {
-            native::set_always_on_top(owner, true).err()
-        } else {
-            None
-        };
-        let _ = handle.update(cx, |root, window, cx| {
-            root.settle_startup_window_preferences(placement_error, topmost_error, window, cx);
-        });
-    }
-    cx.update(|cx| cx.activate(true));
+    // Windows GPUI queues activation on the foreground executor and applies
+    // its saved initial placement there. Queue the native correction after
+    // that task, outside the App borrow (WM_MOVE/WM_SIZE can re-enter GPUI).
+    let (placement_error, topmost_error) = cx
+        .foreground_executor()
+        .spawn(async move {
+            let placement_error = native::fit_startup_window(
+                owner,
+                u64::from(display_id),
+                work.size.width.as_f32(),
+                placement,
+            )
+            .err();
+            let topmost_error = if always_on_top {
+                native::set_always_on_top(owner, true).err()
+            } else {
+                None
+            };
+            (placement_error, topmost_error)
+        })
+        .await;
+    let _ = handle.update(cx, |root, window, cx| {
+        root.settle_startup_window_preferences(placement_error, topmost_error, window, cx);
+    });
     Ok(())
 }
