@@ -106,20 +106,13 @@ while ($pending.Count -gt 0) {
     }
 }
 
-$message = "$relativePath ($(Format-CliByteSize -Bytes $totalBytes))"
+$size = Format-CliByteSize -Bytes $totalBytes
 Write-CliText -Text ''
-if ($dryRun) {
-    Write-CliText -Text 'Cleanup preview'
-    Write-CliStatus -Label 'WOULD REMOVE' -Message $message -Tone 'Important'
-    Write-CliSuccess -Message 'Cleanup preview complete'
-    Write-CliDetail -Label 'Would remove' -Value '1 target'
-    Write-CliDetail -Label 'Would free' -Value (Format-CliByteSize -Bytes $totalBytes)
-} else {
-    Write-CliText -Text 'Cleanup'
+if (-not $dryRun) {
     Assert-TransferUnlinked -Path $fullPath
     Remove-Item -LiteralPath $fullPath -Recurse -Force
-    Write-CliStatus -Label 'REMOVE' -Message $message -Tone 'Important'
-    Write-CliSuccess -Message 'Cleanup complete'
-    Write-CliDetail -Label 'Removed' -Value '1 target'
-    Write-CliDetail -Label 'Freed' -Value (Format-CliByteSize -Bytes $totalBytes)
 }
+Write-CliStatus -Label $(if ($dryRun) { 'WOULD REMOVE' } else { 'REMOVE' }) -Message "$relativePath ($size)" -Tone $(if ($dryRun) { 'Important' } else { 'Warning' })
+Write-CliSuccess -Message $(if ($dryRun) { 'Cleanup preview complete' } else { 'Cleanup complete' })
+Write-CliDetail -Label $(if ($dryRun) { 'Would remove' } else { 'Removed' }) -Value '1 target'
+Write-CliDetail -Label $(if ($dryRun) { 'Would free' } else { 'Freed' }) -Value $size

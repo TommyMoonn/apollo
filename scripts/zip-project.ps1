@@ -33,16 +33,7 @@ $ProjectRoot = Resolve-RepositoryRoot -Path $cli['project']
 $ProjectName = Split-Path $ProjectRoot -Leaf
 
 # Refuse linked ancestors: a lexically external output must not resolve into the project.
-function Assert-UnlinkedPath {
-    param([string]$Path)
-    for ($current = $Path; $current; $current = [System.IO.Path]::GetDirectoryName($current)) {
-        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
-        if ($null -ne $item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-            throw "Symbolic links and reparse points are not supported: $current"
-        }
-    }
-}
-Assert-UnlinkedPath -Path $ProjectRoot
+Assert-TransferUnlinked -Path $ProjectRoot
 
 $SourceCommit = $null
 $WorkingTreeDirty = $null
@@ -67,7 +58,7 @@ $projectPrefix = "$ProjectRoot$([System.IO.Path]::DirectorySeparatorChar)"
 if ($OutputPath.Equals($ProjectRoot, (Get-RepositoryPathComparison)) -or $OutputPath.StartsWith($projectPrefix, (Get-RepositoryPathComparison))) {
     throw "Output ZIP must be outside the exported repository: $OutputPath"
 }
-Assert-UnlinkedPath -Path $OutputPath
+Assert-TransferUnlinked -Path $OutputPath
 if (Test-Path -LiteralPath $OutputPath) { throw "Output ZIP already exists: $OutputPath" }
 
 $ManifestName = 'EXPORT_MANIFEST.json'

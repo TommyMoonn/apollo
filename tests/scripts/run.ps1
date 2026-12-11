@@ -104,8 +104,7 @@ try {
         Assert-Check ((Read-ZipEntry $archive 'crates/apollo/src/main.rs') -ceq 'fn main() {}') 'Export omitted workspace member source.'
     }
     Assert-Check ($null -eq (Read-ZipEntry $workspaceZip 'target/output.txt')) 'Workspace export included generated output.'
-    Invoke-Tool 'review-changes' @('--project', $source, '--files')
-    Write-Host 'PASS workspace export and review'
+    Write-Host 'PASS workspace export'
 
     $package = Join-Path $root 'apollo-smoke-changed-files.zip'
     Invoke-Tool 'package-changes' @('--project', $source, '--output', $package)
@@ -122,6 +121,10 @@ try {
     Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'later edit') 'Restore overwrote a later edit.'
     Assert-Check (Test-Path -LiteralPath (Join-Path $target 'new.txt')) 'Restore removed a file despite a conflict.'
     Set-Content -LiteralPath (Join-Path $target 'seed.txt') -Value 'updated' -NoNewline
+    Invoke-Tool 'restore-changes' @('--project', $target, '--dry-run')
+    Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'updated') 'Restore preview changed an imported file.'
+    Assert-Check (Test-Path -LiteralPath (Join-Path $target 'new.txt')) 'Restore preview removed an imported file.'
+    Assert-Check (-not (Test-Path -LiteralPath (Join-Path $target 'delete.txt'))) 'Restore preview recovered a deleted file.'
     Invoke-Tool 'restore-changes' @('--project', $target)
     Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'original') 'Restore did not recover original content.'
     Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'delete.txt') -Raw) -ceq 'deleted later') 'Restore did not recover deleted content.'
@@ -138,6 +141,38 @@ try {
     Assert-Check (-not (Test-Path -LiteralPath (Join-Path $root 'outside.txt'))) 'Apply wrote outside the repository.'
     Assert-Check (-not (Test-Path -LiteralPath (Join-Path $target 'safe.txt'))) 'Apply modified the target before rejecting an unsafe archive.'
     Write-Host 'PASS unsafe archive rejection'
+
+    # Protected local paths must be rejected before otherwise valid entries are applied.
+    foreach ($protected in @('.plans/keep.md', '.agent-work/keep.ps1')) {
+        $localPath = Join-Path $target $protected
+        [void][IO.Directory]::CreateDirectory((Split-Path $localPath -Parent))
+        [IO.File]::WriteAllText($localPath, 'local')
+        $protectedZip = Join-Path $root 'protected.zip'
+        $zip = [IO.Compression.ZipFile]::Open($protectedZip, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            [void]$zip.CreateEntry('safe.txt')
+            [void]$zip.CreateEntry($protected)
+        } finally { $zip.Dispose() }
+        Invoke-Tool 'apply-changes' @('--project', $target, '--zip', $protectedZip) -Reject -ExpectedText 'Protected local or generated path'
+        Assert-Check ((Get-Content -LiteralPath $localPath -Raw) -ceq 'local') 'Apply changed protected content.'
+        Assert-Check (-not (Test-Path -LiteralPath (Join-Path $target 'safe.txt'))) 'Apply wrote before rejecting a protected path.'
+        Remove-Item -LiteralPath $protectedZip
+    }
+    Write-Host 'PASS protected local paths'
+
+    # Older handoffs may have neither provenance nor a flat archive layout.
+    $wrapped = Join-Path $root 'wrapped.zip'
+    $zip = [IO.Compression.ZipFile]::Open($wrapped, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $writer = [IO.StreamWriter]::new($zip.CreateEntry('wrapper/seed.txt').Open())
+        try { $writer.Write('wrapped update') } finally { $writer.Dispose() }
+    } finally { $zip.Dispose() }
+    Invoke-Tool 'apply-changes' @('--project', $target, '--zip', $wrapped, '--strip-root') -ExpectedText 'Provenance unavailable'
+    Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'wrapped update') 'Wrapped archive was not applied.'
+    Assert-Check (-not (Test-Path -LiteralPath (Join-Path $target 'wrapper'))) 'Apply retained the wrapper directory.'
+    Invoke-Tool 'restore-changes' @('--project', $target)
+    Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'original') 'Restore did not recover the wrapped import.'
+    Write-Host 'PASS wrapped archive without provenance'
 
     Invoke-Tool 'clean-generated' @('--project', $source, '--dry-run')
     Assert-Check (Test-Path -LiteralPath (Join-Path $source 'target/output.txt')) 'Cleanup dry run removed output.'

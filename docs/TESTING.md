@@ -202,7 +202,7 @@ For pin changes, repeat the relevant checks in [the media-tool acceptance record
 
 ## Optional tooling smoke check
 
-`just test-scripts` runs `tests/scripts/run.ps1` in disposable repositories. It checks PowerShell syntax, CLI help and argument rejection, snapshot export, review, change transfer and rollback, unsafe archive rejection and cleanup protection. The transfer fixtures exercise short and legacy aliases, attached values and explicit switch values through real commands. Keep this runner small and local-only; it must not gate application CI or packaging.
+`just test-scripts` runs `tests/scripts/run.ps1` in disposable repositories. It checks PowerShell syntax, CLI help and argument rejection, snapshot export, change transfer and rollback, protected-path and unsafe archive rejection and cleanup protection. The transfer fixtures exercise short and legacy aliases, attached values, explicit switch values, restore previews and wrapped archives without provenance through real commands. Keep this runner small and local-only; it must not gate application CI or packaging.
 
 ## Reporting results
 

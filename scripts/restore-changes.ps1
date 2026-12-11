@@ -35,14 +35,15 @@ $projectSlug = Get-RepositorySlug -ProjectRoot $projectRoot
 $backupPath = $cli['backup']
 $dryRun = [bool]$cli['dry-run']
 if (-not $backupPath) {
-    $candidates = @(foreach ($base in @((Get-ApolloImportBase), (Get-ChatGptImportBase))) {
+    $currentBase = Get-ApolloImportBase
+    $candidates = @(foreach ($base in @($currentBase, (Get-ChatGptImportBase))) {
         $directory = Join-Path $base $projectSlug
         if (Test-Path -LiteralPath $directory -PathType Container) {
             Assert-TransferUnlinked -Path $directory
             Get-ChildItem -LiteralPath $directory -Directory -Force | Where-Object {
                 # Do not discover a new-format backup for another checkout with the same name.
                 $marker = Join-Path $_.FullName '.apollo-import-backup.json'
-                if ($base -eq (Get-ApolloImportBase)) {
+                if ($base -eq $currentBase) {
                     if (Test-Path -LiteralPath $marker -PathType Leaf) {
                         Assert-TransferUnlinked -Path $marker
                         $header = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json

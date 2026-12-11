@@ -62,15 +62,6 @@ zip mode *flags:
     $ErrorActionPreference = 'Stop'
     & ./scripts/zip-project.ps1 --mode @args
 
-# Review working-tree changes; use --files for paths.
-[group("workspace")]
-[positional-arguments]
-[script("pwsh", "-NoProfile", "-File")]
-[extension(".ps1")]
-review *flags:
-    $ErrorActionPreference = 'Stop'
-    & ./scripts/review-changes.ps1 @args
-
 # Package a named change set; optional --tracked-only.
 [group("workspace")]
 [positional-arguments]

@@ -17,7 +17,7 @@ Public commands use:
 
 The shared parser supports single-value options, switches, declared positional arguments and help. Repeated options are rejected even when different aliases are used; positional and named values cannot specify the same argument. Existing attached values and legacy boolean forms remain supported.
 
-Do not add script-local argument parsers. The shared CLI, export and review commands are adapted from [Archeion at `4b711fc2`](https://github.com/TommyMoonn/archeion/tree/4b711fc2af4c70e321edd8b9072527c08c13fbf2/scripts) under GPL-3.0-only. Apollo retains its stricter option validation and Git inventory, writes workspace files directly to the final temporary ZIP, and uses a no-overwrite publish step.
+Do not add script-local argument parsers. The shared CLI and export commands are adapted from [Archeion at `4b711fc2`](https://github.com/TommyMoonn/archeion/tree/4b711fc2af4c70e321edd8b9072527c08c13fbf2/scripts) under GPL-3.0-only. Apollo retains its stricter option validation and Git inventory, writes workspace files directly to the final temporary ZIP, and uses a no-overwrite publish step.
 
 For installed and portable artifact checks, see [Testing](../docs/TESTING.md#windows-artifact-acceptance).
 
@@ -44,13 +44,19 @@ Local `.plans/` (including legacy `.planning/`), `.project/` and skills remain e
 
 ### Review the working tree
 
+Use Git directly from the repository root:
+
 ```powershell
-just review
-just review --files
-just review --project 'C:/Projects/Apollo Copy' --files
+git status --short --untracked-files=all
+git diff --stat HEAD
+git diff --check HEAD
+git diff --cached --check
+git diff --check
 ```
 
-The direct equivalent is `pwsh -NoProfile -File scripts/review-changes.ps1 --files`. The default output includes branch, counts by status and area, staged/unstaged tracked change counts and review flags. A rename counts as one change; a path with both staged and unstaged edits counts in both. Untracked paths are counted separately. `--files` lists paths and their index/worktree states. Index changes reversed in the worktree are reported as index/worktree-only changes, not silently omitted. Warnings cover deletions, test coverage review (including inline Rust tests), generated/sensitive paths, Cargo dependencies, CI, files at least 1 MiB and staged/unstaged whitespace issues. Warnings are advisory; inspection failures return errors.
+Status includes untracked paths and separate index/worktree states. The HEAD diff shows the tracked exportable delta; the separate whitespace checks also catch staged changes reversed in the worktree. Inspect untracked content separately before packaging. For another checkout, use `git -C <path>`.
+
+The former custom review command was advisory, not a packaging or release gate.
 
 ### Package changed files
 
@@ -84,7 +90,7 @@ just restore --backup 'C:/path/to/backup'
 
 New backups live under `%LOCALAPPDATA%/Apollo/ChatGPTImports/<project-slug>/<timestamp>-<id>` (with a local application data/temp fallback). Omit `--backup` to discover the newest matching backup. Restore preflights conflicts, reinstates originals, removes unchanged import-created files and removes only empty recorded directories. Unrelated content is preserved. The journal is written before each operation and retained after restore for recovery or retry. Empty directories without a confirmed creation receipt, or whose creation timestamp has changed on Windows, are preserved. A completed restore is not replayed. Resolve reported later-edit conflicts before retrying an incomplete restore. Legacy backups under `ChatGPTImports` remain supported with a warning: they cannot detect later edits or remove files created by the import.
 
-Direct commands: `scripts/package-changes.ps1`, `scripts/apply-changes.ps1` and `scripts/restore-changes.ps1` accept the same options and legacy flag aliases; run each with `--help` for details. Adapted from Archeion commit `4b711fc2` (GPL-3.0), with Apollo's repository inventory, stricter path/ZIP preflight, safe archive replacement and extended rollback journal.
+Direct commands: `scripts/package-changes.ps1`, `scripts/apply-changes.ps1` and `scripts/restore-changes.ps1` accept the same options and legacy flag aliases; run each with `--help` for details. Legacy aliases and backup recovery remain supported because owner-managed callers and existing backups cannot be inventoried from a repository export. Adapted from Archeion commit `4b711fc2` (GPL-3.0), with Apollo's repository inventory, stricter path/ZIP preflight, safe archive replacement and extended rollback journal.
 
 ### Clean generated output
 
@@ -96,7 +102,7 @@ just clean --project 'C:/Projects/Apollo Copy' --dry-run
 
 The direct equivalent is `pwsh -NoProfile -File scripts/clean-generated.ps1`. Cleanup selects only the root `target/` directory; `--rust` remains an explicit alias for that selection. `--dry-run` reports the path and estimated size without deleting anything. `--force` permits tracked generated files to be removed and prints a warning. It does not bypass root, reparse-point or protected-content checks. The project must be a Git worktree root or an extracted Cargo project containing `Cargo.toml`.
 
-Local plans, `.agent-work/`, legacy `.dev/`, offline archives and staged release artifacts are not cleanup targets. The retired bundle and all-target flags are no longer supported. Offline preparation and maintenance are owner-managed.
+Local plans, `.agent-work/`, legacy `.dev/`, offline archives and staged release artifacts are not cleanup targets. The retired bundle and all-target flags are no longer supported. Offline preparation and maintenance are owner-managed. The cleanup wrapper is retained instead of `cargo clean` to preserve explicit root selection, preview, tracked-file protection and protected-content checks.
 
 Adapted from Archeion commit `4b711fc2` (GPL-3.0-only): Rust output is the only target, with Apollo's shared repository checks, link-safe size traversal and shared CLI reporting.
 
@@ -210,6 +216,6 @@ just test-media --media-dir .scratch/dev-media
 
 ## Optional tooling smoke check
 
-Run `just test-scripts` (or `pwsh -NoProfile -File tests/scripts/run.ps1`) to check PowerShell syntax, workspace export and review, changed-file transfer and rollback, unsafe ZIP rejection, and cleanup protection in disposable repositories. It reports a failure when a check fails but is not part of `just verify`, CI or release packaging.
+Run `just test-scripts` (or `pwsh -NoProfile -File tests/scripts/run.ps1`) to check PowerShell syntax, workspace export, changed-file transfer and rollback, protected-path and unsafe ZIP rejection, and cleanup protection in disposable repositories. It reports a failure when a check fails but is not part of `just verify`, CI or release packaging.
 
 Actual release metadata, artifact integrity and installed/portable payload checks remain part of their respective release workflows.
