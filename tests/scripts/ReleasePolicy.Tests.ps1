@@ -1,5 +1,7 @@
 #requires -Version 7.0
-# Optional local release-policy check; writes only to disposable fixtures.
+# Offline release-policy fixtures. Native executable and staging checks are opt-in.
+param([switch]$NativeArtifacts)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -17,9 +19,35 @@ function Assert-Rejected([scriptblock]$Action, [string]$Case) {
     throw "Unexpectedly accepted: $Case"
 }
 
+function Initialize-ReleaseFixtureRepository([string]$Path, [string]$Repository) {
+    $null = Invoke-RepositoryGit -ProjectRoot $Path -Arguments @('init', '--initial-branch=main', '--template=')
+    foreach ($setting in @{
+        'user.name' = 'Release fixture'; 'user.email' = 'fixture@example.invalid'
+        'commit.gpgsign' = 'false'; 'tag.gpgsign' = 'false'; 'core.autocrlf' = 'false'
+        'core.hooksPath' = (Join-Path $Path '.git/no-hooks')
+    }.GetEnumerator()) {
+        $null = Invoke-RepositoryGit -ProjectRoot $Path -Arguments @('config', $setting.Key, $setting.Value)
+    }
+    if ($Repository) {
+        $null = Invoke-RepositoryGit -ProjectRoot $Path -Arguments @('remote', 'add', 'origin', "https://github.com/$Repository.git")
+    }
+}
+
+# Recompute outer artifact digests without changing the expected ZIP payload records.
+function Write-ReleaseFixtureProvenance([string]$Directory, $Provenance) {
+    $lines = foreach ($name in @('Apollo-Setup-x64.exe','Apollo-windows-x64.zip')) {
+        $Provenance.assets[$name] = Get-ReleaseFileRecord (Join-Path $Directory $name)
+        "$($Provenance.assets[$name].sha256)  $name"
+    }
+    $sumPath = Join-Path $Directory 'SHA256SUMS.txt'
+    [IO.File]::WriteAllText($sumPath, (($lines -join "`n") + "`n"))
+    $Provenance.assets['SHA256SUMS.txt'] = Get-ReleaseFileRecord $sumPath
+    [IO.File]::WriteAllText((Join-Path $Directory 'release-provenance.json'), ($Provenance | ConvertTo-Json -Depth 8))
+}
+
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('apollo-release-policy-' + [guid]::NewGuid().ToString('N'))
 $environment = @{}
-foreach ($name in @('GITHUB_REF', 'GITHUB_REF_TYPE', 'GITHUB_REF_NAME', 'GITHUB_REPOSITORY', 'GH_TOKEN', 'CARGO_NET_OFFLINE')) {
+foreach ($name in @('GITHUB_REF', 'GITHUB_REF_TYPE', 'GITHUB_REF_NAME', 'GITHUB_REPOSITORY', 'GH_TOKEN', 'CARGO_NET_OFFLINE', 'CARGO_HOME')) {
     $environment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 try {
@@ -27,6 +55,7 @@ try {
         [Environment]::SetEnvironmentVariable($name, $null)
     }
     $env:CARGO_NET_OFFLINE = 'true'
+    $env:CARGO_HOME = Join-Path $fixture 'cargo-home'
     # Fixtures must never inherit a real publication credential.
     $env:GH_TOKEN = 'apollo-fixture-not-a-token'
     $current = Invoke-ReleaseValidation -ProjectRoot $repo
@@ -34,6 +63,7 @@ try {
     Write-Host 'PASS current repository metadata and canonical note'
 
     $null = New-Item -ItemType Directory -Path $fixture, (Join-Path $fixture 'crates/apollo/src'), (Join-Path $fixture 'release-notes') -Force
+    Copy-Item -LiteralPath (Join-Path $repo 'rust-toolchain.toml') -Destination $fixture
     $manifestPath = Join-Path $fixture 'Cargo.toml'
     $lockPath = Join-Path $fixture 'Cargo.lock'
     $changelogPath = Join-Path $fixture 'CHANGELOG.md'
@@ -51,8 +81,11 @@ edition = "2024"
     [IO.File]::WriteAllText($manifestPath, "$manifest`n")
     [IO.File]::WriteAllText($singleMemberManifestPath, "[package]`nname = `"apollo`"`nversion.workspace = true`nedition.workspace = true`n")
     [IO.File]::WriteAllText((Join-Path $fixture 'crates/apollo/src/main.rs'), 'fn main() {}')
-    & cargo generate-lockfile --offline --manifest-path $manifestPath
-    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the fixture lockfile.' }
+    Push-Location -LiteralPath $fixture
+    try {
+        & cargo generate-lockfile --offline --manifest-path $manifestPath
+        if ($LASTEXITCODE -ne 0) { throw 'Could not generate the fixture lockfile.' }
+    } finally { Pop-Location }
     $originalLock = [IO.File]::ReadAllText($lockPath)
     $originalManifest = [IO.File]::ReadAllText($manifestPath)
     $hashes = { @(Get-FileHash -LiteralPath $manifestPath, $lockPath, $singleMemberManifestPath | ForEach-Object Hash) -join ':' }
@@ -181,13 +214,7 @@ edition = "2024"
             $null = GitFixture @('commit', '--allow-empty', '-m', $Message)
             GitFixture @('rev-parse', 'HEAD')
         }
-        $null = GitFixture @('init', '--initial-branch=main')
-        $null = GitFixture @('config', 'user.name', 'Release fixture')
-        $null = GitFixture @('config', 'user.email', 'fixture@example.invalid')
-        $null = GitFixture @('config', 'commit.gpgsign', 'false')
-        $null = GitFixture @('config', 'tag.gpgsign', 'false')
-        $null = GitFixture @('config', 'core.hooksPath', (Join-Path $fixture 'no-hooks'))
-        $null = GitFixture @('remote', 'add', 'origin', "https://github.com/$identity.git")
+        Initialize-ReleaseFixtureRepository $history $identity
         foreach ($name in @('LICENSE','THIRD_PARTY_NOTICES.md','rust-toolchain.toml','distribution/media-tools.json')) {
             $destination = Join-Path $history $name
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
@@ -317,21 +344,84 @@ edition = "2024"
             [IO.File]::WriteAllText((Join-Path $publisherFixtureArtifacts 'Apollo-Setup-x64.exe'), 'synthetic installer')
             $payloadRecords = [ordered]@{}
             foreach ($name in $sources.Keys) { $payloadRecords[$name] = Get-ReleaseFileRecord $sources[$name] }
-            $assetRecords = [ordered]@{}
-            foreach ($name in @('Apollo-Setup-x64.exe','Apollo-windows-x64.zip')) { $assetRecords[$name] = Get-ReleaseFileRecord (Join-Path $publisherFixtureArtifacts $name) }
             $sumPath = Join-Path $publisherFixtureArtifacts 'SHA256SUMS.txt'
-            $sums = (($assetRecords.Keys | ForEach-Object { "$($assetRecords[$_].sha256)  $_" }) -join "`n") + "`n"
-            [IO.File]::WriteAllText($sumPath, $sums)
-            $assetRecords['SHA256SUMS.txt'] = Get-ReleaseFileRecord $sumPath
             $provenancePath = Join-Path $publisherFixtureArtifacts 'release-provenance.json'
             $provenance = [ordered]@{
                 schemaVersion = 1; candidateSha = $publisherFixtureSha; version = $publisherFixtureVersion
                 target = 'x86_64-pc-windows-msvc'; rustVersion = Get-ReleaseRustPin $publisherFixtureHistory; nsisVersion = '3.11'
                 mediaArchive = [ordered]@{ filename = $manifest.archive.filename; url = $manifest.archive.url; sha256 = $manifest.archive.sha256; buildIdentity = $manifest.buildIdentity }
-                assets = $assetRecords; payload = $payloadRecords
+                assets = [ordered]@{}; payload = $payloadRecords
             }
-            $json = ConvertTo-Json -InputObject $provenance -Depth 8
-            [IO.File]::WriteAllText($provenancePath, $json)
+            Write-ReleaseFixtureProvenance $publisherFixtureArtifacts $provenance
+            $zipPath = Join-Path $publisherFixtureArtifacts 'Apollo-windows-x64.zip'
+            $installerPath = Join-Path $publisherFixtureArtifacts 'Apollo-Setup-x64.exe'
+            $pristineZip = Join-Path $fixture 'pristine.zip'
+            Copy-Item -LiteralPath $zipPath -Destination $pristineZip
+            $verify = { Assert-WindowsReleaseArtifacts -ProjectRoot $publisherFixtureHistory -ArtifactsDirectory $publisherFixtureArtifacts -ExpectedSha $publisherFixtureSha -ExpectedVersion $publisherFixtureVersion }
+            & $verify
+            $originalJson = [IO.File]::ReadAllText($provenancePath)
+            foreach ($field in @('candidateSha','version','target','schemaVersion','rustVersion','nsisVersion')) {
+                $original = $provenance[$field]
+                $provenance[$field] = 'invalid'
+                [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
+                Assert-Rejected $verify "wrong provenance $field"
+                $provenance[$field] = $original
+            }
+            foreach ($json in @('{', ('{"schemaVersion":1,' + $originalJson.TrimStart().Substring(1)))) {
+                [IO.File]::WriteAllText($provenancePath, $json)
+                Assert-Rejected $verify 'malformed or duplicate-key provenance'
+            }
+            [IO.File]::WriteAllText($provenancePath, $originalJson)
+            $provenance.candidateSha = $null
+            [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
+            Assert-Rejected $verify 'local provenance presented as a candidate'
+            Assert-WindowsReleaseArtifacts -ProjectRoot $publisherFixtureHistory -ArtifactsDirectory $publisherFixtureArtifacts -ExpectedVersion $publisherFixtureVersion -Local
+            $provenance.candidateSha = $publisherFixtureSha
+            [IO.File]::WriteAllText($provenancePath, $originalJson)
+            $extra = Join-Path $publisherFixtureArtifacts 'unrelated.txt'
+            [IO.File]::WriteAllText($extra, 'keep')
+            Assert-Rejected $verify 'extra artifact'
+            Assert-Rejected { Assert-SafeStagingDirectory -ProjectRoot $publisherFixtureHistory -ExecutablePath $sources['Apollo.exe'] -OutputPath $publisherFixtureArtifacts } 'unrelated staging content'
+            Assert-Check ([IO.File]::ReadAllText($extra) -ceq 'keep') 'Unrelated file changed.'
+            Remove-Item -LiteralPath $extra
+            Move-Item -LiteralPath $installerPath -Destination (Join-Path $fixture 'saved-installer')
+            Assert-Rejected $verify 'missing artifact'
+            Move-Item -LiteralPath (Join-Path $fixture 'saved-installer') -Destination $installerPath
+            $originalSums = [IO.File]::ReadAllText($sumPath)
+            foreach ($sums in @($originalSums.Replace('  Apollo-', ' Apollo-'), ($originalSums + $originalSums.Split("`n")[0] + "`n"))) {
+                [IO.File]::WriteAllText($sumPath, $sums)
+                $provenance.assets['SHA256SUMS.txt'] = Get-ReleaseFileRecord $sumPath
+                [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
+                Assert-Rejected $verify 'malformed or duplicate checksum'
+            }
+            foreach ($case in @('duplicate','case collision','traversal','rooted','missing license','corrupt payload')) {
+                Copy-Item -LiteralPath $pristineZip -Destination $zipPath -Force
+                $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Update)
+                try {
+                    switch ($case) {
+                        'duplicate' { $null = $archive.CreateEntry('Apollo.exe') }
+                        'case collision' { $null = $archive.CreateEntry('apollo.exe') }
+                        'traversal' { $null = $archive.CreateEntry('../outside.txt') }
+                        'rooted' { $null = $archive.CreateEntry('/outside.txt') }
+                        'missing license' { $archive.GetEntry('licenses/ffmpeg/LICENSE').Delete() }
+                        'corrupt payload' {
+                            $entry = $archive.GetEntry('ffmpeg.exe')
+                            $stream = $entry.Open()
+                            try { $stream.WriteByte(0) } finally { $stream.Dispose() }
+                        }
+                    }
+                } finally { $archive.Dispose() }
+                # Update the outer hashes, not payload records, to reach the ZIP checks.
+                Write-ReleaseFixtureProvenance $publisherFixtureArtifacts $provenance
+                Assert-Rejected $verify $case
+            }
+            Copy-Item -LiteralPath $pristineZip -Destination $zipPath -Force
+            Write-ReleaseFixtureProvenance $publisherFixtureArtifacts $provenance
+            & $verify
+            # Reuse the restored, valid fixture for the publication tests below.
+            $json = [IO.File]::ReadAllText($provenancePath)
+            $sums = [IO.File]::ReadAllText($sumPath)
+            Write-Host 'PASS independent artifact identity, checksum coverage and ZIP payload rejection'
             $publisherFixtureRemote = @{ release = $null; other = @(); mode = ''; writes = [Collections.Generic.List[string]]::new(); nextAsset = 100; downloads = 0 }
             function Reset-PublisherFixture {
                 if ((GitFixture @('tag','--list',$publisherFixtureTag)) -ceq $publisherFixtureTag) { $null = GitFixture @('tag','-d',$publisherFixtureTag) }
@@ -552,8 +642,8 @@ edition = "2024"
 
     Assert-Check (([IO.File]::ReadAllText($notePath) -ceq $note) -and ([IO.File]::ReadAllText($changelogPath) -ceq $changelog)) 'Version update modified release prose.'
     Write-Host 'PASS single-member workspace version-only update and no-op'
-    # A virtual workspace with a real local dependency and an unrelated registry
-    # record. Reuse Apollo's already-cached serde version, not a network fetch.
+    # A local package and a registry package share a name. A tiny directory
+    # source stands in for the registry, so even an empty Cargo cache works.
     $workspaceRoot = Join-Path $fixture 'workspace'
     $workspaceManifestPath = Join-Path $workspaceRoot 'Cargo.toml'
     $workspaceLockPath = Join-Path $workspaceRoot 'Cargo.lock'
@@ -562,7 +652,25 @@ edition = "2024"
     foreach ($path in @('crates/apollo/src', 'crates/serde/src', 'release-notes')) {
         [void][IO.Directory]::CreateDirectory((Join-Path $workspaceRoot $path))
     }
-    $externalVersion = @(Get-CargoLockPackages ([IO.File]::ReadAllText((Join-Path $repo 'Cargo.lock'))) | Where-Object { $_.Name -ceq 'serde' -and $null -ne $_.Source })[0].Version
+    $externalVersion = '1.0.0'
+    $externalPackage = Join-Path $fixture "fixture-vendor/serde-$externalVersion"
+    [void][IO.Directory]::CreateDirectory((Join-Path $externalPackage 'src'))
+    [IO.File]::WriteAllText((Join-Path $externalPackage 'Cargo.toml'), "[package]`nname = `"serde`"`nversion = `"$externalVersion`"`nedition = `"2024`"`n")
+    [IO.File]::WriteAllText((Join-Path $externalPackage 'src/lib.rs'), '')
+    # Cargo directory sources require checksum metadata, including the package
+    # checksum recorded in the lockfile. No registry index or download is used.
+    $checksums = @{ files = @{}; package = ('a' * 64) }
+    foreach ($name in @('Cargo.toml', 'src/lib.rs')) {
+        $checksums.files[$name] = (Get-FileHash -LiteralPath (Join-Path $externalPackage $name)).Hash.ToLowerInvariant()
+    }
+    [IO.File]::WriteAllText((Join-Path $externalPackage '.cargo-checksum.json'), ($checksums | ConvertTo-Json -Depth 3))
+    [void][IO.Directory]::CreateDirectory((Join-Path $workspaceRoot '.cargo'))
+    [IO.File]::WriteAllText((Join-Path $workspaceRoot '.cargo/config.toml'), @'
+[source.crates-io]
+replace-with = "fixture-vendor"
+[source.fixture-vendor]
+directory = "../fixture-vendor"
+'@)
     $workspaceManifest = @'
 [workspace]
 resolver = "3"
@@ -600,8 +708,11 @@ edition.workspace = true
     [IO.File]::WriteAllText($localManifestPath, "$localManifest`n")
     [IO.File]::WriteAllText((Join-Path $workspaceRoot 'crates/apollo/src/main.rs'), 'fn main() {}')
     [IO.File]::WriteAllText((Join-Path $workspaceRoot 'crates/serde/src/lib.rs'), '')
-    & cargo generate-lockfile --offline --manifest-path $workspaceManifestPath
-    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the workspace fixture lockfile.' }
+    Push-Location -LiteralPath $workspaceRoot
+    try {
+        & cargo generate-lockfile --offline --manifest-path $workspaceManifestPath
+        if ($LASTEXITCODE -ne 0) { throw 'Could not generate the workspace fixture lockfile.' }
+    } finally { Pop-Location }
     $workspaceLock = [IO.File]::ReadAllText($workspaceLockPath)
     $workspaceManifest = [IO.File]::ReadAllText($workspaceManifestPath)
     $apolloManifest = [IO.File]::ReadAllText($apolloManifestPath)
@@ -688,13 +799,8 @@ edition.workspace = true
         $null = WorkspaceGit @('commit', '-m', $Message)
         WorkspaceGit @('rev-parse', 'HEAD')
     }
-    $null = WorkspaceGit @('init', '--initial-branch=main')
-    $null = WorkspaceGit @('config', 'user.name', 'Release fixture')
-    $null = WorkspaceGit @('config', 'user.email', 'fixture@example.invalid')
-    $null = WorkspaceGit @('config', 'commit.gpgsign', 'false')
-    $null = WorkspaceGit @('config', 'core.hooksPath', (Join-Path $fixture 'no-hooks'))
     $identity = 'apollo-release-fixture/apollo'
-    $null = WorkspaceGit @('remote', 'add', 'origin', "https://github.com/$identity.git")
+    Initialize-ReleaseFixtureRepository $workspaceRoot $identity
     $updatedWorkspaceManifest = [IO.File]::ReadAllText($workspaceManifestPath)
     $updatedWorkspaceLock = [IO.File]::ReadAllText($workspaceLockPath)
     [IO.File]::WriteAllText($workspaceManifestPath, "[package]`nname = `"apollo`"`nversion = `"1.2.4`"`n")
@@ -732,12 +838,7 @@ edition.workspace = true
     function ActualMigrationGit([string[]]$Arguments) {
         (Invoke-RepositoryGit -ProjectRoot $actualMigrationRoot -Arguments $Arguments).StdOut.Trim()
     }
-    $null = ActualMigrationGit @('init', '--initial-branch=main')
-    $null = ActualMigrationGit @('config', 'user.name', 'Release fixture')
-    $null = ActualMigrationGit @('config', 'user.email', 'fixture@example.invalid')
-    $null = ActualMigrationGit @('config', 'commit.gpgsign', 'false')
-    $null = ActualMigrationGit @('config', 'core.hooksPath', (Join-Path $fixture 'no-hooks'))
-    $null = ActualMigrationGit @('remote', 'add', 'origin', "https://github.com/$identity.git")
+    Initialize-ReleaseFixtureRepository $actualMigrationRoot $identity
     [IO.File]::WriteAllText((Join-Path $actualMigrationRoot 'Cargo.toml'), "[package]`nname = `"apollo`"`nversion = `"$($current.Version)`"`n")
     Copy-Item -LiteralPath (Join-Path $repo 'Cargo.lock') -Destination $actualMigrationRoot
     $null = ActualMigrationGit @('add', '-A')
@@ -813,16 +914,19 @@ edition.workspace = true
         Assert-Rejected { Invoke-SmokeProcess $hostExecutable '-NoProfile -NonInteractive -Command "exit 17"' -Scratch $smokeRoot } 'failed installer process'
         $timedOut = $false
         try {
-            Invoke-SmokeProcess $hostExecutable '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 60"' -Scratch $smokeRoot -TimeoutMilliseconds 500
+            Invoke-SmokeProcess $hostExecutable '-NoProfile -NonInteractive -Command "[Threading.ManualResetEvent]::new($false).WaitOne()"' -Scratch $smokeRoot -TimeoutMilliseconds 500
         } catch [TimeoutException] { $timedOut = $true }
         Assert-Check $timedOut 'Blocked child did not trigger the bounded timeout.'
     }
     Write-Host 'PASS predecessor policy, checksum, payload, sentinel and clean-state rejection; Windows process checks when available'
 
     $builtExecutable = Join-Path $repo 'target/x86_64-pc-windows-msvc/release/apollo.exe'
-    if (-not $IsWindows -or -not (Test-Path -LiteralPath $builtExecutable -PathType Leaf)) {
-        Write-Host 'SKIP artifact fixtures: run just build-release on Windows first, then rerun this check.'
+    if (-not $NativeArtifacts) {
+        Write-Host 'SKIP native artifact fixtures: use -NativeArtifacts after just build-release on Windows.'
     } else {
+        if (-not $IsWindows -or -not (Test-Path -LiteralPath $builtExecutable -PathType Leaf)) {
+            throw 'Native artifact fixtures require a Windows release build. Run just build-release first.'
+        }
         Assert-ApolloResourceVersion -Path $builtExecutable -Version $current.Version
         # Inspect the actual PE icon group, not a shell fallback icon. Loading as
         # a resource/data file cannot execute Apollo's entry point.
@@ -865,9 +969,9 @@ namespace ApolloReleaseFixture {
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
             Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $destination
         }
-        $null = Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('init','--quiet')
+        Initialize-ReleaseFixtureRepository $sourceRoot
         $null = Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('add','--all')
-        $null = Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('-c','user.name=Release fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','--quiet','-m','fixture')
+        $null = Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('commit','--quiet','-m','fixture')
         $sha = (Invoke-RepositoryGit -ProjectRoot $sourceRoot -Arguments @('rev-parse','HEAD')).StdOut.Trim()
         foreach ($name in (Get-MediaToolPayloadPaths $media)) {
             $path = Join-Path $payloadRoot $name
@@ -877,13 +981,9 @@ namespace ApolloReleaseFixture {
         }
         $sources = Get-WindowsPayloadSources -ProjectRoot $sourceRoot -ExecutablePath $builtExecutable -MediaToolsPath $payloadRoot -MediaManifest $media
         $zipPath = Join-Path $artifactRoot 'Apollo-windows-x64.zip'
-        $sumPath = Join-Path $artifactRoot 'SHA256SUMS.txt'
-        $provenancePath = Join-Path $artifactRoot 'release-provenance.json'
         $installerPath = Join-Path $artifactRoot 'Apollo-Setup-x64.exe'
         [IO.File]::WriteAllText($installerPath, 'fixture installer bytes, not executable')
         New-WindowsReleaseZip -ZipPath $zipPath -PayloadSources $sources
-        $pristineZip = Join-Path $fixture 'pristine.zip'
-        Copy-Item -LiteralPath $zipPath -Destination $pristineZip
         $payloadRecords = [ordered]@{}
         foreach ($name in $sources.Keys) { $payloadRecords[$name] = Get-ReleaseFileRecord $sources[$name] }
         $provenance = [ordered]@{
@@ -892,74 +992,8 @@ namespace ApolloReleaseFixture {
             mediaArchive = [ordered]@{ filename = $media.archive.filename; url = $media.archive.url; sha256 = $media.archive.sha256; buildIdentity = $media.buildIdentity }
             assets = [ordered]@{}; payload = $payloadRecords
         }
-        function Write-FixtureProvenance {
-            foreach ($name in @('Apollo-Setup-x64.exe','Apollo-windows-x64.zip')) { $provenance.assets[$name] = Get-ReleaseFileRecord (Join-Path $artifactRoot $name) }
-            $lines = foreach ($name in @('Apollo-Setup-x64.exe','Apollo-windows-x64.zip')) { "$($provenance.assets[$name].sha256)  $name" }
-            [IO.File]::WriteAllText($sumPath, (($lines -join "`n") + "`n"))
-            $provenance.assets['SHA256SUMS.txt'] = Get-ReleaseFileRecord $sumPath
-            [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
-        }
-        Write-FixtureProvenance
+        Write-ReleaseFixtureProvenance $artifactRoot $provenance
         $verify = { Assert-WindowsReleaseArtifacts -ProjectRoot $sourceRoot -ArtifactsDirectory $artifactRoot -ExpectedSha $sha -ExpectedVersion $current.Version }
-        & $verify
-        $originalJson = [IO.File]::ReadAllText($provenancePath)
-        foreach ($field in @('candidateSha','version','target','schemaVersion','rustVersion','nsisVersion')) {
-            $original = $provenance[$field]
-            $provenance[$field] = 'invalid'
-            [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
-            Assert-Rejected $verify "wrong provenance $field"
-            $provenance[$field] = $original
-        }
-        foreach ($json in @('{', ('{"schemaVersion":1,' + $originalJson.TrimStart().Substring(1)))) {
-            [IO.File]::WriteAllText($provenancePath, $json)
-            Assert-Rejected $verify 'malformed or duplicate-key provenance'
-        }
-        [IO.File]::WriteAllText($provenancePath, $originalJson)
-        $provenance.candidateSha = $null
-        [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
-        Assert-Rejected $verify 'local provenance presented as a candidate'
-        Assert-WindowsReleaseArtifacts -ProjectRoot $sourceRoot -ArtifactsDirectory $artifactRoot -ExpectedVersion $current.Version -Local
-        $provenance.candidateSha = $sha
-        [IO.File]::WriteAllText($provenancePath, $originalJson)
-        $extra = Join-Path $artifactRoot 'unrelated.txt'
-        [IO.File]::WriteAllText($extra, 'keep')
-        Assert-Rejected $verify 'extra artifact'
-        Assert-Rejected { Assert-SafeStagingDirectory -ProjectRoot $sourceRoot -ExecutablePath $builtExecutable -OutputPath $artifactRoot } 'unrelated staging content'
-        Assert-Check ([IO.File]::ReadAllText($extra) -ceq 'keep') 'Unrelated file changed.'
-        Remove-Item -LiteralPath $extra
-        Move-Item -LiteralPath $installerPath -Destination (Join-Path $fixture 'saved-installer')
-        Assert-Rejected $verify 'missing artifact'
-        Move-Item -LiteralPath (Join-Path $fixture 'saved-installer') -Destination $installerPath
-        $originalSums = [IO.File]::ReadAllText($sumPath)
-        foreach ($sums in @($originalSums.Replace('  Apollo-', ' Apollo-'), ($originalSums + $originalSums.Split("`n")[0] + "`n"))) {
-            [IO.File]::WriteAllText($sumPath, $sums)
-            $provenance.assets['SHA256SUMS.txt'] = Get-ReleaseFileRecord $sumPath
-            [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8))
-            Assert-Rejected $verify 'malformed or duplicate checksum'
-        }
-        foreach ($case in @('duplicate','case collision','traversal','rooted','missing license','corrupt payload')) {
-            Copy-Item -LiteralPath $pristineZip -Destination $zipPath -Force
-            $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Update)
-            try {
-                switch ($case) {
-                    'duplicate' { $null = $archive.CreateEntry('Apollo.exe') }
-                    'case collision' { $null = $archive.CreateEntry('apollo.exe') }
-                    'traversal' { $null = $archive.CreateEntry('../outside.txt') }
-                    'rooted' { $null = $archive.CreateEntry('/outside.txt') }
-                    'missing license' { $archive.GetEntry('licenses/ffmpeg/LICENSE').Delete() }
-                    'corrupt payload' {
-                        $entry = $archive.GetEntry('ffmpeg.exe')
-                        $stream = $entry.Open()
-                        try { $stream.WriteByte(0) } finally { $stream.Dispose() }
-                    }
-                }
-            } finally { $archive.Dispose() }
-            # Update the outer hashes, not payload records, to reach the ZIP checks.
-            Write-FixtureProvenance
-            Assert-Rejected $verify $case
-        }
-        Copy-Item -LiteralPath $pristineZip -Destination $zipPath -Force
-        Write-FixtureProvenance
         & $verify
         $otherVersion = if ($current.Version -ceq '0.0.0') { '0.0.1' } else { '0.0.0' }
         Assert-Rejected { Assert-ApolloResourceVersion -Path $builtExecutable -Version $otherVersion } 'incorrect resource version'
@@ -970,7 +1004,7 @@ namespace ApolloReleaseFixture {
         $bytes[$offset] = 0x4c; $bytes[$offset + 1] = 0x01
         [IO.File]::WriteAllBytes($wrongExe, $bytes)
         Assert-Rejected { Assert-ApolloResourceVersion -Path $wrongExe -Version $current.Version } 'incorrect PE architecture'
-        Write-Host 'PASS independent artifact identity, checksum coverage, ZIP payload and PE checks'
+        Write-Host 'PASS artifact verification with a real executable and incorrect PE identity rejection'
 
         $compiler = $null
         try { $compiler = Resolve-NsisCompilerPath -ProjectRoot $repo -Value $null } catch { }

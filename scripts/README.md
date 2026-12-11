@@ -150,7 +150,7 @@ The direct equivalent is `pwsh -NoProfile -File scripts/set-version.ps1 0.8.0`; 
 
 Release validation requires a virtual root with `[workspace]`, an explicit `members` array of relative directory paths, and `[workspace.package]` as the sole version authority. Single-package manifests are accepted only when parsing the historical first parent of a candidate. Every workspace package must inherit that version and have a unique matching source-less lock entry. The metadata reader accepts canonical, double-quoted version/name strings and dotted or inline member version inheritance; it rejects alternate authority, mixed layouts, glob membership and exclusions. Candidate detection checks tracked member manifests as well as the root manifest and lockfile. The same-version migration does not create a release.
 
-The focused release-policy fixture check can be run directly with `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1`. It remains optional and separate from required CI, `just verify` and `just test-scripts`.
+The focused release-policy fixture check can be run directly with `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1`. The offline cases run in required CI, `just test-scripts` and `just verify`. Add `-NativeArtifacts` after building the Windows release to include native executable and staging checks.
 
 Adapted from Archeion commit `4b711fc2` (GPL-3.0-only), retaining Cargo as Apollo's only maintained version source and validating Windows resources and Apollo's two-download note format without Node or a website.
 
@@ -214,8 +214,8 @@ just test-media --media-dir .scratch/dev-media
 
 `just test-media` uses the same harness against an explicitly selected pair (default `.scratch/dev-media`), without installation. It accepts `--media-dir`, `--discovery-harness` and `--require-nvenc`. Scratch output is isolated under `.scratch/release-smoke-*`; see [Testing](../docs/TESTING.md#windows-artifact-acceptance) for cleanup and failure behavior. Neither recipe is part of `just verify`.
 
-## Optional tooling smoke check
+## Tooling fixtures
 
-Run `just test-scripts` (or `pwsh -NoProfile -File tests/scripts/run.ps1`) to check PowerShell syntax, workspace export, changed-file transfer and rollback, protected-path and unsafe ZIP rejection, and cleanup protection in disposable repositories. It reports a failure when a check fails but is not part of `just verify`, CI or release packaging.
+Run `just test-scripts` to execute both fixture suites. `pwsh -NoProfile -File tests/scripts/run.ps1` checks PowerShell syntax, workspace export, changed-file transfer and rollback, protected-path and unsafe ZIP rejection, and cleanup protection. `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1` checks release policy, version synchronization, rollback, mocked publication and artifact integrity. Both run in required CI and `just verify`; they use disposable repositories and do not require production credentials, cached Cargo dependencies, a GPU or media downloads.
 
 Actual release metadata, artifact integrity and installed/portable payload checks remain part of their respective release workflows.

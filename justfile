@@ -44,14 +44,15 @@ test:
 coverage:
     pwsh -NoProfile -File scripts/coverage-rust.ps1
 
-# Optional local smoke check of repository tooling.
+# Test repository tooling and release policy in disposable fixtures.
 [group("verification")]
 test-scripts:
     pwsh -NoProfile -File tests/scripts/run.ps1
+    pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1
 
 # Run all local checks once, stopping on the first failure.
 [group("verification")]
-verify: fmt-check lint test build check-release
+verify: fmt-check lint test build check-release test-scripts
 
 # Export repo or workspace; optional --project and --output.
 [group("workspace")]

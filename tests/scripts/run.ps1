@@ -1,6 +1,6 @@
 #requires -Version 7.0
 
-# Optional, local-only smoke check. All writes are confined to disposable fixtures.
+# Required tooling smoke check. All writes are confined to disposable fixtures.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false

@@ -152,7 +152,7 @@ jobs:
   release-metadata:
     name: release metadata
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -168,6 +168,27 @@ jobs:
 
       - name: Validate release metadata
         run: pwsh -NoProfile -File scripts/check-release.ps1
+
+      - name: Install pinned Rust toolchain for tooling fixtures
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $channelMatches = @(Select-String -Path rust-toolchain.toml -Pattern '^\s*channel\s*=\s*"([^"]+)"\s*$')
+          if ($channelMatches.Count -ne 1 -or $env:RUNNER_ARCH -ne 'X64') {
+            throw "Expected one Rust toolchain channel and a Windows x64 runner."
+          }
+          $channel = $channelMatches[0].Matches[0].Groups[1].Value
+          $toolchain = "${channel}-x86_64-pc-windows-msvc"
+          rustup toolchain install $toolchain --profile minimal
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          cargo --version
+
+      - name: Test workspace tooling
+        run: pwsh -NoProfile -File tests/scripts/run.ps1
+
+      - name: Test release policy
+        run: pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1
 
   ci-gate:
     name: ci gate
@@ -193,7 +214,7 @@ jobs:
             printf '| Formatting | %s |\n' "${FORMATTING_RESULT:-missing}"
             printf '| Lint | %s |\n' "${LINT_RESULT:-missing}"
             printf '| Test and build | %s |\n' "${TEST_BUILD_RESULT:-missing}"
-            printf '| Release metadata | %s |\n' "${RELEASE_METADATA_RESULT:-missing}"
+            printf '| Release metadata and tooling tests | %s |\n' "${RELEASE_METADATA_RESULT:-missing}"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [[ "${FORMATTING_RESULT:-}" != success ||

@@ -19,10 +19,10 @@ Run commands from the repository root with the pinned Rust toolchain. See [Devel
 | `just test` | Run all non-ignored Rust tests across all targets. |
 | `just build` | Build the application. |
 | `just check-release` | Validate version metadata without modifying files. |
-| `just verify` | Run formatting, lint, tests, build and metadata validation in order; stop at the first failure. |
-| `just test-scripts` | Optional local PowerShell tooling smoke check. |
+| `just verify` | Run formatting, lint, tests, build, metadata validation and tooling fixtures in order; stop at the first failure. |
+| `just test-scripts` | Run workspace tooling and offline release-policy fixtures. |
 
-CI runs Rust formatting, strict Clippy, locked tests, a locked application build and read-only metadata validation on Windows. The aggregate `ci gate` requires all four validation jobs to succeed; see [Continuous integration](DEVELOPMENT.md#continuous-integration) for the job and branch-protection contract. Windows build and release workflows separately validate the actual artifacts. The optional tooling smoke runner is independent of CI, `just verify` and release packaging. The local gate does not build an installer or run GPU acceptance.
+CI runs Rust formatting, strict Clippy, locked tests, a locked application build and read-only metadata validation plus both PowerShell fixture suites on Windows. The aggregate `ci gate` requires all four validation jobs to succeed; see [Continuous integration](DEVELOPMENT.md#continuous-integration) for the job and branch-protection contract. Windows build and release workflows separately validate the actual artifacts. Both tooling fixture suites run in the required `release metadata` job and in `just verify`. Native artifact fixtures are opt-in. The local gate does not build an installer or run GPU acceptance.
 
 ## Test locations
 
@@ -30,7 +30,7 @@ C01.8: Run `cargo test --locked -p core --all-targets`, `cargo test --locked -p 
 
 Unit tests live alongside the Rust implementation. Probe and operation integration tests live under `crates/media/tests/`. The distribution harness `bundled_media_tools` lives under `crates/core/tests/` because it also exercises the scheduler. Shared probe and synthetic media inventory fixtures and PowerShell tooling remain under root `tests/`.
 
-C01.6 workspace acceptance: run `cargo metadata --locked --no-deps --format-version 1`, `just verify`, `just test-scripts`, and `just build-release` on Windows, then `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1`. The release fixture checks the actual workspace metadata against a historical root-package commit without remote writes and inspects the built PE version, GUI subsystem and embedded icon group. Run `just zip repo` and `just zip workspace` to check member sources and shared root fixtures are included and root `target/` is excluded.
+C01.6 workspace acceptance: run `cargo metadata --locked --no-deps --format-version 1`, `just verify` and `just build-release` on Windows, then `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1 -NativeArtifacts`. The release fixture checks the actual workspace metadata against a historical root-package commit without remote writes and inspects the built PE version, GUI subsystem and embedded icon group. Run `just zip repo` and `just zip workspace` to check member sources and shared root fixtures are included and root `target/` is excluded.
 
 | Test target | Coverage |
 | --- | --- |
@@ -200,9 +200,11 @@ Complete applicable manual GPU acceptance before approving the release preparati
 
 For pin changes, repeat the relevant checks in [the media-tool acceptance record](../distribution/media-tools-acceptance.md) and review redistribution obligations for the exact binaries. Retain the required license and notice material. Artifact tests do not establish corresponding-source compliance by themselves.
 
-## Optional tooling smoke check
+## Tooling fixtures
 
-`just test-scripts` runs `tests/scripts/run.ps1` in disposable repositories. It checks PowerShell syntax, CLI help and argument rejection, snapshot export, change transfer and rollback, protected-path and unsafe archive rejection and cleanup protection. The transfer fixtures exercise short and legacy aliases, attached values, explicit switch values, restore previews and wrapped archives without provenance through real commands. Keep this runner small and local-only; it must not gate application CI or packaging.
+`just test-scripts` runs `tests/scripts/run.ps1` and `tests/scripts/ReleasePolicy.Tests.ps1` in disposable repositories. The workspace runner checks PowerShell syntax, CLI help and argument rejection, snapshot export, change transfer and rollback, protected-path and unsafe archive rejection and cleanup protection. The transfer fixtures exercise short and legacy aliases, attached values, explicit switch values, restore previews and wrapped archives without provenance through real commands. The release-policy runner exercises metadata, version updates and rollback, local candidate authorization, mocked remote publication and recovery, pinned media integrity and synthetic artifact rejection. Its local directory source and isolated Cargo home allow offline resolution from an empty dependency cache. CI runs both suites as required checks.
+
+To include executable resources, real-PE artifact verification and the optional NSIS staging-failure fixture, run `just build-release` on Windows and then `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1 -NativeArtifacts`. Actual installer, media and GPU acceptance remain separate.
 
 ## Reporting results
 
