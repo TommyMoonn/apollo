@@ -66,11 +66,11 @@ fn projected_index(source: usize, target: usize, index: usize) -> usize {
 
 #[cfg(windows)]
 mod native {
-    use super::super::view::with_row_separator;
+    use super::super::view::{RowIdentity, with_row_separator};
     use super::*;
     use ::ui::{
         components::{self, IconRole},
-        design::{METRICS as M, Palette, TextRole, effective_motion, radius_px, ui_px},
+        design::{METRICS as M, Palette, effective_motion, radius_px, ui_px},
     };
     use app_core::app::queue::WaitingTarget;
     use gpui::{
@@ -276,13 +276,13 @@ mod native {
             (distance > 0).then_some((session.target < session.source, distance))
         }
 
-        pub(crate) fn grip(
+        pub(in crate::queue) fn grip(
             &self,
             id: WaitingTarget,
-            name: String,
-            detail: String,
+            identity: RowIdentity,
             palette: Palette,
             enabled: bool,
+            stacked: bool,
         ) -> Option<Stateful<Div>> {
             if !enabled
                 || !self
@@ -298,7 +298,7 @@ mod native {
             let handle = div()
                 .id(key(id, "queue-grip", "pending-grip"))
                 .role(Role::Group)
-                .aria_label(format!("Drag to reorder {name}"))
+                .aria_label(format!("Drag to reorder {}", identity.name))
                 .aria_description("Use Move up or Move down for keyboard reordering.")
                 .flex()
                 .items_center()
@@ -330,8 +330,8 @@ mod native {
                             )
                         });
                     cx.new(|_| DragPreview {
-                        name: name.clone(),
-                        detail: detail.clone(),
+                        identity: identity.clone(),
+                        stacked,
                         palette,
                         width,
                         height,
@@ -351,19 +351,20 @@ mod native {
             group_preceded: bool,
         ) -> Div {
             let state = self.state.borrow();
-            let (offset, placeholder, dragging, position) = state
+            let (offset, placeholder_height, dragging, position) = state
                 .session
                 .as_ref()
                 .and_then(|session| {
                     let index = session.ids.iter().position(|candidate| *candidate == id)?;
                     Some((
                         shift(&session.rows, session.source, session.target, index),
-                        index == session.source,
+                        (index == session.source).then(|| px(session.rows[index].height)),
                         true,
                         projected_index(session.source, session.target, index),
                     ))
                 })
-                .unwrap_or((0., false, false, index));
+                .unwrap_or((0., None, false, index));
+            let placeholder = placeholder_height.is_some();
             drop(state);
             let measure = self.state.clone();
             let duration = effective_motion().detail_ms;
@@ -382,6 +383,7 @@ mod native {
                 .relative()
                 .w_full()
                 .flex_shrink_0()
+                .when_some(placeholder_height, |slot, height| slot.h(height))
                 .child(
                     canvas(
                         move |bounds, _, _| {
@@ -400,6 +402,7 @@ mod native {
                         div()
                             .relative()
                             .w_full()
+                            .when_some(placeholder_height, |slot, height| slot.h(height))
                             .child(row.opacity(if placeholder { 0. } else { 1. }))
                             .when(placeholder, |slot| {
                                 slot.child(
@@ -452,8 +455,8 @@ mod native {
     }
 
     struct DragPreview {
-        name: String,
-        detail: String,
+        identity: RowIdentity,
+        stacked: bool,
         palette: Palette,
         width: Pixels,
         height: Pixels,
@@ -473,34 +476,40 @@ mod native {
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .gap(ui_px(M.tight))
-                .px(ui_px(M.tight))
+                .when(self.stacked, |preview| preview.items_start())
+                .py(self.identity.padding())
                 .rounded(radius_px())
-                .border(ui_px(M.rule))
-                .border_color(rgba(palette.border()))
                 .bg(rgba(palette.popover))
                 .text_color(rgba(palette.foreground))
-                .child(grip_icon(palette.secondary()))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .min_w_0()
                         .flex_1()
                         .gap(ui_px(M.tight))
                         .child(
-                            TextRole::Body
-                                .apply(div())
-                                .truncate()
-                                .child(self.name.clone()),
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .size(components::control_height())
+                                .child(grip_icon(palette.secondary())),
                         )
-                        .child(
-                            TextRole::Secondary
-                                .apply(div())
-                                .truncate()
-                                .text_color(rgba(palette.secondary()))
-                                .child(self.detail.clone()),
-                        ),
+                        .child(self.identity.render(palette, false)),
+                )
+                // The outline is decorative and cannot alter the captured row size.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .rounded(radius_px())
+                        .border(ui_px(M.rule))
+                        .border_color(rgba(palette.border())),
                 )
         }
     }

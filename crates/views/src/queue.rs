@@ -520,6 +520,100 @@ mod view {
     };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
 
+    #[derive(Clone)]
+    pub(super) struct RowIdentity {
+        pub(super) name: String,
+        detail: String,
+        destination_path: Option<String>,
+    }
+
+    impl RowIdentity {
+        fn for_job(job: &QueuedJob) -> Self {
+            let output = destination(job);
+            let output_name = file_name(output);
+            let destination_label = if matches!(
+                job.state(),
+                QueueJobState::Failed(_) | QueueJobState::Cancelled
+            ) {
+                format!("Requested: {output_name}")
+            } else {
+                format!("→ {output_name}")
+            };
+            Self {
+                name: file_name(job.operation().input()),
+                detail: format!("{} · {destination_label}", job.operation().display_name()),
+                destination_path: Some(output.to_string_lossy().into_owned()),
+            }
+        }
+
+        fn for_pending(entry: &PendingEntryRow, can_edit: bool) -> Self {
+            Self {
+                name: entry.name.clone(),
+                detail: format!(
+                    "{} · {}{}",
+                    entry.operation.label(),
+                    entry.status,
+                    if can_edit { "" } else { " · Next start" }
+                ),
+                destination_path: None,
+            }
+        }
+
+        pub(super) fn padding(&self) -> Pixels {
+            if self.destination_path.is_some() {
+                ui_px(density_metrics().extra_row_padding)
+            } else {
+                px(0.)
+            }
+        }
+
+        pub(super) fn render(&self, palette: Palette, tooltips: bool) -> Div {
+            let admitted = self.destination_path.is_some();
+            let name = TextRole::Body
+                .apply(div())
+                .min_w_0()
+                .truncate()
+                .child(self.name.clone());
+            let detail = if admitted {
+                TextRole::Secondary
+                    .apply(div())
+                    .text_color(rgba(palette.secondary()))
+                    .text_ellipsis_middle()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+            } else {
+                TextRole::Status.apply(div()).min_w_0().truncate()
+            }
+            .child(self.detail.clone());
+            let identity = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .when(admitted, |identity| identity.justify_center())
+                .gap(ui_px(if admitted {
+                    density_metrics().detail_gap
+                } else {
+                    M.tight
+                }));
+            if let Some(path) = self.destination_path.as_ref().filter(|_| tooltips) {
+                identity
+                    .child(components::with_tooltip(
+                        name.id("source-name"),
+                        self.name.clone(),
+                        palette,
+                    ))
+                    .child(components::with_tooltip(
+                        detail.id("destination"),
+                        path.clone(),
+                        palette,
+                    ))
+            } else {
+                identity.child(name).child(detail)
+            }
+        }
+    }
+
     pub(crate) struct HeaderState {
         pub pending_entries: usize,
         pub cancelled_entries: usize,
@@ -812,6 +906,7 @@ mod view {
                                             )
                                     }
                                 };
+                                let identity = RowIdentity::for_job(job);
                                 let mut content = div()
                                     .flex()
                                     .flex_col()
@@ -822,13 +917,14 @@ mod view {
                                         palette,
                                         stacked(section),
                                         actions,
+                                        &identity,
                                         if section == Section::Waiting {
                                             drag.grip(
                                                 WaitingTarget::Admitted(job.id()),
-                                                file_name(job.operation().input()),
-                                                job.operation().display_name().to_owned(),
+                                                identity.clone(),
                                                 palette,
                                                 reorder_enabled,
+                                                stacked(section),
                                             )
                                         } else {
                                             None
@@ -921,6 +1017,8 @@ mod view {
                                             }
                                         });
                                         let actions = components::selector(actions).justify_end();
+                                        let identity =
+                                            RowIdentity::for_pending(entry, queue.can_edit());
                                         let content = div().flex().flex_col().child(
                                             div()
                                                 .flex()
@@ -944,42 +1042,12 @@ mod view {
                                                         .gap(ui_px(M.tight))
                                                         .children(drag.grip(
                                                             WaitingTarget::Pending(entry.id),
-                                                            entry.name.clone(),
-                                                            entry.operation.label().to_owned(),
+                                                            identity.clone(),
                                                             palette,
                                                             reorder_enabled,
+                                                            stacked(section),
                                                         ))
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .gap(ui_px(M.tight))
-                                                                .child(
-                                                                    TextRole::Body
-                                                                        .apply(div())
-                                                                        .min_w_0()
-                                                                        .truncate()
-                                                                        .child(entry.name.clone()),
-                                                                )
-                                                                .child(
-                                                                    TextRole::Status
-                                                                        .apply(div())
-                                                                        .min_w_0()
-                                                                        .truncate()
-                                                                        .child(format!(
-                                                                            "{} · {}{}",
-                                                                            entry.operation.label(),
-                                                                            entry.status,
-                                                                            if queue.can_edit() {
-                                                                                ""
-                                                                            } else {
-                                                                                " · Next start"
-                                                                            }
-                                                                        )),
-                                                                ),
-                                                        ),
+                                                        .child(identity.render(palette, true)),
                                                 )
                                                 .child(
                                                     actions
@@ -1314,23 +1382,17 @@ mod view {
         palette: Palette,
         stacked: bool,
         actions: Div,
+        identity: &RowIdentity,
         grip: Option<Stateful<Div>>,
     ) -> Stateful<Div> {
-        let source_name = file_name(job.operation().input());
-        let output = destination(job);
-        let output_name = file_name(output);
+        let source_name = &identity.name;
         let operation = job.operation().display_name();
         let state = status(job, cancelling);
-        let output_path = output.to_string_lossy().into_owned();
+        let output_path = destination(job).to_string_lossy();
         let requested = matches!(
             job.state(),
             QueueJobState::Failed(_) | QueueJobState::Cancelled
         );
-        let destination_label = if requested {
-            format!("Requested: {output_name}")
-        } else {
-            format!("→ {output_name}")
-        };
         let destination_description = if requested {
             format!("Requested destination: {output_path}")
         } else {
@@ -1347,7 +1409,7 @@ mod view {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .py(ui_px(density_metrics().extra_row_padding))
+            .py(identity.padding())
             .min_h(
                 px(TextRole::Body.resolve().line_height
                     + TextRole::Secondary.resolve().line_height)
@@ -1363,36 +1425,7 @@ mod view {
                     .when(stacked, |identity| identity.w_full())
                     .when(!stacked, |identity| identity.flex_1())
                     .children(grip)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .justify_center()
-                            .gap(ui_px(density_metrics().detail_gap))
-                            .child(components::with_tooltip(
-                                TextRole::Body
-                                    .apply(div())
-                                    .id("source-name")
-                                    .truncate()
-                                    .child(source_name.clone()),
-                                source_name,
-                                palette,
-                            ))
-                            .child(components::with_tooltip(
-                                TextRole::Secondary
-                                    .apply(div())
-                                    .id("destination")
-                                    .text_color(rgba(palette.secondary()))
-                                    .text_ellipsis_middle()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(format!("{operation} · {destination_label}")),
-                                output_path,
-                                palette,
-                            )),
-                    ),
+                    .child(identity.render(palette, true)),
             )
             .child(
                 actions
