@@ -62,7 +62,7 @@ $comparison = Get-RepositoryPathComparison
 $separator = [IO.Path]::DirectorySeparatorChar
 if ($backupPath.Equals($projectRoot, $comparison) -or $backupPath.StartsWith("$projectRoot$separator", $comparison) -or $projectRoot.StartsWith("$backupPath$separator", $comparison)) { throw 'Backup and project directories must not overlap.' }
 
-Write-CliHeading -Text $(if ($dryRun) { 'Backup restore preview' } else { 'Restore changed-files backup' })
+Write-CliText -Text $(if ($dryRun) { 'Backup restore preview' } else { 'Restore changed-files backup' })
 Write-CliDetail -Label 'Backup' -Value $backupPath -ValueTone 'Important'
 Write-CliDetail -Label 'Project' -Value $projectRoot -ValueTone 'Important'
 $marker = Join-Path $backupPath '.apollo-import-backup.json'
@@ -209,5 +209,5 @@ if ($dryRun) { Write-CliDetail -Label 'Mode' -Value 'dry run' }
 else {
     Write-CliDetail -Label 'Recovery backup retained' -Value $backupPath
     $gitProbe = Invoke-RepositoryGit -ProjectRoot $projectRoot -Arguments @('rev-parse', '--is-inside-work-tree') -AllowFailure
-    if ($gitProbe.ExitCode -eq 0 -and $gitProbe.StdOut.Trim() -eq 'true') { Write-CliHeading -Text 'Git status'; & git -C $projectRoot status --short }
+    if ($gitProbe.ExitCode -eq 0 -and $gitProbe.StdOut.Trim() -eq 'true') { Write-CliText -Text 'Git status'; & git -C $projectRoot status --short }
 }

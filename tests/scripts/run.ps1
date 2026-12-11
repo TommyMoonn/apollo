@@ -14,11 +14,14 @@ function Assert-Check {
 }
 
 function Invoke-Tool {
-    param([string]$Name, [string[]]$Arguments, [switch]$Reject)
+    param([string]$Name, [string[]]$Arguments, [switch]$Reject, [string]$ExpectedText)
     $output = @(& $pwsh -NoLogo -NoProfile -File (Join-Path $projectRoot "scripts/$Name.ps1") @Arguments 2>&1)
     $code = $LASTEXITCODE
     if (($Reject -and $code -eq 0) -or (-not $Reject -and $code -ne 0)) {
         throw "Unexpected exit code ($code) from ${Name}:`n$($output -join [Environment]::NewLine)"
+    }
+    if ($ExpectedText -and (($output -join "`n") -replace '\s+', ' ') -notlike "*$ExpectedText*") {
+        throw "Missing expected output from ${Name}: $ExpectedText`n$($output -join [Environment]::NewLine)"
     }
 }
 
@@ -71,6 +74,20 @@ try {
     Invoke-Git @('-C', $source, '-c', 'user.name=Apollo Smoke', '-c', 'user.email=apollo@example.invalid', '-c', 'commit.gpgsign=false', '-c', "core.hooksPath=$root/no-hooks", 'commit', '--quiet', '-m', 'fixture')
     Invoke-Git @('clone', '--quiet', '--', $source, $target)
 
+    # Exercise the shared parser through real entry points. All calls target the disposable fixture,
+    # even if an invalid option is accidentally accepted.
+    Invoke-Tool 'zip-project' @('--project', $source, '--help') -ExpectedText 'Usage:'
+    Invoke-Tool 'check-release' @('--project', $source, '-h') -ExpectedText 'Usage:'
+    Invoke-Tool 'set-version' @('--project', $source, '--help', '1.2.3') -ExpectedText 'Usage:'
+    Invoke-Tool 'zip-project' @('--project', $source, '--help', '--unknown') -Reject -ExpectedText "Unknown option '--unknown'"
+    Invoke-Tool 'zip-project' @('--project', $source, '--help', '--mode') -Reject -ExpectedText 'requires a value'
+    Invoke-Tool 'zip-project' @('--project', $source, '--help', '--mode=') -Reject -ExpectedText 'requires a value'
+    Invoke-Tool 'zip-project' @('--project', $source, '--help', '--mode', 'repo', '-Mode', 'workspace') -Reject -ExpectedText 'provided more than once'
+    Invoke-Tool 'set-version' @('--project', $source, '--help', '--version', '1.2.3', '1.2.4') -Reject -ExpectedText 'both positionally and by option'
+    Invoke-Tool 'set-version' @('--project', $source, '--help', '1.2.3', 'extra') -Reject -ExpectedText 'Unexpected positional argument'
+    Invoke-Tool 'clean-generated' @('--project', $source, '--help', '--dry-run=maybe') -Reject -ExpectedText 'expects a boolean value'
+    Write-Host 'PASS CLI help and argument rejection'
+
     Set-Content -LiteralPath (Join-Path $source 'seed.txt') -Value 'updated' -NoNewline
     Set-Content -LiteralPath (Join-Path $source 'new.txt') -Value 'new' -NoNewline
     Remove-Item -LiteralPath (Join-Path $source 'delete.txt')
@@ -79,8 +96,8 @@ try {
 
     $repoZip = Join-Path $root 'repo.zip'
     $workspaceZip = Join-Path $root 'workspace.zip'
-    Invoke-Tool 'zip-project' @('--project', $source, '--mode', 'repo', '--output', $repoZip)
-    Invoke-Tool 'zip-project' @('--project', $source, '--mode', 'workspace', '--output', $workspaceZip)
+    Invoke-Tool 'zip-project' @('-p', $source, '--mode=repo', '--output', $repoZip)
+    Invoke-Tool 'zip-project' @('-ProjectRoot', $source, '--mode', 'workspace', '--output', $workspaceZip)
     Assert-Check ((Read-ZipEntry $repoZip 'seed.txt') -ceq 'original') 'Repo export did not use committed content.'
     Assert-Check ((Read-ZipEntry $workspaceZip 'seed.txt') -ceq 'updated') 'Workspace export did not use current content.'
     foreach ($archive in @($repoZip, $workspaceZip)) {
@@ -92,10 +109,10 @@ try {
 
     $package = Join-Path $root 'apollo-smoke-changed-files.zip'
     Invoke-Tool 'package-changes' @('--project', $source, '--output', $package)
-    Invoke-Tool 'apply-changes' @('--project', $target, '--zip', $package, '--dry-run')
+    Invoke-Tool 'apply-changes' @('--project', $target, '--zip', $package, '--dry-run=true')
     Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'original') 'Apply dry run changed a file.'
     Assert-Check (-not (Test-Path -LiteralPath (Join-Path $target 'new.txt'))) 'Apply dry run created a file.'
-    Invoke-Tool 'apply-changes' @('--project', $target, '--zip', $package)
+    Invoke-Tool 'apply-changes' @('--project', $target, '--zip', $package, '--dry-run=false')
     Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'seed.txt') -Raw) -ceq 'updated') 'Apply did not replace the file.'
     Assert-Check ((Get-Content -LiteralPath (Join-Path $target 'new.txt') -Raw) -ceq 'new') 'Apply did not add the file.'
     Assert-Check (-not (Test-Path -LiteralPath (Join-Path $target 'delete.txt'))) 'Apply did not delete the file.'

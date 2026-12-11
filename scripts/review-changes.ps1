@@ -109,11 +109,11 @@ function Test-ChangeState {
 }
 $branch = Invoke-RepositoryGit -ProjectRoot $projectRoot -Arguments @('symbolic-ref', '--quiet', '--short', 'HEAD') -AllowFailure
 $branchName = if ($branch.ExitCode -eq 0) { $branch.StdOut.Trim() } elseif ($branch.ExitCode -eq 1) { '(detached HEAD)' } else { throw "Could not inspect branch: $($branch.StdErr)" }
-Write-CliHeading -Text 'Change review'
+Write-CliText -Text 'Change review'
 Write-CliDetail -Label 'Project' -Value $projectRoot -ValueTone 'Important'
 Write-CliDetail -Label 'Branch' -Value $branchName
 Write-Host ''
-Write-CliHeading -Text 'Summary'
+Write-CliText -Text 'Summary'
 foreach ($status in @('A', 'M', 'D', 'R', 'C', 'T', 'U', '?', '~')) {
     $count = @($allChanges | Where-Object Status -eq $status).Count
     if ($count -gt 0) { Write-CliDetail -Label $statusLabels[$status] -Value ([string]$count) }
@@ -128,7 +128,7 @@ if ($allChanges.Count -eq 0) {
 }
 
 Write-Host ''
-Write-CliHeading -Text 'Areas'
+Write-CliText -Text 'Areas'
 foreach ($group in ($allChanges | Group-Object { Get-ChangeCategory -Path $_.Path } | Sort-Object Name)) {
     Write-CliDetail -Label $group.Name -Value ([string]$group.Count)
 }
@@ -181,13 +181,13 @@ foreach ($check in @(@{ Label = 'Unstaged'; Arguments = @('diff', '--check', '--
     $flags.Add($message)
 }
 Write-Host ''
-Write-CliHeading -Text 'Review flags'
+Write-CliText -Text 'Review flags'
 if ($flags.Count -eq 0) { Write-CliSuccess -Message 'No review flags detected' }
 else { foreach ($flag in $flags) { Write-CliWarning -Message $flag } }
 
 if ($detailed) {
     Write-Host ''
-    Write-CliHeading -Text 'Files'
+    Write-CliText -Text 'Files'
     foreach ($change in ($allChanges | Sort-Object Path, OldPath)) {
         $state = [System.Collections.Generic.List[string]]::new()
         if (Test-ChangeState -Change $change -Paths $stagedPaths) { $state.Add('staged') }

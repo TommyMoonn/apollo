@@ -54,7 +54,7 @@ if ($gitRoot.ExitCode -eq 0) {
 }
 
 $modeLabel = if ($dryRun) { 'dry run' } else { 'apply' }
-Write-CliHeading -Text 'Generated output cleanup'
+Write-CliText -Text 'Generated output cleanup'
 Write-CliDetail -Label 'Project' -Value $projectRoot -ValueTone 'Important'
 Write-CliDetail -Label 'Scope' -Value 'Rust target/'
 Write-CliDetail -Label 'Mode' -Value $modeLabel
@@ -109,13 +109,13 @@ while ($pending.Count -gt 0) {
 $message = "$relativePath ($(Format-CliByteSize -Bytes $totalBytes))"
 Write-CliText -Text ''
 if ($dryRun) {
-    Write-CliHeading -Text 'Cleanup preview'
+    Write-CliText -Text 'Cleanup preview'
     Write-CliStatus -Label 'WOULD REMOVE' -Message $message -Tone 'Important'
     Write-CliSuccess -Message 'Cleanup preview complete'
     Write-CliDetail -Label 'Would remove' -Value '1 target'
     Write-CliDetail -Label 'Would free' -Value (Format-CliByteSize -Bytes $totalBytes)
 } else {
-    Write-CliHeading -Text 'Cleanup'
+    Write-CliText -Text 'Cleanup'
     Assert-TransferUnlinked -Path $fullPath
     Remove-Item -LiteralPath $fullPath -Recurse -Force
     Write-CliStatus -Label 'REMOVE' -Message $message -Tone 'Important'

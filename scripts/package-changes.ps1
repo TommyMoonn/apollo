@@ -59,7 +59,7 @@ if ($outputPath.StartsWith($projectPrefix, $comparison)) {
     $trackedOutput = Invoke-RepositoryGit -ProjectRoot $projectRoot -Arguments @('ls-files', '--error-unmatch', '--', ":(literal)$relativeOutput") -AllowFailure
     if ($trackedOutput.ExitCode -eq 0) { throw 'Output overlaps a tracked project file.' }
 }
-Write-CliHeading -Text 'Changed-files package'
+Write-CliText -Text 'Changed-files package'
 Write-CliDetail -Label 'Project' -Value $projectRoot -ValueTone 'Important'
 Write-CliDetail -Label 'Tracked only' -Value $(if ($trackedOnly) { 'yes' } else { 'no' })
 $copyPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -124,7 +124,7 @@ $tempZip = Join-Path $outputParent ('.apollo-package-' + [Guid]::NewGuid().ToStr
 $progressId = 21
 try {
     $sortedCopyPaths = @($copyPaths | Sort-Object)
-    if ($sortedCopyPaths.Count) { Write-CliStep -Message "Staging $($sortedCopyPaths.Count) file(s)" }
+    if ($sortedCopyPaths.Count) { Write-CliText -Text "Staging $($sortedCopyPaths.Count) file(s)" }
     for ($index = 0; $index -lt $sortedCopyPaths.Count; $index++) {
         $relativePath = $sortedCopyPaths[$index]
         $sourcePath = Resolve-TransferPath -Root $projectRoot -Path $relativePath
@@ -147,7 +147,7 @@ try {
         createdAt = [DateTime]::UtcNow.ToString('o')
     }
     [IO.File]::WriteAllText((Join-Path $stagingRoot $packageManifestName), ($packageManifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
-    Write-CliStep -Message 'Compressing archive'
+    Write-CliText -Text 'Compressing archive'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($stagingRoot, $tempZip, [IO.Compression.CompressionLevel]::Optimal, $false)
     $archive = [IO.Compression.ZipFile]::OpenRead($tempZip)

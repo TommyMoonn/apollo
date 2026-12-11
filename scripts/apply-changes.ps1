@@ -281,7 +281,7 @@ try {
         throw 'The Git working tree has tracked changes. Commit, stash, or rerun with --allow-dirty after reviewing the risk.'
     }
 
-    Write-CliHeading -Text $(if ($dryRun) { 'Changed-files preview' } else { 'Changed-files apply' })
+    Write-CliText -Text $(if ($dryRun) { 'Changed-files preview' } else { 'Changed-files apply' })
     Write-CliDetail -Label 'Archive' -Value $zipPath -ValueTone 'Important'
     Write-CliDetail -Label 'Project' -Value $projectRoot -ValueTone 'Important'
     if ($null -eq $packageManifest) { Write-CliWarning -Message 'Provenance unavailable (legacy package).' }
@@ -332,7 +332,7 @@ try {
     Write-CliDetail -Label 'Unchanged' -Value "$unchangedCount files"
     if ($dryRun) { Write-CliDetail -Label 'Mode' -Value 'dry run' }
     elseif ($backupRoot) { Write-CliDetail -Label 'Backup' -Value $backupRoot -ValueTone 'Important' }
-    if (-not $dryRun -and $targetIsGit) { Write-CliHeading -Text 'Git status'; & git -C $projectRoot status --short }
+    if (-not $dryRun -and $targetIsGit) { Write-CliText -Text 'Git status'; & git -C $projectRoot status --short }
 } catch {
     if ($backupRoot) { Write-CliWarning -Message "Apply interrupted. Recovery backup: $backupRoot" }
     throw

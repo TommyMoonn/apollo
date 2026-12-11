@@ -15,6 +15,8 @@ Public commands use:
 - `-h` and `--help`
 - duplicate and unknown option rejection through `Cli.Common.ps1`
 
+The shared parser supports single-value options, switches, declared positional arguments and help. Repeated options are rejected even when different aliases are used; positional and named values cannot specify the same argument. Existing attached values and legacy boolean forms remain supported.
+
 Do not add script-local argument parsers. The shared CLI, export and review commands are adapted from [Archeion at `4b711fc2`](https://github.com/TommyMoonn/archeion/tree/4b711fc2af4c70e321edd8b9072527c08c13fbf2/scripts) under GPL-3.0-only. Apollo retains its stricter option validation and Git inventory, writes workspace files directly to the final temporary ZIP, and uses a no-overwrite publish step.
 
 For installed and portable artifact checks, see [Testing](../docs/TESTING.md#windows-artifact-acceptance).

@@ -422,7 +422,7 @@ When GITHUB_REF_TYPE=tag, GITHUB_REF_NAME is used as the tag if --tag is omitted
     }
     $result = Invoke-ReleaseValidation @validationArgs
 
-    Write-CliHeading 'Release validation'
+    Write-CliText 'Release validation'
     Write-CliSuccess "Release metadata valid for $($result.PackageName) $($result.Version)."
     if ($result.Note) { Write-CliDetail -Label 'Release note' -Value $result.Note.Path }
 }

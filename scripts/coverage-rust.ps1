@@ -48,11 +48,11 @@ $toolchain = "$channel-$target"
 Push-Location -LiteralPath $repoRoot
 try {
     if ($cli['install']) {
-        Write-CliStep -Message "Installing $toolchain with llvm-tools-preview"
+        Write-CliText -Text "Installing $toolchain with llvm-tools-preview"
         & rustup toolchain install $toolchain --profile minimal --component llvm-tools-preview
         if ($LASTEXITCODE -ne 0) { throw "Rust coverage toolchain installation failed (exit $LASTEXITCODE)." }
 
-        Write-CliStep -Message "Installing cargo-llvm-cov $coverageVersion"
+        Write-CliText -Text "Installing cargo-llvm-cov $coverageVersion"
         & rustup run $toolchain cargo install cargo-llvm-cov --version "=$coverageVersion" --locked
         if ($LASTEXITCODE -ne 0) { throw "cargo-llvm-cov installation failed (exit $LASTEXITCODE)." }
         Write-CliSuccess -Message 'Coverage prerequisites installed.'
@@ -107,7 +107,7 @@ try {
             [Environment]::SetEnvironmentVariable($name, $coverageEnvironment[$name], 'Process')
         }
 
-        Write-CliHeading -Text 'Rust coverage diagnostics'
+        Write-CliText -Text 'Rust coverage diagnostics'
         Write-CliDetail -Label 'Target' -Value $target
         Write-CliDetail -Label 'Toolchain' -Value $channel
         Write-CliDetail -Label 'Coverage tool' -Value $coverageVersion

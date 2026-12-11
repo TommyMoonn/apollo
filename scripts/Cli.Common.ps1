@@ -39,43 +39,6 @@ function ConvertTo-CliBoolean {
     }
 }
 
-function ConvertTo-CliInt {
-    param(
-        [Parameter(Mandatory)]
-        [object]$Value,
-
-        [Parameter(Mandatory)]
-        [string]$OptionName,
-
-        [int]$Minimum = [int]::MinValue,
-
-        [int]$Maximum = [int]::MaxValue
-    )
-
-    if ($Minimum -gt $Maximum) {
-        throw "Minimum cannot be greater than maximum for option '$OptionName'."
-    }
-
-    $text = ([string]$Value).Trim()
-    [int]$parsed = 0
-    $parsedSuccessfully = [int]::TryParse(
-        $text,
-        [System.Globalization.NumberStyles]::Integer,
-        [System.Globalization.CultureInfo]::InvariantCulture,
-        [ref]$parsed
-    )
-
-    if (-not $parsedSuccessfully) {
-        throw "Option '$OptionName' expects an integer value."
-    }
-
-    if ($parsed -lt $Minimum -or $parsed -gt $Maximum) {
-        throw "Option '$OptionName' must be between $Minimum and $Maximum."
-    }
-
-    return $parsed
-}
-
 function Resolve-CliChoice {
     param(
         [Parameter(Mandatory)]
@@ -98,36 +61,6 @@ function Resolve-CliChoice {
 
     $displayValues = $AllowedValues -join ', '
     throw "Option '$OptionName' expects one of: $displayValues."
-}
-
-function Add-CliMultiValue {
-    param(
-        [Parameter(Mandatory)]
-        [AllowEmptyCollection()]
-        [System.Collections.Generic.List[object]]$Target,
-
-        [Parameter(Mandatory)]
-        [object]$Value
-    )
-
-    if ($Value -is [string]) {
-        foreach ($item in ([string]$Value -split ',')) {
-            $trimmed = $item.Trim()
-            if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
-                $Target.Add($trimmed)
-            }
-        }
-        return
-    }
-
-    if ($Value -isnot [System.Collections.IEnumerable]) {
-        $Target.Add($Value)
-        return
-    }
-
-    foreach ($item in $Value) {
-        Add-CliMultiValue -Target $Target -Value $item
-    }
 }
 
 function ConvertFrom-CliArguments {
@@ -162,7 +95,7 @@ function ConvertFrom-CliArguments {
         }
 
         $kind = if ($spec.ContainsKey('Kind')) { [string]$spec['Kind'] } else { 'Value' }
-        if ($kind -notin @('Switch', 'Value', 'MultiValue')) {
+        if ($kind -notin @('Switch', 'Value')) {
             throw "CLI option '$name' has unsupported kind '$kind'."
         }
 
@@ -172,17 +105,12 @@ function ConvertFrom-CliArguments {
         elseif ($kind -eq 'Switch') {
             $result[$name] = $false
         }
-        elseif ($kind -eq 'MultiValue') {
-            $result[$name] = @()
-        }
         else {
             $result[$name] = $null
         }
 
         $optionAliases = [System.Collections.Generic.List[string]]::new()
-        if (-not $spec.ContainsKey('Canonical') -or [bool]$spec['Canonical']) {
-            $optionAliases.Add("--$name")
-        }
+        $optionAliases.Add("--$name")
 
         if ($spec.ContainsKey('Aliases')) {
             foreach ($aliasObject in @($spec['Aliases'])) {
@@ -267,8 +195,7 @@ function ConvertFrom-CliArguments {
             $spec = $OptionSpecs[$name]
             $kind = if ($spec.ContainsKey('Kind')) { [string]$spec['Kind'] } else { 'Value' }
 
-            $firstOccurrence = $seen.Add($name)
-            if (-not $firstOccurrence -and $kind -ne 'MultiValue') {
+            if (-not $seen.Add($name)) {
                 throw "Option '$optionToken' was provided more than once."
             }
 
@@ -292,16 +219,7 @@ function ConvertFrom-CliArguments {
                 $attachedValue = $Arguments[$index]
             }
             if ([string]::IsNullOrWhiteSpace([string]$attachedValue)) { throw "Option '$optionToken' requires a value." }
-            if ($kind -eq 'MultiValue') {
-                $items = [System.Collections.Generic.List[object]]::new()
-                if (-not $firstOccurrence) {
-                    foreach ($existing in @($result[$name])) { $items.Add($existing) }
-                }
-                Add-CliMultiValue -Target $items -Value $attachedValue
-                if ($items.Count -eq 0) { throw "Option '$optionToken' requires a value." }
-                $result[$name] = $items.ToArray()
-            }
-            else { $result[$name] = $attachedValue }
+            $result[$name] = $attachedValue
             continue
         }
 
@@ -441,15 +359,6 @@ function Format-CliByteSize {
     return "$Bytes B"
 }
 
-function Write-CliHeading {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Text
-    )
-
-    Write-CliText -Text $Text
-}
-
 function Write-CliDetail {
     param(
         [Parameter(Mandatory)]
@@ -463,8 +372,7 @@ function Write-CliDetail {
         [string]$ValueTone = 'Normal'
     )
 
-    Write-CliText -Text ("  {0,-12} " -f $Label) -Tone 'Muted' -NoNewline
-    Write-CliText -Text $Value -Tone $ValueTone
+    Write-CliStatus -Label $Label -Message $Value -Tone 'Muted' -MessageTone $ValueTone
 }
 
 function Write-CliStatus {
@@ -503,33 +411,6 @@ function Write-CliWarning {
     )
 
     Write-CliText -Text "! $Message" -Tone 'Warning'
-}
-
-function Write-CliStep {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Message,
-
-        [int]$Current,
-
-        [int]$Total
-    )
-
-    $hasCurrent = $PSBoundParameters.ContainsKey('Current')
-    $hasTotal = $PSBoundParameters.ContainsKey('Total')
-    if ($hasCurrent -ne $hasTotal) {
-        throw 'Write-CliStep requires both -Current and -Total when numbering steps.'
-    }
-
-    if ($hasCurrent) {
-        if ($Current -lt 1 -or $Total -lt 1 -or $Current -gt $Total) {
-            throw 'Write-CliStep requires 1 <= Current <= Total.'
-        }
-        Write-CliText -Text "[$Current/$Total] $Message"
-        return
-    }
-
-    Write-CliText -Text $Message
 }
 
 function Write-CliProgress {

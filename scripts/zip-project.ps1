@@ -160,9 +160,9 @@ $outputParent = Split-Path $OutputPath -Parent
 $progressActivity = "Packaging $ProjectName export"
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-Write-CliHeading -Text "Exporting $ProjectName ($Mode)"
+Write-CliText -Text "Exporting $ProjectName ($Mode)"
 try {
-    Write-CliStep -Message 'Creating source snapshot'
+    Write-CliText -Text 'Creating source snapshot'
     if ($Mode -eq 'repo') {
         Assert-SourcePaths -Paths @(Get-GitNulValues -ProjectRoot $ProjectRoot -Arguments @('ls-tree', '-r', '--name-only', '-z', $SourceCommit))
         $sourceArchive = Join-Path ([System.IO.Path]::GetTempPath()) "apollo-source-$([Guid]::NewGuid().ToString('N')).zip"
@@ -176,7 +176,7 @@ try {
         $fileCount = $sourceEntries.Count
     }
 
-    Write-CliStep -Message "Packaging $fileCount files"
+    Write-CliText -Text "Packaging $fileCount files"
     New-Item -ItemType Directory -Path $outputParent -Force | Out-Null
     $temporaryArchive = Join-Path $outputParent ".apollo-export-$([Guid]::NewGuid().ToString('N')).tmp"
     $stream = [System.IO.File]::Open($temporaryArchive, [System.IO.FileMode]::CreateNew)
@@ -217,7 +217,7 @@ try {
                 }
             }
             Complete-CliProgress -Activity $progressActivity
-            Write-CliStep -Message 'Writing export manifest'
+            Write-CliText -Text 'Writing export manifest'
             $manifest = [ordered]@{
                 schemaVersion = 1
                 exportMode = $Mode
@@ -236,7 +236,7 @@ try {
         } finally { $outputArchive.Dispose() }
     } finally { $stream.Dispose() }
 
-    Write-CliStep -Message 'Finalizing archive'
+    Write-CliText -Text 'Finalizing archive'
     $verify = [System.IO.Compression.ZipFile]::OpenRead($temporaryArchive)
     try {
         $actual = @($verify.Entries | Where-Object { -not $_.FullName.EndsWith('/') } | ForEach-Object { $_.FullName.Replace('\', '/') })

@@ -81,13 +81,13 @@ foreach ($entry in $localPackages) {
 }
 $hasBom = $manifestBytes.Length -ge 3 -and $manifestBytes[0] -eq 0xEF -and $manifestBytes[1] -eq 0xBB -and $manifestBytes[2] -eq 0xBF
 
-Write-CliHeading "Updating Apollo to $version"
+Write-CliText "Updating Apollo to $version"
 Push-Location -LiteralPath $projectRoot
 try {
-    Write-CliStep -Message 'Updating Cargo package version'
+    Write-CliText -Text 'Updating Cargo package version'
     [System.IO.File]::WriteAllText($manifestPath, $updatedManifest, [System.Text.UTF8Encoding]::new($hasBom))
 
-    Write-CliStep -Message 'Refreshing local lock entries through Cargo'
+    Write-CliText -Text 'Refreshing local lock entries through Cargo'
     Invoke-VersionCargo -CargoArguments @('update', '--workspace', '--manifest-path', $manifestPath)
     Invoke-VersionCargo -CargoArguments @(
         'metadata', '--manifest-path', $manifestPath, '--locked', '--format-version', '1', '--no-deps'
