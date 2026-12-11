@@ -245,7 +245,7 @@ edition = "2024"
         $null = GitFixture @('tag', '-d', 'v0.10.0')
         $null = GitFixture @('tag', '-a', 'v0.10.0', '-m', 'fixture tag', $sha)
         $candidateFixtureState.exact = @{ databaseId = 42; isDraft = $true }
-        $record = @{ id = 42; draft = $true; tag_name = 'untagged-aabb'; name = 'Apollo v0.10.0'; target_commitish = $sha }
+        $record = @{ id = 42; draft = $true; tag_name = 'untagged-aabb'; name = 'v0.10.0'; target_commitish = $sha }
         $candidateFixtureState.records = @($record)
         Assert-Check ((& $detect).candidate) 'Matching annotated tag and pending draft were rejected.'
         $candidateFixtureState.records = @($record, @{ id = 43; draft = $true; tag_name = 'untagged-bbcc'; name = 'Apollo v0.10.0'; target_commitish = $sha })
@@ -339,7 +339,7 @@ edition = "2024"
                 $publisherFixtureRemote.writes.Clear(); $publisherFixtureRemote.downloads = 0
             }
             function New-PublisherDraft {
-                return @{ id = 42; draft = $true; prerelease = $false; tag_name = 'untagged-aabb'; name = "Apollo $publisherFixtureTag"; body = $publisherFixtureNote; target_commitish = $publisherFixtureSha; assets = @() }
+                return @{ id = 42; draft = $true; prerelease = $false; tag_name = 'untagged-aabb'; name = $publisherFixtureTag; body = $publisherFixtureNote; target_commitish = $publisherFixtureSha; assets = @() }
             }
             function Add-RemoteFixtureAsset([string]$Path) {
                 $name = [IO.Path]::GetFileName($Path)
@@ -379,7 +379,7 @@ edition = "2024"
                         Assert-Check ($request.target_commitish -ceq $publisherFixtureSha) 'Incorrect draft target commit.'
                         Assert-Check ($request.draft -is [bool] -and $request.draft -and $request.prerelease -is [bool] -and -not $request.prerelease) 'Incorrect draft or prerelease status.'
                         Assert-Check ($request.body -is [string] -and $request.body -ceq $publisherFixtureNote) 'Incorrect draft release-note body.'
-                        Assert-Check ($request.name -ceq "Apollo $publisherFixtureTag") 'Incorrect draft title.'
+                        Assert-Check ($request.name -ceq $publisherFixtureTag) 'Incorrect draft title.'
                         Assert-Check ($null -eq $publisherFixtureRemote.release) 'Duplicate draft creation.'
                         $publisherFixtureRemote.writes.Add('draft')
                         $publisherFixtureRemote.release = New-PublisherDraft
@@ -516,6 +516,8 @@ edition = "2024"
             $publisherFixtureRemote.release.name = 'Wrong title'
             Assert-PublisherNoWrites $publish 'conflicting draft title'
             $publisherFixtureRemote.release.name = "Apollo $publisherFixtureTag"
+            Assert-PublisherNoWrites $publish 'legacy prefixed draft title'
+            $publisherFixtureRemote.release.name = $publisherFixtureTag
             $publisherFixtureRemote.other = @(@{ id = 88; draft = $true; prerelease = $false; tag_name = 'untagged-bbcc'; name = "Apollo $publisherFixtureTag"; target_commitish = $publisherFixtureSha })
             Assert-PublisherNoWrites $publish 'ambiguous draft identity'
             $publisherFixtureRemote.other = @()

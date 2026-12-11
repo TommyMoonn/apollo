@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   formatting:
-    name: Rust formatting
+    name: formatting
     runs-on: windows-latest
     timeout-minutes: 10
 
@@ -55,7 +55,7 @@ jobs:
         run: cargo fmt --all --check
 
   lint:
-    name: Rust Clippy
+    name: lint
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -101,7 +101,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   test-build:
-    name: Rust tests and build
+    name: tests and build
     runs-on: windows-latest
     timeout-minutes: 45
 
@@ -150,7 +150,7 @@ jobs:
         run: cargo build --locked -p apollo
 
   release-metadata:
-    name: Release metadata
+    name: release metadata
     runs-on: windows-latest
     timeout-minutes: 5
 
@@ -170,7 +170,7 @@ jobs:
         run: pwsh -NoProfile -File scripts/check-release.ps1
 
   ci-gate:
-    name: CI Gate
+    name: ci gate
     needs: [formatting, lint, test-build, release-metadata]
     if: ${{ always() }}
     runs-on: ubuntu-latest

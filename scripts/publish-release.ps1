@@ -54,7 +54,7 @@ function Assert-PublicationOrder([object[]]$Records, [string]$Version) {
 
 function Assert-PublicationRelease($Release, [long]$ReleaseId, [string]$Tag, [string]$Commit, [string]$Body) {
     Assert-RemoteReleaseRecord $Release
-    if ($Release.id -ne $ReleaseId -or $Release.name -cne "Apollo $Tag" -or $Release.body -isnot [string] -or
+    if ($Release.id -ne $ReleaseId -or $Release.name -cne $Tag -or $Release.body -isnot [string] -or
         $Release.body -cne $Body -or $Release.prerelease -isnot [bool] -or $Release.prerelease -or
         ($Release.tag_name -cne $Tag -and (-not $Release.draft -or $Release.tag_name -cnotmatch '\Auntagged-[0-9a-f]+\z')) -or
         ($Release.target_commitish -cmatch '\A[0-9a-fA-F]{40}\z' -and $Release.target_commitish -ine $Commit)) {
@@ -133,7 +133,7 @@ function Invoke-ReleasePublication {
         $creationError = $null
         try {
             $created = Invoke-PublicationMutation "repos/$Repository/releases" POST @{
-                tag_name = $tag; target_commitish = $Commit; name = "Apollo $tag"; body = $body; draft = $true; prerelease = $false
+                tag_name = $tag; target_commitish = $Commit; name = $tag; body = $body; draft = $true; prerelease = $false
             }
         } catch { $creationError = $_.Exception.Message; Write-CliWarning 'Draft creation did not return success; checking the exact remote release.' }
         $state = Get-PublicationRemoteState $root $Repository $tag $Commit

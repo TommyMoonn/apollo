@@ -56,7 +56,7 @@ jobs:
              .repository.id == $repo and .head_repository.id == $repo' <<<"$run" >/dev/null
           jobs=$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT/jobs?per_page=100")
           jq -e --arg sha "$CANDIDATE_SHA" --argjson run "$CI_RUN_ID" \
-            '[.[].jobs[] | select(.name == "CI Gate")] |
+            '[.[].jobs[] | select(.name == "ci gate")] |
              length == 1 and all(.[]; .run_id == $run and .head_sha == $sha and
                .status == "completed" and .conclusion == "success")' <<<"$jobs" >/dev/null
           echo "Authorized CI run $CI_RUN_ID attempt $CI_ATTEMPT for $CANDIDATE_SHA." >> "$GITHUB_STEP_SUMMARY"

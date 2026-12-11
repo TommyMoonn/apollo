@@ -29,13 +29,13 @@ jobs:
           ids=$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success") | .id] | .[]' <<<"$runs")
           for id in $ids; do
             jobs=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?per_page=100")
-            if jq -e '[.jobs[] | select(.name == "CI Gate" and .conclusion == "success")] | length == 1' <<<"$jobs" >/dev/null; then
-              echo "Reusing successful CI Gate in run $id for $GITHUB_SHA."
+            if jq -e '[.jobs[] | select(.name == "ci gate" and .conclusion == "success")] | length == 1' <<<"$jobs" >/dev/null; then
+              echo "Reusing successful ci gate in run $id for $GITHUB_SHA."
               echo 'validate-source=false' >> "$GITHUB_OUTPUT"
               exit 0
             fi
           done
-          echo 'No trusted CI Gate for selected revision; run source checks in packaging.'
+          echo 'No trusted ci gate for selected revision; run source checks in packaging.'
           echo 'validate-source=true' >> "$GITHUB_OUTPUT"
 
   package:
