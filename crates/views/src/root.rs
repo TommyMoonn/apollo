@@ -147,6 +147,7 @@ impl Render for ApolloRoot {
         self.retire_mixer_controls();
         self.retire_upscale_controls();
         self.reset_drop_if_inactive(cx);
+        self.reset_queue_drag(window, cx);
         let has_source = matches!(
             self.core.navigation(),
             NavigationState::SourceWorkspace { .. }
@@ -463,6 +464,10 @@ impl Render for ApolloRoot {
             .bg(rgba(palette.workspace_background(opacity)))
             .text_color(rgba(palette.foreground))
             .capture_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && root.cancel_queue_drag(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 root.capture_shell_key_down(event, window, cx);
             }))
             .capture_key_up(cx.listener(|root, event: &gpui::KeyUpEvent, _, cx| {
@@ -483,6 +488,11 @@ impl Render for ApolloRoot {
                     .child(body)
                     .when(queue_drop_target, |surface| {
                         surface
+                            .on_drop(cx.listener(
+                                |root, item: &crate::queue::QueueDragItem, window, cx| {
+                                    root.finish_queue_drag(*item, window, cx);
+                                },
+                            ))
                             .on_drop(cx.listener(|root, paths: &ExternalPaths, window, cx| {
                                 root.accept_drop(paths, window, cx);
                             }))
@@ -521,6 +531,9 @@ impl Render for ApolloRoot {
             .border_color(rgba(palette.chrome_fill()))
             .on_file_drop_exit(cx.listener(|root, _, _, cx| {
                 root.drop_exit(cx);
+            }))
+            .on_drag_move::<crate::queue::QueueDragItem>(cx.listener(|root, _, window, cx| {
+                root.observe_queue_drag(window, cx);
             }))
             .on_drag_move::<ExternalPaths>(cx.listener(
                 |root, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {

@@ -2,7 +2,7 @@
 use super::ApolloRoot;
 use crate::{
     platform::native,
-    queue::{self, FinishedAction, WaitingAction, WaitingControls},
+    queue::{self, FinishedAction, QueueDrag, QueueDragItem, WaitingAction, WaitingControls},
 };
 use ::ui::{
     components::{self, ActionState, Button, ProgressState, Tone},
@@ -47,6 +47,8 @@ pub(super) fn queue_progress_state(
 }
 
 pub(super) struct QueuePresentation {
+    drag: QueueDrag,
+    drag_scroll_armed: bool,
     queue_confirmation: Option<(QueueConfirmation, String)>,
     active_cancel_focus: FocusHandle,
     clear_finished_focus: FocusHandle,
@@ -63,6 +65,8 @@ pub(super) struct QueuePresentation {
 impl QueuePresentation {
     pub(super) fn new(cx: &Context<ApolloRoot>) -> Self {
         Self {
+            drag: QueueDrag::new(cx.entity_id()),
+            drag_scroll_armed: false,
             queue_confirmation: None,
             active_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             clear_finished_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -95,6 +99,133 @@ impl QueuePresentation {
 }
 
 impl ApolloRoot {
+    fn waiting_groups(&self) -> [Vec<WaitingTarget>; 2] {
+        [
+            self.core
+                .queue()
+                .scheduler()
+                .waiting_jobs()
+                .map(|job| WaitingTarget::Admitted(job.id()))
+                .collect(),
+            self.core
+                .queue()
+                .pending_entry_ids()
+                .map(WaitingTarget::Pending)
+                .collect(),
+        ]
+    }
+
+    pub(super) fn reset_queue_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_ui.drag.active()
+            && (!cx.has_active_drag()
+                || !window.is_window_active()
+                || !self.can_navigate()
+                || self.core.queue_origin().is_none())
+        {
+            self.queue_ui.drag.clear();
+            cx.stop_active_drag(window);
+        }
+    }
+
+    pub(super) fn cancel_queue_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.queue_ui.drag.clear() {
+            return false;
+        }
+        cx.stop_active_drag(window);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn observe_queue_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.queue_ui.drag.active() {
+            return;
+        }
+        if cx.active_drag_cursor_style() != Some(gpui::CursorStyle::ClosedHand) {
+            cx.set_active_drag_cursor_style(gpui::CursorStyle::ClosedHand, window);
+        }
+        if self.queue_ui.drag.update(window.mouse_position()) {
+            cx.notify();
+        }
+        self.arm_queue_drag_scroll(window, cx);
+    }
+
+    fn arm_queue_drag_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_ui.drag_scroll_armed || !self.queue_ui.drag.active() {
+            return;
+        }
+        self.queue_ui.drag_scroll_armed = true;
+        // on_next_frame wakes the platform even from input callbacks;
+        // request_animation_frame requires an active paint/prepaint view.
+        cx.on_next_frame(window, |root, window, cx| {
+            root.queue_ui.drag_scroll_armed = false;
+            if !root.queue_ui.drag.active() || !cx.has_active_drag() || !window.is_window_active() {
+                return;
+            }
+            if root.queue_ui.drag.scroll_at_edge(window.mouse_position()) {
+                root.page_scroll.stop();
+                root.queue_ui.drag.update(window.mouse_position());
+                cx.notify();
+                root.arm_queue_drag_scroll(window, cx);
+            }
+        });
+    }
+
+    pub(super) fn finish_queue_drag(
+        &mut self,
+        item: QueueDragItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate() || self.core.queue_origin().is_none() {
+            self.queue_ui.drag.clear();
+            cx.notify();
+            return;
+        }
+        let groups = self.waiting_groups();
+        if self.queue_ui.drag.sync(
+            groups.clone(),
+            self.page_scroll.handle(),
+            window.viewport_size(),
+        ) {
+            cx.notify();
+            return;
+        }
+        let current = groups.iter().find(|group| group.contains(&item.0));
+        if let Some((earlier, distance)) = self.queue_ui.drag.finish(
+            item,
+            window.mouse_position(),
+            current.map_or(&[], Vec::as_slice),
+        ) {
+            // Exact group identity was rechecked above. No worker or event can
+            // advance the scheduler between these synchronous adjacent moves.
+            for _ in 0..distance {
+                let moved = match item.0 {
+                    WaitingTarget::Pending(id) => self.core.move_pending_entry(id, earlier),
+                    WaitingTarget::Admitted(id) => {
+                        let action = if earlier {
+                            QueueAction::MoveEarlier(id)
+                        } else {
+                            QueueAction::MoveLater(id)
+                        };
+                        let progress = &mut self.lifecycle.progress_wake;
+                        matches!(
+                            self.core.queue_action(action, || progress.begin()),
+                            QueueEffect::Handled(true)
+                        )
+                    }
+                };
+                if !moved {
+                    break;
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn queue_controls(&self) -> queue::Controls {
         queue::Controls::for_app(&self.core)
     }
@@ -671,9 +802,18 @@ impl ApolloRoot {
         &mut self,
         back: Button<'_>,
         palette: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Div, Div, Div) {
+        let groups = self.waiting_groups();
+        if self
+            .queue_ui
+            .drag
+            .sync(groups, self.page_scroll.handle(), window.viewport_size())
+        {
+            // A changed group invalidates the native drag immediately.
+            cx.stop_active_drag(window);
+        }
         let ids: HashSet<_> = self
             .core
             .queue()
@@ -884,6 +1024,8 @@ impl ApolloRoot {
                     clear_finished: has_finished.then_some(clear),
                     action_error: self.core.queue_action_error().map(String::as_str),
                     expanded: self.queue_ui.expanded_failure,
+                    drag: &self.queue_ui.drag,
+                    reorder_enabled: self.can_navigate(),
                     row_error: self
                         .queue_ui
                         .finished_error

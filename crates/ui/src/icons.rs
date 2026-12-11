@@ -40,6 +40,7 @@ lucide_icons! {
     "keyboard.svg" => [Shortcuts],
     "chevron-down.svg" => [Expand],
     "arrow-up.svg" => [MoveEarlier],
+    "grip-vertical.svg" => [Grip],
     "arrow-down.svg" => [MoveLater],
     "pencil.svg" => [Edit],
     "trash.svg" => [Delete],
@@ -122,6 +123,7 @@ macro_rules! pack_assets {
 // Keep the fallback explicit and restricted to shared navigation roles.
 const SHARED_FALLBACKS: &[(IconRole, &str)] = &[
     (IconRole::Shortcuts, "Shared Apollo keyboard glyph"),
+    (IconRole::Grip, "Shared six-dot reorder grip"),
     (IconRole::AudioMix, "Shared Apollo operation glyph"),
     (IconRole::VideoUpscale, "Shared Apollo operation glyph"),
     (IconRole::Remux, "Shared Apollo operation glyph"),

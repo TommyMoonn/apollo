@@ -1,6 +1,11 @@
 //! Queue presentation derived directly from the scheduler's retained records.
 
 #[cfg(any(windows, test))]
+mod drag;
+#[cfg(windows)]
+pub(crate) use drag::{QueueDrag, QueueDragItem};
+
+#[cfg(any(windows, test))]
 use ::media::media::{
     error::{MediaError, MediaOutputContainer},
     progress::MediaProgress,
@@ -509,7 +514,10 @@ mod view {
         components::{self, ActionState, Button, IconRole, StatusIcon, Tone},
         design::{METRICS as M, Palette, TextRole, density_metrics, ui_px},
     };
-    use app_core::app::queue::entries::{PendingEntryRow, QueueEntryId};
+    use app_core::app::queue::{
+        WaitingTarget,
+        entries::{PendingEntryRow, QueueEntryId},
+    };
     use gpui::{Div, FocusHandle, Pixels, Role, Stateful, Window, div, prelude::*, px, rgba};
 
     pub(crate) struct HeaderState {
@@ -593,6 +601,8 @@ mod view {
         pub action_error: Option<&'a str>,
         pub expanded: Option<JobId>,
         pub row_error: Option<(JobId, &'a str)>,
+        pub drag: &'a QueueDrag,
+        pub reorder_enabled: bool,
     }
 
     pub(crate) fn body(
@@ -615,6 +625,8 @@ mod view {
             action_error,
             expanded,
             row_error,
+            drag,
+            reorder_enabled,
         } = state;
         let jobs = queue.jobs();
         if jobs.is_empty() && pending_entries.is_empty() && cancelled_entries.is_empty() {
@@ -813,6 +825,17 @@ mod view {
                                         palette,
                                         stacked(section),
                                         actions,
+                                        if section == Section::Waiting {
+                                            drag.grip(
+                                                WaitingTarget::Admitted(job.id()),
+                                                file_name(job.operation().input()),
+                                                job.operation().display_name().to_owned(),
+                                                palette,
+                                                reorder_enabled,
+                                            )
+                                        } else {
+                                            None
+                                        },
                                     ));
                                 if active {
                                     content = content.children(active_progress(
@@ -846,7 +869,11 @@ mod view {
                                         ));
                                     }
                                 }
-                                content
+                                if section == Section::Waiting {
+                                    drag.wrap(WaitingTarget::Admitted(job.id()), content, palette)
+                                } else {
+                                    content
+                                }
                             }))
                             .children(if section == Section::Waiting {
                                 pending_entries
@@ -891,7 +918,7 @@ mod view {
                                             }
                                         });
                                         let actions = components::selector(actions).justify_end();
-                                        div()
+                                        let content = div()
                                             .flex()
                                             .flex_col()
                                             .gap(ui_px(density_metrics().row_gap))
@@ -917,30 +944,50 @@ mod view {
                                                             })
                                                             .min_w_0()
                                                             .flex()
-                                                            .flex_col()
+                                                            .items_center()
                                                             .gap(ui_px(M.tight))
+                                                            .children(drag.grip(
+                                                                WaitingTarget::Pending(entry.id),
+                                                                entry.name.clone(),
+                                                                entry.operation.label().to_owned(),
+                                                                palette,
+                                                                reorder_enabled,
+                                                            ))
                                                             .child(
-                                                                TextRole::Body
-                                                                    .apply(div())
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .flex_1()
                                                                     .min_w_0()
-                                                                    .truncate()
-                                                                    .child(entry.name.clone()),
-                                                            )
-                                                            .child(
-                                                                TextRole::Status
-                                                                    .apply(div())
-                                                                    .min_w_0()
-                                                                    .truncate()
-                                                                    .child(format!(
-                                                                        "{} · {}{}",
-                                                                        entry.operation.label(),
-                                                                        entry.status,
-                                                                        if queue.can_edit() {
-                                                                            ""
-                                                                        } else {
-                                                                            " · Next start"
-                                                                        }
-                                                                    )),
+                                                                    .gap(ui_px(M.tight))
+                                                                    .child(
+                                                                        TextRole::Body
+                                                                            .apply(div())
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .child(
+                                                                                entry.name.clone(),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        TextRole::Status
+                                                                            .apply(div())
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .child(format!(
+                                                                                "{} · {}{}",
+                                                                                entry
+                                                                                    .operation
+                                                                                    .label(),
+                                                                                entry.status,
+                                                                                if queue.can_edit()
+                                                                                {
+                                                                                    ""
+                                                                                } else {
+                                                                                    " · Next start"
+                                                                                }
+                                                                            )),
+                                                                    ),
                                                             ),
                                                     )
                                                     .child(
@@ -952,7 +999,12 @@ mod view {
                                                                 actions.flex_shrink_0()
                                                             }),
                                                     ),
-                                            )
+                                            );
+                                        drag.wrap(
+                                            WaitingTarget::Pending(entry.id),
+                                            content,
+                                            palette,
+                                        )
                                     })
                                     .collect::<Vec<_>>()
                             } else if section == Section::Finished {
@@ -1264,6 +1316,7 @@ mod view {
         palette: Palette,
         stacked: bool,
         actions: Div,
+        grip: Option<Stateful<Div>>,
     ) -> Stateful<Div> {
         let source_name = file_name(job.operation().input());
         let output = destination(job);
@@ -1306,33 +1359,42 @@ mod view {
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .min_w_0()
-                    .justify_center()
-                    .gap(ui_px(density_metrics().detail_gap))
+                    .gap(ui_px(M.tight))
                     .when(stacked, |identity| identity.w_full())
                     .when(!stacked, |identity| identity.flex_1())
-                    .child(components::with_tooltip(
-                        TextRole::Body
-                            .apply(div())
-                            .id("source-name")
-                            .truncate()
-                            .child(source_name.clone()),
-                        source_name,
-                        palette,
-                    ))
-                    .child(components::with_tooltip(
-                        TextRole::Secondary
-                            .apply(div())
-                            .id("destination")
-                            .text_color(rgba(palette.secondary()))
-                            .text_ellipsis_middle()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(format!("{operation} · {destination_label}")),
-                        output_path,
-                        palette,
-                    )),
+                    .children(grip)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_center()
+                            .gap(ui_px(density_metrics().detail_gap))
+                            .child(components::with_tooltip(
+                                TextRole::Body
+                                    .apply(div())
+                                    .id("source-name")
+                                    .truncate()
+                                    .child(source_name.clone()),
+                                source_name,
+                                palette,
+                            ))
+                            .child(components::with_tooltip(
+                                TextRole::Secondary
+                                    .apply(div())
+                                    .id("destination")
+                                    .text_color(rgba(palette.secondary()))
+                                    .text_ellipsis_middle()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(format!("{operation} · {destination_label}")),
+                                output_path,
+                                palette,
+                            )),
+                    ),
             )
             .child(
                 actions
