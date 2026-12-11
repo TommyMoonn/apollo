@@ -39,7 +39,7 @@ lint:
 test:
     cargo test --locked --workspace --all-targets
 
-# Generate optional Rust coverage diagnostics.
+# Generate optional, on-demand Rust coverage diagnostics.
 [group("verification")]
 coverage:
     pwsh -NoProfile -File scripts/coverage-rust.ps1

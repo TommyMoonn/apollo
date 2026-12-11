@@ -103,7 +103,7 @@ The command runs the same non-ignored Rust tests as `just test`, targeting `x86_
 
 Coverage shows which code was exercised, not whether its behavior was tested well. Use unexercised paths to identify meaningful missing regressions. Ignored real-media tests and platform-inapplicable code are outside the measured run. There is no percentage threshold.
 
-The separate `Coverage diagnostics` workflow runs on relevant pull request changes, weekly on Monday at 07:00 UTC and by manual dispatch. It uses the same script and uploads available reports for seven days. Instrumentation or test failures fail that workflow, not the required CI gate.
+The separate `Coverage diagnostics` workflow runs only by manual dispatch from GitHub Actions. It does not run on pull requests or a schedule. It uses the same script and uploads available reports for seven days. Instrumentation or test failures fail that workflow, not the required CI gate.
 
 ## Workspace commands
 

@@ -21,8 +21,9 @@ Run commands from the repository root with the pinned Rust toolchain. See [Devel
 | `just check-release` | Validate version metadata without modifying files. |
 | `just verify` | Run formatting, lint, tests, build, metadata validation and tooling fixtures in order; stop at the first failure. |
 | `just test-scripts` | Run workspace tooling and offline release-policy fixtures. |
+| `just coverage` | Generate optional coverage diagnostics on demand; requires separately installed prerequisites. |
 
-CI runs Rust formatting, strict Clippy, locked tests, a locked application build and read-only metadata validation plus both PowerShell fixture suites on Windows. The aggregate `ci gate` requires all four validation jobs to succeed; see [Continuous integration](DEVELOPMENT.md#continuous-integration) for the job and branch-protection contract. Windows build and release workflows separately validate the actual artifacts. Both tooling fixture suites run in the required `release metadata` job and in `just verify`. Native artifact fixtures are opt-in. The local gate does not build an installer or run GPU acceptance.
+CI runs Rust formatting, strict Clippy, locked tests, a locked application build and read-only metadata validation plus both PowerShell fixture suites on Windows. The aggregate `ci gate` requires all four validation jobs to succeed; see [Continuous integration](DEVELOPMENT.md#continuous-integration) for the job and branch-protection contract. Windows build and release workflows separately validate the actual artifacts. Both tooling fixture suites run in the required `release metadata` job and in `just verify`. Native artifact fixtures are opt-in. The local gate does not build an installer or run GPU acceptance. Coverage is manual-only, locally or through the `Coverage diagnostics` workflow, and is not required for CI or release acceptance.
 
 ## Test locations
 

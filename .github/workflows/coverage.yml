@@ -1,37 +1,14 @@
 name: Coverage diagnostics
 
 on:
-  pull_request:
-    paths:
-      - 'crates/**'
-      - 'tests/fixtures/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.cargo/**'
-      - 'assets/apollo.rc'
-      - 'assets/apollo.ico'
-      - 'assets/apollo-logo.png'
-      - 'assets/fonts/**'
-      - 'scripts/coverage-rust.ps1'
-      - 'scripts/Cli.Common.ps1'
-      - 'scripts/Repository.Common.ps1'
-      - 'justfile'
-      - '.github/workflows/coverage.yml'
   workflow_dispatch:
-  schedule:
-    - cron: '0 7 * * 1'
 
 permissions:
   contents: read
 
-concurrency:
-  group: coverage-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   rust-coverage:
-    name: Rust coverage
+    name: rust coverage
     runs-on: windows-latest
     timeout-minutes: 45
 

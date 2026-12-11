@@ -80,10 +80,9 @@ try {
 
     $targetRoot = Join-Path $repoRoot 'target'
     $coverageTarget = Join-Path $targetRoot 'llvm-cov-target'
-    $reportRoot = Join-Path $repoRoot '.scratch/coverage'
     # A new report directory avoids mixing stale HTML pages with a later run.
     $runId = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-    $reportDir = Join-Path $reportRoot $runId
+    $reportDir = Join-Path $repoRoot ".scratch/coverage/$runId"
     Assert-TransferUnlinked -Path $coverageTarget
     Assert-TransferUnlinked -Path $reportDir
     New-Item -ItemType Directory -Path $reportDir | Out-Null
@@ -99,11 +98,9 @@ try {
         LLVM_PROFDATA = $llvmProfdata
     }
     $previousEnvironment = @{}
-    foreach ($name in $coverageEnvironment.Keys) {
-        $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-    }
     try {
         foreach ($name in $coverageEnvironment.Keys) {
+            $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $coverageEnvironment[$name], 'Process')
         }
 
@@ -114,8 +111,7 @@ try {
         Write-CliDetail -Label 'Tests' -Value 'All ordinary Rust targets; ignored real-media/discovery tests excluded'
         Write-CliDetail -Label 'Reports' -Value 'HTML and terminal summary'
 
-        $manifest = Join-Path $repoRoot 'Cargo.toml'
-        $cargoArgs = @('--locked', '--workspace', '--manifest-path', $manifest, '--target', $target)
+        $cargoArgs = @('--locked', '--workspace', '--target', $target)
         # The normal HTML invocation clears old coverage profiles before testing.
         # The report subcommand reuses the collected data without rerunning tests.
         & rustup run $toolchain cargo llvm-cov @cargoArgs --all-targets --html --output-dir $reportDir
