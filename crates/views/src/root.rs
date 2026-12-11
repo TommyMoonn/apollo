@@ -197,6 +197,13 @@ impl Render for ApolloRoot {
                         None => file_intake::landing(
                             self.render_open_button(has_source, palette, window, cx),
                             palette,
+                            self.can_open_files().then(|| {
+                                Box::new(cx.listener(|root, _, window, cx| {
+                                    if root.core.navigation() == NavigationState::NoSource {
+                                        root.open_source_files(window, cx);
+                                    }
+                                })) as components::Click
+                            }),
                         ),
                     },
                 },
@@ -391,6 +398,7 @@ impl Render for ApolloRoot {
                 SurfaceKey::current(&self.core),
                 Instant::now(),
                 ::ui::design::effective_motion().surface_ms,
+                landing.then_some(0.6),
             );
             if entrance.running {
                 window.request_animation_frame();

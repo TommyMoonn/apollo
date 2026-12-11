@@ -10,8 +10,8 @@ pub fn wordmark() -> Div {
     TextRole::Wordmark.apply(div()).child("apollo")
 }
 
-pub fn landing(open: Stateful<Div>, palette: Palette) -> Div {
-    components::centered_content(
+pub fn landing(open: Stateful<Div>, palette: Palette, click: Option<components::Click>) -> Div {
+    let target = components::centered_content(
         div()
             .flex()
             .flex_col()
@@ -34,4 +34,18 @@ pub fn landing(open: Stateful<Div>, palette: Palette) -> Div {
                     ),
             ),
     )
+    .py_0()
+    .id("landing-open-area")
+    .when_some(click, |area, click| area.cursor_pointer().on_click(click));
+    // Keep the original centered layout and leave a non-clickable gutter next
+    // to the header/footer. The Queue footer is never part of the intake target.
+    div()
+        .flex()
+        .flex_col()
+        .flex_auto()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .py(ui_px(M.related))
+        .child(target)
 }

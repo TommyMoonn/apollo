@@ -1035,9 +1035,9 @@ pub fn effective_motion() -> MotionPolicy {
     EFFECTIVE_MOTION.with(std::cell::Cell::get)
 }
 
-/// The initial surface is immediately visible; later surface changes own their
-/// entrance clock independently of element IDs and render frequency. Policy
-/// changes settle an in-flight fade instead of replaying old motion.
+/// Surface changes own their entrance clock independently of element IDs and
+/// render frequency. An optional visible starting opacity also enables a
+/// first-surface entrance. Policy changes settle an in-flight fade.
 #[cfg(any(windows, test))]
 pub struct SurfaceEntrance<K> {
     key: Option<K>,
@@ -1065,9 +1065,15 @@ pub struct EntranceFrame {
 
 #[cfg(any(windows, test))]
 impl<K: PartialEq> SurfaceEntrance<K> {
-    pub fn sample(&mut self, key: K, now: std::time::Instant, duration_ms: u64) -> EntranceFrame {
+    pub fn sample(
+        &mut self,
+        key: K,
+        now: std::time::Instant,
+        duration_ms: u64,
+        initial_opacity: Option<f32>,
+    ) -> EntranceFrame {
         if self.key.as_ref() != Some(&key) {
-            let transitioning = self.key.is_some();
+            let transitioning = self.key.is_some() || initial_opacity.is_some();
             self.key = Some(key);
             self.started = (transitioning && duration_ms != 0).then_some(now);
         } else if self.duration_ms != duration_ms {
@@ -1080,7 +1086,8 @@ impl<K: PartialEq> SurfaceEntrance<K> {
                 .clamp(0., 1.);
             // Quadratic ease-out retains a perceptible fade through the middle
             // of the transition instead of converging almost immediately.
-            0.12 + 0.88 * (1. - (1. - progress).powi(2))
+            let from = initial_opacity.unwrap_or(0.12);
+            from + (1. - from) * (1. - (1. - progress).powi(2))
         });
         if opacity >= 1. {
             self.started = None;
@@ -1160,15 +1167,43 @@ mod tests {
     }
 
     #[test]
-    fn initial_surface_is_visible_without_waiting_for_motion() {
+    fn initial_surface_without_entrance_is_immediately_visible() {
         use std::time::{Duration, Instant};
         let mut entry = SurfaceEntrance::default();
         let start = Instant::now();
-        let first = entry.sample("landing", start, 300);
+        let first = entry.sample("queue", start, 300, None);
         assert!(!first.running && first.opacity == 1.);
         assert_eq!(
-            entry.sample("landing", start + Duration::from_millis(10), 300),
+            entry.sample("queue", start + Duration::from_millis(10), 300, None),
             first
+        );
+    }
+
+    #[test]
+    fn subtle_home_entrance_runs_on_start_and_return_without_replaying() {
+        use std::time::{Duration, Instant};
+        let mut entry = SurfaceEntrance::default();
+        let start = Instant::now();
+        let reduced = SurfaceEntrance::default().sample("home", start, 0, Some(0.6));
+        assert!(!reduced.running && reduced.opacity == 1.);
+        let first = entry.sample("home", start, 300, Some(0.6));
+        assert!(first.running && first.opacity >= 0.6 && first.opacity < 1.);
+        let middle = entry.sample("home", start + Duration::from_millis(150), 300, Some(0.6));
+        assert!(middle.running && middle.opacity > first.opacity && middle.opacity < 1.);
+        let done = entry.sample("home", start + Duration::from_millis(300), 300, Some(0.6));
+        assert!(!done.running && done.opacity == 1.);
+        assert_eq!(
+            entry.sample("home", start + Duration::from_secs(1), 300, Some(0.6)),
+            done
+        );
+        entry.sample("queue", start + Duration::from_secs(2), 300, None);
+        assert_eq!(
+            entry.sample("home", start + Duration::from_secs(3), 300, Some(0.6)),
+            first
+        );
+        assert_eq!(
+            entry.sample("home", start + Duration::from_secs(3), 0, Some(0.6)),
+            done
         );
     }
 
@@ -1177,23 +1212,23 @@ mod tests {
         use std::time::{Duration, Instant};
         let mut entry = SurfaceEntrance::default();
         let start = Instant::now();
-        entry.sample("landing", start, 300);
-        let tab = entry.sample("remux", start, 300);
+        entry.sample("landing", start, 300, None);
+        let tab = entry.sample("remux", start, 300, None);
         assert!(tab.running && tab.opacity < 0.2);
-        let middle = entry.sample("remux", start + Duration::from_millis(150), 300);
+        let middle = entry.sample("remux", start + Duration::from_millis(150), 300, None);
         assert!(middle.running && middle.opacity > 0.6 && middle.opacity < 0.9);
-        let done = entry.sample("remux", start + Duration::from_millis(300), 300);
+        let done = entry.sample("remux", start + Duration::from_millis(300), 300, None);
         assert!(!done.running && done.opacity == 1.);
         assert_eq!(
-            entry.sample("remux", start + Duration::from_secs(2), 300),
+            entry.sample("remux", start + Duration::from_secs(2), 300, None),
             done
         );
-        let next = entry.sample("audio", start + Duration::from_secs(2), 300);
+        let next = entry.sample("audio", start + Duration::from_secs(2), 300, None);
         assert!(next.running && next.opacity == tab.opacity);
         entry.settle();
         assert!(
             !entry
-                .sample("audio", start + Duration::from_millis(2051), 300)
+                .sample("audio", start + Duration::from_millis(2051), 300, None)
                 .running
         );
     }
@@ -1202,14 +1237,14 @@ mod tests {
     fn surface_entrance_respects_motion_changes_without_replaying() {
         let mut entry = SurfaceEntrance::default();
         let now = std::time::Instant::now();
-        assert!(!entry.sample(1, now, 0).running);
-        assert!(!entry.sample(1, now, 300).running);
-        assert!(entry.sample(2, now, 300).running);
-        assert!(!entry.sample(2, now, 150).running);
-        assert!(entry.sample(3, now, 150).running);
-        let reduced = entry.sample(3, now, 0);
+        assert!(!entry.sample(1, now, 0, None).running);
+        assert!(!entry.sample(1, now, 300, None).running);
+        assert!(entry.sample(2, now, 300, None).running);
+        assert!(!entry.sample(2, now, 150, None).running);
+        assert!(entry.sample(3, now, 150, None).running);
+        let reduced = entry.sample(3, now, 0, None);
         assert!(!reduced.running && reduced.opacity == 1.);
-        assert!(!entry.sample(3, now, 300).running);
+        assert!(!entry.sample(3, now, 300, None).running);
     }
 
     #[test]

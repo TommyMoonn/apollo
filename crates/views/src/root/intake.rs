@@ -90,18 +90,8 @@ impl ApolloRoot {
                 Command::OpenFiles,
                 cx,
                 |root, window, cx| {
-                    if !root.can_open_files() {
-                        return;
-                    }
-                    window.focus(&root.open_focus, cx);
-                    root.start_file_dialog(
-                        FileDialogRequest::OpenSources {
-                            initial_directory: None,
-                            target: DialogTarget::SourceInput,
-                        },
-                        window,
-                        cx,
-                    );
+                    root.open_source_files(window, cx);
+                    cx.stop_propagation();
                 },
             ));
         }
@@ -111,6 +101,21 @@ impl ApolloRoot {
         } else {
             open
         }
+    }
+
+    pub(super) fn open_source_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_files() {
+            return;
+        }
+        window.focus(&self.open_focus, cx);
+        self.start_file_dialog(
+            FileDialogRequest::OpenSources {
+                initial_directory: None,
+                target: DialogTarget::SourceInput,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn render_close_source_button(
