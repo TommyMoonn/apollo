@@ -14,4 +14,6 @@ pub mod slider;
 #[cfg(windows)]
 pub mod text_input;
 #[cfg(any(windows, test))]
+mod tooltip;
+#[cfg(any(windows, test))]
 pub mod typeface_picker;

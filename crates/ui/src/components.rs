@@ -1,14 +1,10 @@
 //! Shared stateless GPUI controls. Callbacks belong to the consuming view.
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::Duration,
-};
+use std::time::Duration;
 
 use gpui::{
-    Anchor, Animation, AnimationExt, App, Bounds, ClickEvent, Div, ElementId, FocusHandle, Pixels,
-    Role, SharedString, Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem,
-    anchored, canvas, div, percentage, prelude::*, px, rgba, svg,
+    Animation, AnimationExt, App, ClickEvent, Div, ElementId, FocusHandle, Pixels, Role,
+    SharedString, Stateful, TextRun, Toggled, Transformation, Window, WindowTextSystem, div,
+    percentage, prelude::*, px, rgba, svg,
 };
 
 use super::design::{
@@ -26,6 +22,7 @@ pub enum Tone {
 
 pub use super::icons::IconRole;
 use super::icons::SPINNER_PATH;
+pub use super::tooltip::{apply_help_tooltips, with_help_tooltip, with_tooltip};
 
 pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -1115,124 +1112,6 @@ pub fn warning_indicator(role: TextRole, palette: Palette, window: &Window) -> D
                 .top(-text_center_offset(role, window))
                 .text_color(rgba(palette.status_pending)),
         )
-}
-
-// Keep GPUI's native hover delay and dismissal. Its tooltip API places views at the
-// pointer, so the view itself uses a window-space anchor measured during prepaint.
-struct TooltipContent {
-    bounds: Option<Bounds<Pixels>>,
-    text: String,
-    palette: Palette,
-}
-
-type TooltipState = Rc<RefCell<TooltipContent>>;
-
-thread_local! {
-    static HELP_TOOLTIPS: Cell<app_core::settings::HelpTooltips> = const { Cell::new(app_core::settings::HelpTooltips::Default) };
-}
-
-pub fn apply_help_tooltips(preference: app_core::settings::HelpTooltips) {
-    HELP_TOOLTIPS.set(preference);
-}
-
-/// Opt in only for nonessential help. The ordinary tooltip path is unaffected
-/// so errors, full paths, truncated text and icon-only action names remain available.
-pub fn with_help_tooltip(
-    trigger: Stateful<Div>,
-    text: impl Into<String>,
-    redundant: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    if HELP_TOOLTIPS.get().show(redundant) {
-        with_tooltip(trigger, text, palette)
-    } else {
-        trigger
-    }
-}
-
-pub fn with_tooltip(
-    trigger: Stateful<Div>,
-    text: impl Into<String>,
-    palette: Palette,
-) -> Stateful<Div> {
-    let text = text.into();
-    let current = Rc::new(RefCell::new(Rc::new(RefCell::new(TooltipContent {
-        bounds: None,
-        text: text.clone(),
-        palette,
-    }))));
-    trigger
-        .relative()
-        .child(
-            canvas(
-                {
-                    let current = Rc::clone(&current);
-                    move |bounds, window, _| {
-                        // The trigger's element state survives relayout and updates the
-                        // content of a tooltip that is already visible.
-                        let state = window.with_global_id("tooltip-anchor".into(), |id, window| {
-                            window.with_element_state(id, |state: Option<TooltipState>, _| {
-                                let content = TooltipContent {
-                                    bounds: Some(bounds),
-                                    text,
-                                    palette,
-                                };
-                                let state = if let Some(state) = state {
-                                    *state.borrow_mut() = content;
-                                    state
-                                } else {
-                                    Rc::new(RefCell::new(content))
-                                };
-                                (Rc::clone(&state), state)
-                            })
-                        });
-                        *current.borrow_mut() = state;
-                    }
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left_0()
-            .right_0(),
-        )
-        .tooltip(move |_, cx| cx.new(|_| Tooltip(Rc::clone(&current.borrow()))).into())
-}
-
-struct Tooltip(TooltipState);
-
-impl gpui::Render for Tooltip {
-    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let content = self.0.borrow();
-        let gutter = ui_px(M.compact);
-        let surface = div()
-            .max_w(ui_px(340.).min((window.viewport_size().width - gutter * 2.).max(px(0.))))
-            .p(ui_px(M.compact))
-            .rounded(radius_px())
-            .bg(rgba(content.palette.popover))
-            .border(ui_px(M.rule))
-            .border_color(rgba(content.palette.border()))
-            .child(
-                TextRole::Secondary
-                    .apply(div())
-                    .text_color(rgba(content.palette.foreground))
-                    .whitespace_normal()
-                    .child(content.text.clone()),
-            );
-        // Fit the padded footprint, not the painted border. GPUI may clamp the
-        // footprint to the window edge; the transparent gutter stays inside it.
-        let surface = div().p(gutter).child(surface);
-        if let Some(bounds) = content.bounds {
-            anchored()
-                .anchor(Anchor::TopCenter)
-                .attach(bounds, Anchor::BottomCenter)
-                .child(surface)
-                .into_any_element()
-        } else {
-            surface.into_any_element()
-        }
-    }
 }
 
 /// Focus and presentation for a two-action modal confirmation. The caller owns

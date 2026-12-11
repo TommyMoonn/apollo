@@ -997,6 +997,7 @@ pub struct MotionPolicy {
     pub surface_ms: u64,
     pub detail_ms: u64,
     pub hover_ms: u64,
+    pub tooltip_ms: u64,
     pub spinner_ms: u64,
 }
 
@@ -1006,6 +1007,7 @@ impl MotionPolicy {
             surface_ms: motion_ms(SURFACE_MOTION_MS, 600, speed, reduced_motion),
             detail_ms: motion_ms(DETAIL_MOTION_MS, 360, speed, reduced_motion),
             hover_ms: motion_ms(HOVER_MOTION_MS, 300, speed, reduced_motion),
+            tooltip_ms: motion_ms(125, 250, speed, reduced_motion),
             spinner_ms: motion_ms(SPINNER_CYCLE_MS, 2700, speed, reduced_motion),
         }
     }
@@ -1210,9 +1212,10 @@ mod tests {
                 default.surface_ms,
                 default.detail_ms,
                 default.hover_ms,
+                default.tooltip_ms,
                 default.spinner_ms
             ),
-            (300, 180, 85, 900)
+            (300, 180, 85, 125, 900)
         );
         let fast = MotionPolicy::resolve(200, false);
         assert_eq!(
@@ -1220,9 +1223,10 @@ mod tests {
                 fast.surface_ms,
                 fast.detail_ms,
                 fast.hover_ms,
+                fast.tooltip_ms,
                 fast.spinner_ms
             ),
-            (150, 90, 43, 450)
+            (150, 90, 43, 63, 450)
         );
         let slow = MotionPolicy::resolve(50, false);
         assert_eq!(
@@ -1230,9 +1234,10 @@ mod tests {
                 slow.surface_ms,
                 slow.detail_ms,
                 slow.hover_ms,
+                slow.tooltip_ms,
                 slow.spinner_ms
             ),
-            (600, 360, 170, 1800)
+            (600, 360, 170, 250, 1800)
         );
         let capped = MotionPolicy::resolve(1, false);
         assert_eq!(
@@ -1240,9 +1245,10 @@ mod tests {
                 capped.surface_ms,
                 capped.detail_ms,
                 capped.hover_ms,
+                capped.tooltip_ms,
                 capped.spinner_ms
             ),
-            (600, 360, 300, 2700)
+            (600, 360, 300, 250, 2700)
         );
     }
 
@@ -1255,9 +1261,10 @@ mod tests {
                 disabled.surface_ms,
                 disabled.detail_ms,
                 disabled.hover_ms,
+                disabled.tooltip_ms,
                 disabled.spinner_ms
             ),
-            (0, 0, 0, 0)
+            (0, 0, 0, 0, 0)
         );
         apply_motion(200, true);
         assert_eq!(effective_motion(), disabled);
