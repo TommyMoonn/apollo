@@ -54,23 +54,23 @@ test-scripts:
 [group("verification")]
 verify: fmt-check lint test build check-release test-scripts
 
-# Export repo or workspace; optional --project and --output.
+# Export the current workspace; optional --project and --output.
 [group("workspace")]
 [positional-arguments]
 [script("pwsh", "-NoProfile", "-File")]
 [extension(".ps1")]
-zip mode *flags:
+zip *flags:
     $ErrorActionPreference = 'Stop'
-    & ./scripts/zip-project.ps1 --mode @args
+    & ./scripts/zip-project.ps1 --mode workspace @args
 
-# Package a named change set; optional --tracked-only.
+# Export committed source; optional --project and --output.
 [group("workspace")]
 [positional-arguments]
 [script("pwsh", "-NoProfile", "-File")]
 [extension(".ps1")]
-package name="changes" *flags:
+zip-repo *flags:
     $ErrorActionPreference = 'Stop'
-    & ./scripts/package-changes.ps1 --name @args
+    & ./scripts/zip-project.ps1 --mode repo @args
 
 # Apply a changed-files ZIP; optional --zip and --dry-run.
 [group("workspace")]
@@ -80,6 +80,24 @@ package name="changes" *flags:
 apply *flags:
     $ErrorActionPreference = 'Stop'
     & ./scripts/apply-changes.ps1 @args
+
+# Review the working tree and check whitespace with Git.
+[group("workspace")]
+review:
+    git status --short --untracked-files=all
+    git --no-pager diff --stat HEAD
+    git diff --check HEAD
+    git diff --cached --check
+    git diff --check
+
+# Package a named change set; optional --tracked-only.
+[group("workspace")]
+[positional-arguments]
+[script("pwsh", "-NoProfile", "-File")]
+[extension(".ps1")]
+package name="changes" *flags:
+    $ErrorActionPreference = 'Stop'
+    & ./scripts/package-changes.ps1 --name @args
 
 # Restore an import backup; optional --backup and --dry-run.
 [group("workspace")]

@@ -26,12 +26,12 @@ For installed and portable artifact checks, see [Testing](../docs/TESTING.md#win
 ### Repository and workspace exports
 
 ```powershell
-just zip repo
-just zip workspace
-just zip workspace --output 'C:/Exports/apollo workspace.zip'
+just zip
+just zip-repo
+just zip --output 'C:/Exports/apollo workspace.zip'
 ```
 
-The equivalent direct command is `pwsh -NoProfile -File scripts/zip-project.ps1 --mode repo` (or `--mode workspace`). `--mode` is required. Both commands accept `-p` / `--project` to select a different project root and `-o` / `--output` to select an external ZIP. Existing archives, non-ZIP destinations, and paths inside the project are refused.
+`just zip` exports the workspace; `just zip-repo` exports committed source. The equivalent direct script command is `pwsh -NoProfile -File scripts/zip-project.ps1 --mode workspace` (or `--mode repo`). `--mode` is required when calling the script directly. Both recipes accept `-p` / `--project` to select a different project root and `-o` / `--output` to select an external ZIP. Existing archives, non-ZIP destinations, and paths inside the project are refused.
 
 - `repo` exports a committed Git revision, excluding dirty, untracked and ignored work. It refuses committed local planning or project records. Default: `apollo-repo(yyMMddHHmm).zip`.
 - `workspace` exports current files using `.zipignore`, including eligible local records; no Git commit is required. Default: `apollo-workspace(yyMMddHHmm).zip`.
@@ -44,19 +44,11 @@ Local `.plans/` (including legacy `.planning/`), `.project/` and skills remain e
 
 ### Review the working tree
 
-Use Git directly from the repository root:
-
-```powershell
-git status --short --untracked-files=all
-git diff --stat HEAD
-git diff --check HEAD
-git diff --cached --check
-git diff --check
-```
+Run `just review` from the repository root. The recipe calls Git directly to show status and the diff summary, then checks whitespace against HEAD and in the index and working tree separately.
 
 Status includes untracked paths and separate index/worktree states. The HEAD diff shows the tracked exportable delta; the separate whitespace checks also catch staged changes reversed in the worktree. Inspect untracked content separately before packaging. For another checkout, use `git -C <path>`.
 
-The former custom review command was advisory, not a packaging or release gate.
+Review is advisory, not a packaging or release gate. No separate review script is required.
 
 ### Package changed files
 

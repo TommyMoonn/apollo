@@ -31,7 +31,7 @@ C01.8: Run `cargo test --locked -p core --all-targets`, `cargo test --locked -p 
 
 Unit tests live alongside the Rust implementation. Probe and operation integration tests live under `crates/media/tests/`. The distribution harness `bundled_media_tools` lives under `crates/core/tests/` because it also exercises the scheduler. Shared probe and synthetic media inventory fixtures and PowerShell tooling remain under root `tests/`.
 
-C01.6 workspace acceptance: run `cargo metadata --locked --no-deps --format-version 1`, `just verify` and `just build-release` on Windows, then `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1 -NativeArtifacts`. The release fixture checks the actual workspace metadata against a historical root-package commit without remote writes and inspects the built PE version, GUI subsystem and embedded icon group. Run `just zip repo` and `just zip workspace` to check member sources and shared root fixtures are included and root `target/` is excluded.
+C01.6 workspace acceptance: run `cargo metadata --locked --no-deps --format-version 1`, `just verify` and `just build-release` on Windows, then `pwsh -NoProfile -File tests/scripts/ReleasePolicy.Tests.ps1 -NativeArtifacts`. The release fixture checks the actual workspace metadata against a historical root-package commit without remote writes and inspects the built PE version, GUI subsystem and embedded icon group. Run `just zip-repo` and `just zip` to check member sources and shared root fixtures are included and root `target/` is excluded.
 
 | Test target | Coverage |
 | --- | --- |

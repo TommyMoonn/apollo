@@ -108,13 +108,11 @@ The separate `Coverage diagnostics` workflow runs only by manual dispatch from G
 ## Workspace commands
 
 ```powershell
-just zip repo
-just zip workspace
-git status --short --untracked-files=all
-git diff --stat HEAD
-git diff --check HEAD
-just package my-task --tracked-only
+just zip
+just zip-repo
 just apply --zip 'C:/Downloads/apollo-task-changed-files.zip' --dry-run
+just review
+just package my-task --tracked-only
 just restore --backup 'C:/Backups/apollo import' --dry-run
 just clean --dry-run
 ```

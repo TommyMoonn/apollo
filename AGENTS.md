@@ -56,5 +56,4 @@ Update documentation when a supported workflow or architectural contract changes
 ## Workspace and handoff
 
 - `.plans/` holds local plans and evidence, `.project/` holds local references, `.scratch/` holds experiments, and `.agent-work/` holds owner-managed tooling. Leave plans, skills and offline tooling unchanged unless explicitly requested.
-- Use `just zip repo` or `just zip workspace` for exports and `just package` for changed-file handoffs. Package only task-owned changes at repository-relative paths; exclude local records, dependencies and generated files. Identify deletions explicitly.
 - Review the final diff and report verification results and limitations. Commit, push or open a PR only when authorized. Use concise Conventional Commit subjects.
