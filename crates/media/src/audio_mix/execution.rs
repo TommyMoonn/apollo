@@ -181,6 +181,7 @@ mod tests {
             audio_streams: vec![
                 AudioStream {
                     stream_index: 1,
+                    duration: None,
                     codec: Some("aac".to_owned()),
                     channels: Some(2),
                     channel_layout: Some("stereo".to_owned()),
@@ -189,6 +190,7 @@ mod tests {
                 },
                 AudioStream {
                     stream_index: 3,
+                    duration: None,
                     codec: Some("aac".to_owned()),
                     channels: Some(1),
                     channel_layout: Some("mono".to_owned()),

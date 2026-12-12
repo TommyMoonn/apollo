@@ -37,6 +37,7 @@ fn media(path: PathBuf) -> MediaFile {
         audio_streams: vec![
             AudioStream {
                 stream_index: 1,
+                duration: None,
                 codec: Some("aac".to_owned()),
                 channels: Some(2),
                 channel_layout: Some("stereo".to_owned()),
@@ -45,6 +46,7 @@ fn media(path: PathBuf) -> MediaFile {
             },
             AudioStream {
                 stream_index: 3,
+                duration: None,
                 codec: Some("aac".to_owned()),
                 channels: Some(1),
                 channel_layout: Some("mono".to_owned()),
@@ -53,6 +55,7 @@ fn media(path: PathBuf) -> MediaFile {
             },
             AudioStream {
                 stream_index: 7,
+                duration: None,
                 codec: Some("opus".to_owned()),
                 channels: Some(2),
                 channel_layout: Some("stereo".to_owned()),
@@ -446,6 +449,7 @@ fn mixing_preserves_stream_identity_gain_and_channel_policy() {
     for (index, channels, layout) in [(9, 1, "mono"), (11, 2, "stereo")] {
         media.audio_streams.push(AudioStream {
             stream_index: index,
+            duration: None,
             codec: Some("aac".into()),
             channels: Some(channels),
             channel_layout: Some(layout.into()),

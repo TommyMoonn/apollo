@@ -1,3 +1,5 @@
+use super::progress::{MediaProgress, MediaProgressParser};
+
 use std::{
     ffi::{OsStr, OsString},
     fmt, io,
@@ -190,7 +192,7 @@ pub struct MediaProcess {
     diagnostics: Arc<Mutex<BoundedDiagnostic>>,
     stdout_rx: Receiver<String>,
     stderr_rx: Receiver<String>,
-    progress_rx: Receiver<String>,
+    progress: Arc<Mutex<Option<MediaProgress>>>,
 }
 
 impl MediaProcess {
@@ -212,7 +214,8 @@ impl MediaProcess {
 
         let (stdout_tx, stdout_rx) = sync_channel(OUTPUT_CHANNEL_CAPACITY);
         let (stderr_tx, stderr_rx) = sync_channel(OUTPUT_CHANNEL_CAPACITY);
-        let (progress_tx, progress_rx) = sync_channel(OUTPUT_CHANNEL_CAPACITY);
+        let progress = Arc::new(Mutex::new(None));
+        let worker_progress = Arc::clone(&progress);
         let (startup_tx, startup_rx) = sync_channel(1);
 
         let worker_lifecycle = Arc::clone(&lifecycle);
@@ -230,7 +233,7 @@ impl MediaProcess {
                     WorkerChannels {
                         stdout_tx,
                         stderr_tx,
-                        progress_tx,
+                        progress: worker_progress,
                         startup_tx,
                     },
                 );
@@ -245,7 +248,7 @@ impl MediaProcess {
                 diagnostics,
                 stdout_rx,
                 stderr_rx,
-                progress_rx,
+                progress,
             }),
             failure => {
                 let _ = worker.join();
@@ -283,8 +286,8 @@ impl MediaProcess {
         &self.stderr_rx
     }
 
-    pub fn progress_channel(&self) -> &Receiver<String> {
-        &self.progress_rx
+    pub fn take_progress(&self) -> Option<MediaProgress> {
+        lock_unpoisoned(&self.progress).take()
     }
 
     pub fn diagnostic_stderr(&self) -> String {
@@ -485,7 +488,7 @@ impl BoundedDiagnostic {
 struct WorkerChannels {
     stdout_tx: SyncSender<String>,
     stderr_tx: SyncSender<String>,
-    progress_tx: SyncSender<String>,
+    progress: Arc<Mutex<Option<MediaProgress>>>,
     startup_tx: SyncSender<Result<(), MediaProcessStartError>>,
 }
 
@@ -500,7 +503,7 @@ fn run_worker(
     let WorkerChannels {
         stdout_tx,
         stderr_tx,
-        progress_tx,
+        progress,
         startup_tx,
     } = channels;
     let mut child = match spawn_child(&command) {
@@ -523,10 +526,9 @@ fn run_worker(
         .expect("stderr is piped by media process owner");
 
     let stdout_progress = (command.progress_source == ProcessProgressSource::Stdout)
-        .then(|| (progress_tx.clone(), wake.clone()));
+        .then(|| ProgressReader::new(Arc::clone(&progress), wake.clone()));
     let stderr_progress = (command.progress_source == ProcessProgressSource::Stderr)
-        .then(|| (progress_tx.clone(), wake.clone()));
-    drop(progress_tx);
+        .then(|| ProgressReader::new(Arc::clone(&progress), wake.clone()));
 
     let stdout_capture = (command.captured_stdout_limit > 0).then_some(captured_stdout);
     let stdout_reader =
@@ -607,7 +609,7 @@ fn spawn_stream_reader<R>(
     name: &str,
     stream: R,
     output_tx: SyncSender<String>,
-    progress: Option<(SyncSender<String>, MediaProcessWake)>,
+    progress: Option<ProgressReader>,
     diagnostics: Option<Arc<Mutex<BoundedDiagnostic>>>,
 ) -> io::Result<JoinHandle<io::Result<()>>>
 where
@@ -629,7 +631,7 @@ fn reader_error(reader: JoinHandle<io::Result<()>>) -> Option<io::ErrorKind> {
 fn read_stream<R: Read>(
     mut stream: R,
     output_tx: SyncSender<String>,
-    progress: Option<(SyncSender<String>, MediaProcessWake)>,
+    mut progress: Option<ProgressReader>,
     diagnostics: Option<Arc<Mutex<BoundedDiagnostic>>>,
 ) -> io::Result<()> {
     let mut chunk = [0_u8; STREAM_READ_CHUNK_BYTES];
@@ -639,7 +641,7 @@ fn read_stream<R: Read>(
     loop {
         match stream.read(&mut chunk) {
             Ok(0) => {
-                emit_stream_eof(&mut line, &output_tx, progress.as_ref());
+                emit_stream_eof(&mut line, &output_tx);
                 return Ok(());
             }
             Ok(read) => {
@@ -648,13 +650,7 @@ fn read_stream<R: Read>(
                     lock_unpoisoned(diagnostics).push(bytes);
                 }
 
-                consume_stream_bytes(
-                    bytes,
-                    &mut line,
-                    &mut fragmented,
-                    &output_tx,
-                    progress.as_ref(),
-                );
+                consume_stream_bytes(bytes, &mut line, &mut fragmented, &output_tx, &mut progress);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -667,7 +663,7 @@ fn consume_stream_bytes(
     line: &mut Vec<u8>,
     fragmented: &mut bool,
     output_tx: &SyncSender<String>,
-    progress: Option<&(SyncSender<String>, MediaProcessWake)>,
+    progress: &mut Option<ProgressReader>,
 ) {
     while let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') {
         append_stream_fragment(&bytes[..newline], line, fragmented, output_tx, progress);
@@ -683,11 +679,14 @@ fn append_stream_fragment(
     line: &mut Vec<u8>,
     fragmented: &mut bool,
     output_tx: &SyncSender<String>,
-    progress: Option<&(SyncSender<String>, MediaProcessWake)>,
+    progress: &mut Option<ProgressReader>,
 ) {
     while !bytes.is_empty() {
         if line.len() == LIVE_OUTPUT_MESSAGE_LIMIT_BYTES {
-            emit_stream_message(line, output_tx, progress);
+            emit_stream_message(line, output_tx);
+            if let Some(reader) = progress.as_mut() {
+                reader.parser.invalidate_report();
+            }
             line.clear();
             *fragmented = true;
         }
@@ -703,44 +702,63 @@ fn emit_stream_line(
     line: &mut Vec<u8>,
     fragmented: &mut bool,
     output_tx: &SyncSender<String>,
-    progress: Option<&(SyncSender<String>, MediaProcessWake)>,
+    progress: &mut Option<ProgressReader>,
 ) {
     if line.last() == Some(&b'\r') {
         line.pop();
     }
 
     if !line.is_empty() || !*fragmented {
-        emit_stream_message(line, output_tx, progress);
+        if !*fragmented && let Some(reader) = progress.as_mut() {
+            reader.push_line(line);
+        }
+        emit_stream_message(line, output_tx);
     }
 
     line.clear();
     *fragmented = false;
 }
 
-fn emit_stream_eof(
-    line: &mut Vec<u8>,
-    output_tx: &SyncSender<String>,
-    progress: Option<&(SyncSender<String>, MediaProcessWake)>,
-) {
+fn emit_stream_eof(line: &mut Vec<u8>, output_tx: &SyncSender<String>) {
     if !line.is_empty() {
-        emit_stream_message(line, output_tx, progress);
+        emit_stream_message(line, output_tx);
         line.clear();
     }
 }
 
-fn emit_stream_message(
-    bytes: &[u8],
-    output_tx: &SyncSender<String>,
-    progress: Option<&(SyncSender<String>, MediaProcessWake)>,
-) {
+fn emit_stream_message(bytes: &[u8], output_tx: &SyncSender<String>) {
     let text = String::from_utf8_lossy(bytes).into_owned();
-    if let Some((progress_tx, wake)) = progress {
-        let _ = try_send_bounded(output_tx, text.clone());
-        if try_send_bounded(progress_tx, text) {
-            wake.notify(MediaProcessEvent::Progress);
+    let _ = try_send_bounded(output_tx, text);
+}
+
+struct ProgressReader {
+    parser: MediaProgressParser,
+    latest: Arc<Mutex<Option<MediaProgress>>>,
+    wake: MediaProcessWake,
+}
+
+impl ProgressReader {
+    fn new(latest: Arc<Mutex<Option<MediaProgress>>>, wake: MediaProcessWake) -> Self {
+        Self {
+            parser: MediaProgressParser::new(None),
+            latest,
+            wake,
         }
-    } else {
-        let _ = try_send_bounded(output_tx, text);
+    }
+
+    fn push_line(&mut self, bytes: &[u8]) {
+        let Ok(line) = std::str::from_utf8(bytes) else {
+            self.parser.invalidate_report();
+            return;
+        };
+        if let Some(report) = self.parser.push_line(line) {
+            // Publish before waking. At most one unread report and one outstanding
+            // progress notification; terminal notifications are independent.
+            let was_empty = lock_unpoisoned(&self.latest).replace(report).is_none();
+            if was_empty {
+                self.wake.notify(MediaProcessEvent::Progress);
+            }
+        }
     }
 }
 
@@ -772,8 +790,8 @@ mod tests {
     use super::{
         BoundedDiagnostic, LIVE_OUTPUT_MESSAGE_LIMIT_BYTES, MediaProcess, MediaProcessCommand,
         MediaProcessEvent, MediaProcessFailure, MediaProcessStartError, MediaProcessState,
-        MediaProcessWake, ProcessProgressSource, STREAM_READ_CHUNK_BYTES, lock_unpoisoned,
-        read_stream,
+        MediaProcessWake, ProcessProgressSource, ProgressReader, STREAM_READ_CHUNK_BYTES,
+        lock_unpoisoned, read_stream,
     };
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -781,13 +799,19 @@ mod tests {
     #[test]
     fn successful_process_completes_and_exposes_stdout_and_progress() {
         let process = MediaProcess::start(
-            shell_command(success_script()).progress_source(ProcessProgressSource::Stdout),
+            shell_command(progress_script(false)).progress_source(ProcessProgressSource::Stdout),
         )
         .expect("helper process should start");
 
         assert_eq!(wait_for_process(&process), MediaProcessState::Completed);
-        assert_eq!(drain(process.stdout_channel()), ["stdout-line"]);
-        assert_eq!(drain(process.progress_channel()), ["stdout-line"]);
+        assert_eq!(
+            drain(process.stdout_channel()),
+            ["out_time_us=1000000", "progress=end"]
+        );
+        assert_eq!(
+            process.take_progress().unwrap().processed,
+            Some(Duration::from_secs(1))
+        );
         assert!(drain(process.stderr_channel()).is_empty());
         assert!(process.captured_stdout_bytes().is_empty());
     }
@@ -811,7 +835,7 @@ mod tests {
             let _ = event_tx.send(event);
         });
         let process = MediaProcess::start_with_wake(
-            shell_command(success_script()).progress_source(ProcessProgressSource::Stdout),
+            shell_command(progress_script(false)).progress_source(ProcessProgressSource::Stdout),
             wake,
         )
         .expect("helper process should start");
@@ -885,12 +909,15 @@ mod tests {
         let diagnostics = Arc::new(Mutex::new(BoundedDiagnostic::new(64)));
         let reader = TrackingRead::new(PAYLOAD_BYTES, Arc::clone(&max_read_request));
         let (stderr_tx, stderr_rx) = sync_channel(OUTPUT_CHANNEL_CAPACITY_FOR_TEST);
-        let (progress_tx, progress_rx) = sync_channel(OUTPUT_CHANNEL_CAPACITY_FOR_TEST);
+        let latest = Arc::new(Mutex::new(None));
 
         read_stream(
             reader,
             stderr_tx,
-            Some((progress_tx, MediaProcessWake::default())),
+            Some(ProgressReader::new(
+                Arc::clone(&latest),
+                MediaProcessWake::default(),
+            )),
             Some(Arc::clone(&diagnostics)),
         )
         .unwrap();
@@ -905,17 +932,67 @@ mod tests {
                 .all(|message| message.len() <= LIVE_OUTPUT_MESSAGE_LIMIT_BYTES)
         );
 
-        let progress_messages = drain(&progress_rx);
-        assert!(!progress_messages.is_empty());
-        assert!(
-            progress_messages
-                .iter()
-                .all(|message| message.len() <= LIVE_OUTPUT_MESSAGE_LIMIT_BYTES)
-        );
+        assert!(lock_unpoisoned(&latest).is_none());
 
         let diagnostic = lock_unpoisoned(&diagnostics).as_lossy_string();
         assert_eq!(diagnostic.len(), 64);
         assert!(diagnostic.ends_with("TAIL-MARKER"));
+    }
+
+    #[test]
+    fn latest_complete_report_survives_backpressure_and_truncated_tail() {
+        let latest = Arc::new(Mutex::new(None));
+        let (output_tx, output_rx) = sync_channel(1);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&wakes);
+        let wake = MediaProcessWake::new(move |event| {
+            assert_eq!(event, MediaProcessEvent::Progress);
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut input = String::new();
+        for frame in 1..=1000 {
+            input.push_str(&format!(
+                "frame={frame}\nout_time_us={}\nprogress=continue\n",
+                frame * 1000
+            ));
+        }
+        // A partial report, even with an unterminated marker, must not be accepted.
+        input.push_str("frame=9999\nout_time_us=99999999\nprogress=end");
+        read_stream(
+            input.as_bytes(),
+            output_tx,
+            Some(ProgressReader::new(Arc::clone(&latest), wake)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(drain(&output_rx), ["frame=1"]);
+        let report = lock_unpoisoned(&latest).take().unwrap();
+        assert_eq!(report.frame, Some(1000));
+        assert_eq!(report.processed, Some(Duration::from_secs(1)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn oversized_line_cannot_publish_a_partial_report() {
+        let latest = Arc::new(Mutex::new(None));
+        let (output_tx, _) = sync_channel(1);
+        let mut input = String::from("out_time_us=9000000\n");
+        input.push_str(&"x".repeat(LIVE_OUTPUT_MESSAGE_LIMIT_BYTES + 1));
+        input.push_str("\nprogress=continue\nout_time_us=1000000\nprogress=end\n");
+        read_stream(
+            input.as_bytes(),
+            output_tx,
+            Some(ProgressReader::new(
+                Arc::clone(&latest),
+                MediaProcessWake::default(),
+            )),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            lock_unpoisoned(&latest).take().unwrap().processed,
+            Some(Duration::from_secs(1))
+        );
     }
 
     #[test]
@@ -928,7 +1005,7 @@ mod tests {
             }
         });
         let process = MediaProcess::start_with_wake(
-            shell_command(success_script()).progress_source(ProcessProgressSource::Stdout),
+            shell_command(progress_script(false)).progress_source(ProcessProgressSource::Stdout),
             wake,
         )
         .unwrap();
@@ -972,12 +1049,12 @@ mod tests {
     fn child_exit_claim_during_reader_drain_rejects_cancellation() {
         for (script, expected, progress_source) in [
             (
-                success_script(),
+                progress_script(false),
                 MediaProcessState::Completed,
                 ProcessProgressSource::Stdout,
             ),
             (
-                failure_script(),
+                progress_script(true),
                 MediaProcessState::Failed(MediaProcessFailure::Exit(Some(7))),
                 ProcessProgressSource::Stderr,
             ),
@@ -1090,6 +1167,25 @@ mod tests {
         #[cfg(not(windows))]
         {
             "printf 'stdout-line\\n'".to_owned()
+        }
+    }
+
+    fn progress_script(fail: bool) -> String {
+        #[cfg(windows)]
+        {
+            if fail {
+                "1>&2 echo out_time_us=1000000&1>&2 echo progress=end&exit /b 7".to_owned()
+            } else {
+                "echo out_time_us=1000000&echo progress=end".to_owned()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if fail {
+                "printf 'out_time_us=1000000\\nprogress=end\\n' >&2; exit 7".to_owned()
+            } else {
+                "printf 'out_time_us=1000000\\nprogress=end\\n'".to_owned()
+            }
         }
     }
 

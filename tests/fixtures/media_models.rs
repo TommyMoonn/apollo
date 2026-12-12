@@ -21,6 +21,7 @@ pub(crate) mod audio_mix {
             audio_streams: vec![
                 AudioStream {
                     stream_index: 1,
+                    duration: None,
                     codec: Some("aac".to_owned()),
                     channels: Some(2),
                     channel_layout: Some("stereo".to_owned()),
@@ -29,6 +30,7 @@ pub(crate) mod audio_mix {
                 },
                 AudioStream {
                     stream_index: 4,
+                    duration: None,
                     codec: Some("aac".to_owned()),
                     channels: Some(1),
                     channel_layout: Some("mono".to_owned()),
@@ -37,6 +39,7 @@ pub(crate) mod audio_mix {
                 },
                 AudioStream {
                     stream_index: 9,
+                    duration: None,
                     codec: Some("opus".to_owned()),
                     channels: Some(2),
                     channel_layout: None,
@@ -76,6 +79,7 @@ pub(crate) mod audio_extract {
             audio_streams: vec![
                 AudioStream {
                     stream_index: 3,
+                    duration: None,
                     codec: Some("aac".into()),
                     channels: Some(2),
                     channel_layout: Some("stereo".into()),
@@ -84,6 +88,7 @@ pub(crate) mod audio_extract {
                 },
                 AudioStream {
                     stream_index: 7,
+                    duration: None,
                     codec: Some("opus".into()),
                     channels: Some(2),
                     channel_layout: Some("stereo".into()),

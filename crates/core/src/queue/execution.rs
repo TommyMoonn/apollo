@@ -2612,6 +2612,54 @@ mod tests {
     }
 
     #[test]
+    fn apparent_completion_does_not_publish_failed_job_or_leak_progress_to_next_job() {
+        let directory = TestDirectory::new("progress-settlement");
+        let (identity, media) = media(&directory, "source.mkv");
+        let first_output = directory.path().join("first.mkv");
+        let second_output = directory.path().join("second.mkv");
+        let mut queue = MediaQueue::new();
+        queue
+            .enqueue(&identity, &media, remux(&media, first_output.clone()))
+            .unwrap();
+        queue
+            .enqueue(&identity, &media, remux(&media, second_output.clone()))
+            .unwrap();
+        let first = FakeProcessControl::running();
+        let second = FakeProcessControl::running();
+        let mut processes = [first.clone(), second.clone()].into_iter();
+        let mut launcher = |_, _| Ok(processes.next().unwrap());
+        let tools = tools(&directory);
+        assert!(queue.start_with_launcher(&tools, true, &mut launcher));
+        first.set_progress(10);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(queue.active_progress().unwrap().fraction, Some(1.0));
+        assert!(matches!(
+            queue.jobs()[0].state(),
+            QueueJobState::Running { .. }
+        ));
+        fs::write(queue.temporary_output_path().unwrap(), b"partial").unwrap();
+        first.set_state(MediaProcessState::Failed(
+            ::media::media::process::MediaProcessFailure::Exit(Some(7)),
+        ));
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert!(matches!(queue.jobs()[0].state(), QueueJobState::Failed(_)));
+        assert!(!first_output.exists());
+        assert!(queue.active_progress().is_none());
+        second.set_progress(2);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(queue.active_progress().unwrap().fraction, Some(0.2));
+        fs::write(queue.temporary_output_path().unwrap(), b"complete").unwrap();
+        second.set_state(MediaProcessState::Completed);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert!(matches!(
+            queue.jobs()[1].state(),
+            QueueJobState::Completed { .. }
+        ));
+        assert_eq!(fs::read(second_output).unwrap(), b"complete");
+        assert!(queue.active_progress().is_none());
+    }
+
+    #[test]
     fn real_child_cancellation_settles_staged_output_without_touching_existing_file() {
         use std::time::Duration;
         let directory = TestDirectory::new("cancel-real-child");
@@ -2627,11 +2675,13 @@ mod tests {
             "/D",
             "/S",
             "/C",
-            "echo ready& for /L %i in (1,1,2147483647) do @rem",
+            "echo out_time_us=1000000&echo progress=continue& for /L %i in (1,1,2147483647) do @rem",
         ]);
         #[cfg(not(windows))]
-        let command =
-            MediaProcessCommand::new("sh").args(["-c", "printf 'ready\\n'; exec sleep 60"]);
+        let command = MediaProcessCommand::new("sh").args([
+            "-c",
+            "printf 'out_time_us=1000000\\nprogress=continue\\n'; exec sleep 60",
+        ]);
         let (sender, receiver) = mpsc::channel();
         let wake = MediaProcessWake::new(move |event| {
             let _ = sender.send(event);

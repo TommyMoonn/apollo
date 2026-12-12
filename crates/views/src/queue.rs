@@ -361,7 +361,9 @@ pub(crate) fn waiting_focus_after(
 /// FFmpeg may report its last timestamp before publication and cleanup settle.
 #[cfg(any(windows, test))]
 pub(crate) fn unsettled_fraction(fraction: Option<f32>) -> Option<f32> {
-    fraction.filter(|value| value.is_finite() && (0.0..1.0).contains(value))
+    fraction
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value.min(0.99))
 }
 
 #[cfg(any(windows, test))]
@@ -378,8 +380,6 @@ impl ActiveFeedback {
             Self::Busy("Cancelling job")
         } else if let Some(fraction) = unsettled_fraction(fraction) {
             Self::Determinate(fraction)
-        } else if fraction.is_some_and(|value| value.is_finite() && value >= 1.) {
-            Self::Busy("Finalizing output")
         } else {
             Self::Busy("Processing")
         }
@@ -756,7 +756,7 @@ mod view {
             + ui_px(M.compact);
         let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
         let active_width = measure_actions(&["Cancel job"])
-            + ["Processing", "Finalizing output", "Cancelling job"]
+            + ["Processing", "Cancelling job"]
                 .into_iter()
                 .map(|label| components::text_width(window.text_system(), TextRole::Status, label))
                 .fold(ui_px(0.), Pixels::max)
@@ -932,7 +932,7 @@ mod view {
                                     ));
                                 if active {
                                     content = content.children(active_progress(
-                                        job, progress, feedback, palette,
+                                        job, progress, feedback, palette, window,
                                     ));
                                 }
                                 if section == Section::Finished {
@@ -1315,6 +1315,7 @@ mod view {
         progress: Option<&MediaProgress>,
         feedback: ActiveFeedback,
         palette: Palette,
+        window: &Window,
     ) -> Option<Stateful<Div>> {
         let timing = progress.and_then(|progress| {
             progress.processed.map(|processed| {
@@ -1354,7 +1355,13 @@ mod view {
                             .child(
                                 TextRole::Status
                                     .apply(div())
+                                    .w(components::text_width(
+                                        window.text_system(),
+                                        TextRole::Status,
+                                        "99%",
+                                    ))
                                     .flex_shrink_0()
+                                    .text_right()
                                     .child(format!("{}%", (fraction * 100.).floor() as u32)),
                             ),
                     )
@@ -1617,7 +1624,7 @@ mod tests {
     }
 
     #[test]
-    fn active_feedback_distinguishes_processing_finalization_and_cancellation() {
+    fn active_feedback_distinguishes_processing_and_cancellation() {
         assert_eq!(
             ActiveFeedback::new(None, false).busy_label(),
             Some("Processing")
@@ -1626,8 +1633,8 @@ mod tests {
         assert_eq!(determinate, ActiveFeedback::Determinate(0.5));
         assert_eq!(determinate.busy_label(), None);
         assert_eq!(
-            ActiveFeedback::new(Some(1.), false).busy_label(),
-            Some("Finalizing output")
+            ActiveFeedback::new(Some(1.), false),
+            ActiveFeedback::Determinate(0.99)
         );
         assert_eq!(
             ActiveFeedback::new(Some(0.5), true).busy_label(),
@@ -1641,11 +1648,13 @@ mod tests {
 
     #[test]
     fn progress_never_claims_completion_before_settlement() {
-        for fraction in [None, Some(f32::NAN), Some(-0.1), Some(1.), Some(1.1)] {
+        for fraction in [None, Some(f32::NAN), Some(-0.1), Some(f32::INFINITY)] {
             assert_eq!(unsettled_fraction(fraction), None);
         }
         assert_eq!(unsettled_fraction(Some(0.)), Some(0.));
-        assert_eq!(unsettled_fraction(Some(0.999)), Some(0.999));
+        for fraction in [0.999, 1., 1.1] {
+            assert_eq!(unsettled_fraction(Some(fraction)), Some(0.99));
+        }
     }
 
     #[test]

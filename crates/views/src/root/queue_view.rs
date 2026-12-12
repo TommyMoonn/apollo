@@ -32,12 +32,14 @@ pub(super) fn queue_progress_state(
         ProgressState::Active {
             label: if cancelling {
                 "Cancelling queue job"
-            } else if fraction.is_some_and(|value| value.is_finite() && value >= 1.) {
-                "Finalizing queue job"
             } else {
                 "Processing queue"
             },
-            fraction: queue::unsettled_fraction(fraction),
+            fraction: if cancelling {
+                None
+            } else {
+                queue::unsettled_fraction(fraction)
+            },
         }
     } else if run_state != app_core::queue::QueueRunState::Stopped {
         ProgressState::Waiting("Waiting to process queue")
@@ -1110,15 +1112,15 @@ mod tests {
                 queue_progress_state(QueueRunState::Stopped, true, true, fraction),
                 ProgressState::Active {
                     label: "Cancelling queue job",
-                    fraction
+                    fraction: None
                 }
             );
         }
         assert_eq!(
             queue_progress_state(QueueRunState::Running, true, false, Some(1.)),
             ProgressState::Active {
-                label: "Finalizing queue job",
-                fraction: None
+                label: "Processing queue",
+                fraction: Some(0.99)
             }
         );
         assert_eq!(

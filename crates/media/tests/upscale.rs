@@ -1372,6 +1372,7 @@ fn media_with_audio_codecs(
         .enumerate()
         .map(|(offset, codec)| AudioStream {
             stream_index: u32::try_from(offset + 1).expect("test stream index should fit u32"),
+            duration: None,
             codec: codec.map(str::to_owned),
             channels: Some(2),
             channel_layout: Some("stereo".to_owned()),

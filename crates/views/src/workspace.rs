@@ -86,6 +86,7 @@ mod tests {
             }],
             audio_streams: vec![AudioStream {
                 stream_index: 1,
+                duration: None,
                 codec: Some("aac".to_owned()),
                 channels: Some(2),
                 channel_layout: Some("stereo".to_owned()),

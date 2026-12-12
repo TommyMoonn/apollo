@@ -49,6 +49,7 @@ pub(crate) fn media(directory: &TestDirectory, file_name: &str) -> (SourceIdenti
             video_streams: Vec::new(),
             audio_streams: vec![AudioStream {
                 stream_index: 1,
+                duration: None,
                 codec: Some("aac".to_owned()),
                 channels: Some(2),
                 channel_layout: Some("stereo".to_owned()),
@@ -111,7 +112,7 @@ pub(crate) fn tools(directory: &TestDirectory) -> MediaTools {
 #[derive(Clone)]
 pub(crate) struct FakeProcessControl {
     state: Arc<Mutex<MediaProcessState>>,
-    progress: Arc<Mutex<Vec<String>>>,
+    progress: Arc<Mutex<Option<::media::media::progress::MediaProgress>>>,
     defer_cancellation: bool,
 }
 
@@ -119,7 +120,7 @@ impl FakeProcessControl {
     pub(crate) fn running() -> Self {
         Self {
             state: Arc::new(Mutex::new(MediaProcessState::Running)),
-            progress: Arc::new(Mutex::new(Vec::new())),
+            progress: Arc::new(Mutex::new(None)),
             defer_cancellation: false,
         }
     }
@@ -129,6 +130,15 @@ impl FakeProcessControl {
             defer_cancellation: true,
             ..Self::running()
         }
+    }
+
+    pub(crate) fn set_progress(&self, seconds: u64) {
+        *self.progress.lock().unwrap() = Some(::media::media::progress::MediaProgress {
+            processed: Some(std::time::Duration::from_secs(seconds)),
+            total: None,
+            fraction: None,
+            frame: None,
+        });
     }
 
     pub(crate) fn set_state(&self, state: MediaProcessState) {
@@ -156,8 +166,8 @@ impl ProcessControl for FakeProcessControl {
         String::new()
     }
 
-    fn drain_progress(&self) -> Vec<String> {
-        std::mem::take(&mut *self.progress.lock().unwrap())
+    fn take_progress(&self) -> Option<::media::media::progress::MediaProgress> {
+        self.progress.lock().unwrap().take()
     }
 }
 

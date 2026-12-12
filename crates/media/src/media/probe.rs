@@ -73,6 +73,7 @@ struct RawStream {
     index: u32,
     codec_type: Option<String>,
     codec_name: Option<String>,
+    duration: Option<String>,
     channels: Option<u32>,
     channel_layout: Option<String>,
     width: Option<u32>,
@@ -200,6 +201,7 @@ fn normalize_probe(path: &Path, raw: RawProbe) -> MediaFile {
                 let tags = stream.tags.unwrap_or_default();
                 audio_streams.push(AudioStream {
                     stream_index: stream.index,
+                    duration: stream.duration.as_deref().and_then(parse_duration),
                     codec,
                     channels: stream.channels,
                     channel_layout: nonempty(stream.channel_layout),

@@ -1267,8 +1267,8 @@ mod tests {
             self.diagnostic.clone()
         }
 
-        fn drain_progress(&self) -> Vec<String> {
-            Vec::new()
+        fn take_progress(&self) -> Option<crate::media::progress::MediaProgress> {
+            None
         }
     }
 

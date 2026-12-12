@@ -13,6 +13,11 @@ pub struct MediaProgressParser {
     total: Option<Duration>,
     processed: Option<Duration>,
     frame: Option<u64>,
+    pending_time: Option<Duration>,
+    pending_legacy_time: Option<Duration>,
+    pending_timestamp: Option<Duration>,
+    pending_frame: Option<u64>,
+    invalid_report: bool,
 }
 
 impl MediaProgressParser {
@@ -21,7 +26,16 @@ impl MediaProgressParser {
             total,
             processed: None,
             frame: None,
+            pending_time: None,
+            pending_legacy_time: None,
+            pending_timestamp: None,
+            pending_frame: None,
+            invalid_report: false,
         }
+    }
+
+    pub(crate) fn invalidate_report(&mut self) {
+        self.invalid_report = true;
     }
 
     pub fn push_line(&mut self, line: &str) -> Option<MediaProgress> {
@@ -30,21 +44,43 @@ impl MediaProgressParser {
         match key {
             "frame" => {
                 if let Some(frame) = parse_nonnegative_u64(value) {
-                    self.frame = Some(frame);
+                    self.pending_frame = Some(frame);
+                }
+            }
+            "out_time_us" => {
+                if let Some(time) = parse_microseconds(value) {
+                    self.pending_time = Some(time);
                 }
             }
             // FFmpeg's historical out_time_ms key is also expressed in microseconds.
-            "out_time_us" | "out_time_ms" => {
-                if let Some(processed) = parse_microseconds(value) {
-                    self.processed = Some(processed);
+            "out_time_ms" => {
+                if let Some(time) = parse_microseconds(value) {
+                    self.pending_legacy_time = Some(time);
                 }
             }
             "out_time" => {
-                if let Some(processed) = parse_timestamp(value) {
-                    self.processed = Some(processed);
+                if let Some(time) = parse_timestamp(value) {
+                    self.pending_timestamp = Some(time);
                 }
             }
-            "progress" if matches!(value, "continue" | "end") => {
+            "progress" => {
+                let time = self
+                    .pending_time
+                    .take()
+                    .or(self.pending_legacy_time.take())
+                    .or(self.pending_timestamp.take());
+                let frame = self.pending_frame.take();
+                let invalid = std::mem::take(&mut self.invalid_report);
+                if invalid || !matches!(value, "continue" | "end") {
+                    return None;
+                }
+                if time.is_none() && frame.is_none() {
+                    return None;
+                }
+                // Output timestamps can regress (e.g. reordered packets). Only commit
+                // complete reports and retain the last accepted high-water marks.
+                self.processed = self.processed.max(time);
+                self.frame = self.frame.max(frame);
                 return Some(self.snapshot());
             }
             _ => {}
@@ -116,7 +152,10 @@ fn parse_fractional_microseconds(value: &str) -> Option<u64> {
     Some(micros)
 }
 
-fn progress_fraction(processed: Option<Duration>, total: Option<Duration>) -> Option<f32> {
+pub(crate) fn progress_fraction(
+    processed: Option<Duration>,
+    total: Option<Duration>,
+) -> Option<f32> {
     let processed = processed?;
     let total = total?;
     if total.is_zero() {
@@ -131,7 +170,6 @@ mod tests {
     use std::time::Duration;
 
     use super::{MediaProgress, MediaProgressParser};
-    use crate::media::process::{MediaProcessFailure, MediaProcessState};
 
     #[test]
     fn parses_normal_time_progress() {
@@ -225,15 +263,39 @@ mod tests {
     }
 
     #[test]
-    fn apparent_hundred_percent_does_not_override_process_failure() {
+    fn complete_reports_use_preferred_time_and_never_regress() {
         let mut parser = MediaProgressParser::new(Some(Duration::from_secs(10)));
+        parser.push_line("out_time_us=5000000");
+        parser.push_line("out_time_ms=6000000");
+        parser.push_line("out_time=00:00:07.000000");
+        assert_eq!(
+            parser.push_line("progress=continue").unwrap().fraction,
+            Some(0.5)
+        );
+        parser.push_line("out_time_us=2000000");
+        assert_eq!(
+            parser.push_line("progress=continue").unwrap().fraction,
+            Some(0.5)
+        );
+        parser.push_line("out_time_us=9000000");
+        assert!(parser.push_line("progress=invalid").is_none());
+        parser.push_line("out_time_us=N/A");
+        assert!(parser.push_line("progress=continue").is_none());
+        parser.push_line("out_time=00:00:06.000000");
+        assert_eq!(
+            parser.push_line("progress=end").unwrap().fraction,
+            Some(0.6)
+        );
+    }
 
-        parser.push_line("out_time_us=10000000");
-        let progress = parser.push_line("progress=end").unwrap();
-        let process_state = MediaProcessState::Failed(MediaProcessFailure::Exit(Some(1)));
-
-        assert_eq!(progress.fraction, Some(1.0));
-        assert!(matches!(process_state, MediaProcessState::Failed(_)));
+    #[test]
+    fn zero_total_and_negative_time_do_not_invent_progress() {
+        let mut parser = MediaProgressParser::new(Some(Duration::ZERO));
+        parser.push_line("out_time_us=-1000");
+        parser.push_line("out_time=-00:00:00.001000");
+        assert!(parser.push_line("progress=continue").is_none());
+        parser.push_line("out_time_us=0");
+        assert_eq!(parser.push_line("progress=end").unwrap().fraction, None);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::{
         MediaProcess, MediaProcessCommand, MediaProcessFailure, MediaProcessStartError,
         MediaProcessState,
     },
-    progress::{MediaProgress, MediaProgressParser},
+    progress::{MediaProgress, progress_fraction},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,8 +99,8 @@ impl MediaExecution {
             return &self.state;
         };
         let process_state = operation.process.state();
+        operation.refresh_progress();
         if process_state == MediaProcessState::Running {
-            operation.refresh_progress();
             return &self.state;
         }
 
@@ -136,7 +136,7 @@ impl MediaExecution {
         self.operation = Some(RunningMediaOperation {
             process: Box::new(process),
             output,
-            progress_parser: MediaProgressParser::new(duration),
+            duration: duration.filter(|duration| !duration.is_zero()),
             progress: None,
         });
         Ok(())
@@ -175,16 +175,16 @@ fn terminal_state(
 struct RunningMediaOperation {
     process: Box<dyn ProcessControl>,
     output: MediaOutput,
-    progress_parser: MediaProgressParser,
+    duration: Option<std::time::Duration>,
     progress: Option<MediaProgress>,
 }
 
 impl RunningMediaOperation {
     fn refresh_progress(&mut self) {
-        for line in self.process.drain_progress() {
-            if let Some(progress) = self.progress_parser.push_line(&line) {
-                self.progress = Some(progress);
-            }
+        if let Some(mut progress) = self.process.take_progress() {
+            progress.total = self.duration;
+            progress.fraction = progress_fraction(progress.processed, self.duration);
+            self.progress = Some(progress);
         }
     }
 }
@@ -202,7 +202,7 @@ pub trait ProcessControl {
     fn state(&self) -> MediaProcessState;
     fn cancel(&self) -> bool;
     fn diagnostic_stderr(&self) -> String;
-    fn drain_progress(&self) -> Vec<String>;
+    fn take_progress(&self) -> Option<MediaProgress>;
     // Simulated processes settle synchronously on cancellation. The real owner joins its worker.
     fn stop_and_wait(&mut self) {
         self.cancel();
@@ -222,8 +222,8 @@ impl ProcessControl for MediaProcess {
         MediaProcess::diagnostic_stderr(self)
     }
 
-    fn drain_progress(&self) -> Vec<String> {
-        self.progress_channel().try_iter().collect()
+    fn take_progress(&self) -> Option<MediaProgress> {
+        MediaProcess::take_progress(self)
     }
 
     fn stop_and_wait(&mut self) {
@@ -239,6 +239,236 @@ mod tests {
         tools::MediaTools,
     };
     use std::{ffi::OsString, fs, sync::mpsc, time::Duration};
+
+    #[test]
+    #[ignore = "requires FFmpeg/FFprobe with libx264 on PATH"]
+    fn real_operations_publish_complete_progress_reports() {
+        use crate::{
+            audio_extract::{
+                execution::prepare_audio_extract_operation,
+                model::{AudioExtractFormat, AudioExtractRequest},
+            },
+            audio_mix::{
+                execution::prepare_audio_mix_operation,
+                model::{
+                    AudioMixRequest, LoudnessNormalization, OutputContainer, SelectedAudioTrack,
+                },
+            },
+            frame_capture::{
+                execution::prepare_frame_capture_operation,
+                model::{FrameCaptureFormat, FrameCaptureRequest, FrameTimestamp},
+            },
+            media::{container::MediaContainer, output::OutputCollisionPolicy, probe::probe_media},
+            remux::{execution::prepare_remux_operation, model::RemuxRequest},
+            upscale::{
+                execution::prepare_upscale_operation,
+                model::{
+                    UpscaleEncoderSettings, UpscaleRequest, UpscaleTarget, VideoCodec,
+                    VideoEncoderSelection,
+                },
+            },
+        };
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tools = MediaTools::new("ffmpeg", "ffprobe");
+        let policy = OutputCollisionPolicy::Exact;
+        for seconds in [2, 12] {
+            let case = dir.path().join(seconds.to_string());
+            fs::create_dir(&case).unwrap();
+            let input = case.join("source.mp4");
+            let video = format!("testsrc2=size=320x180:rate=12:duration={seconds}");
+            let audio = format!("sine=frequency=880:duration={seconds}");
+            let generated = Command::new(&tools.ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-n",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &video,
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &audio,
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "2:a",
+                    "-c:v",
+                    "libx264",
+                    "-threads:v",
+                    "2",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                ])
+                .arg(&input)
+                .output()
+                .unwrap();
+            assert!(
+                generated.status.success(),
+                "{}",
+                String::from_utf8_lossy(&generated.stderr)
+            );
+            let media = probe_media(&tools, &input).unwrap();
+            let original = fs::read(&input).unwrap();
+            let mut encoder_settings = UpscaleEncoderSettings::default();
+            encoder_settings.set_selection(VideoEncoderSelection::Cpu);
+            let operations = [
+                (
+                    "remux",
+                    prepare_remux_operation(
+                        &tools,
+                        &media,
+                        &RemuxRequest {
+                            input: input.clone(),
+                            output: case.join("remux.mkv"),
+                            container: MediaContainer::Matroska,
+                        },
+                        policy,
+                    )
+                    .unwrap(),
+                ),
+                (
+                    "extract",
+                    prepare_audio_extract_operation(
+                        &tools,
+                        &media,
+                        &AudioExtractRequest {
+                            input: input.clone(),
+                            output: case.join("extract.m4a"),
+                            audio_stream_index: media.audio_streams[0].stream_index,
+                            format: AudioExtractFormat::Aac,
+                        },
+                        policy,
+                    )
+                    .unwrap(),
+                ),
+                (
+                    "mix",
+                    prepare_audio_mix_operation(
+                        &tools,
+                        &media,
+                        &AudioMixRequest {
+                            input: input.clone(),
+                            output: case.join("mix.mp4"),
+                            selected_tracks: media
+                                .audio_streams
+                                .iter()
+                                .map(|stream| {
+                                    SelectedAudioTrack::with_default_gain(stream.stream_index)
+                                })
+                                .collect(),
+                            normalization: LoudnessNormalization::Off,
+                            container: OutputContainer::Mp4,
+                        },
+                        policy,
+                    )
+                    .unwrap(),
+                ),
+                (
+                    "upscale",
+                    prepare_upscale_operation(
+                        &tools,
+                        &media,
+                        &UpscaleRequest {
+                            input: input.clone(),
+                            output: case.join("upscale.mp4"),
+                            target: UpscaleTarget::Custom {
+                                max_width: 640,
+                                max_height: 360,
+                            },
+                            codec: VideoCodec::H264,
+                            encoder_settings,
+                            nvenc_capability:
+                                crate::media::tools::VideoEncoderCapability::EncoderNotCompiled,
+                        },
+                        policy,
+                    )
+                    .unwrap(),
+                ),
+                (
+                    "capture",
+                    prepare_frame_capture_operation(
+                        &tools,
+                        &media,
+                        &FrameCaptureRequest {
+                            input: input.clone(),
+                            output: case.join("capture.png"),
+                            position: FrameTimestamp::from_milliseconds(100).into(),
+                            format: FrameCaptureFormat::Png,
+                        },
+                        policy,
+                    )
+                    .unwrap(),
+                ),
+            ];
+
+            for (name, prepared) in operations {
+                let (mut output, command, duration) = prepared.into_parts();
+                let (tx, rx) = mpsc::channel();
+                let process = MediaProcess::start_with_wake(
+                    command,
+                    MediaProcessWake::new(move |event| {
+                        let _ = tx.send(event);
+                    }),
+                )
+                .unwrap();
+                // Deliberately do not consume reports while the child runs.
+                assert_eq!(
+                    rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                    MediaProcessEvent::Progress,
+                    "{name}"
+                );
+                assert_eq!(
+                    rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                    MediaProcessEvent::Terminal,
+                    "{name}"
+                );
+                assert_eq!(
+                    process.state(),
+                    MediaProcessState::Completed,
+                    "{name}: {}",
+                    process.diagnostic_stderr()
+                );
+                let report = process.take_progress().expect("last complete report");
+                if name == "capture" {
+                    assert_eq!(duration, None);
+                    assert_eq!(report.frame, Some(1));
+                } else {
+                    let total = duration.expect("fixture duration");
+                    if name == "extract" {
+                        assert!(total < Duration::from_secs(seconds));
+                    }
+                    assert!(report.processed.unwrap() > Duration::ZERO);
+                    assert!(progress_fraction(report.processed, duration).is_some());
+                }
+                assert!(process.take_progress().is_none());
+                assert!(!output.final_path().exists());
+                let published = output.final_path().to_path_buf();
+                assert_eq!(
+                    output.settle(&process.state()).unwrap(),
+                    MediaOutputDisposition::Published(published.clone())
+                );
+                assert!(fs::metadata(published).unwrap().len() > 0);
+                println!(
+                    "{seconds}s {name}: {:?}, duration={duration:?}, one unread report wake",
+                    report.processed
+                );
+            }
+            assert_eq!(fs::read(input).unwrap(), original);
+        }
+    }
 
     #[test]
     fn dropping_active_file_execution_releases_child_before_staging_cleanup() {
@@ -266,11 +496,17 @@ mod tests {
                 "/D",
                 "/S",
                 "/C",
-                "echo ready& for /L %i in (1,1,2147483647) do @rem",
+                "echo out_time_us=1000000&echo progress=continue& for /L %i in (1,1,2147483647) do @rem",
             ],
         );
         #[cfg(not(windows))]
-        let (program, args) = ("sh", vec!["-c", "printf 'ready\\n'; exec sleep 60"]);
+        let (program, args) = (
+            "sh",
+            vec![
+                "-c",
+                "printf 'out_time_us=1000000\\nprogress=continue\\n'; exec sleep 60",
+            ],
+        );
         let tools = MediaTools::new(program, program);
         let operation = PreparedMediaOperation::new(
             output,

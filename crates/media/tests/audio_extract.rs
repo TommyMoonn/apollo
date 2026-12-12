@@ -50,6 +50,7 @@ fn media() -> MediaFile {
         video_streams: Vec::new(),
         audio_streams: vec![AudioStream {
             stream_index: 7,
+            duration: None,
             codec: Some("opus".to_owned()),
             channels: Some(2),
             channel_layout: Some("stereo".to_owned()),

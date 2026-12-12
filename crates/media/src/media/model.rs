@@ -29,6 +29,7 @@ pub enum StreamKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioStream {
     pub stream_index: u32,
+    pub duration: Option<Duration>,
     pub codec: Option<String>,
     pub channels: Option<u32>,
     pub channel_layout: Option<String>,

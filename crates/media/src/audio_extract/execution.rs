@@ -60,12 +60,21 @@ pub fn prepare_audio_extract_operation(
     validate_audio_extract_request(request, media)
         .map_err(AudioExtractPreparationError::Validation)?;
 
-    let metadata = media
+    let selected = media
         .audio_streams
         .iter()
-        .find(|stream| stream.stream_index == request.audio_stream_index)
-        .map(AudioExtractMetadata::from)
-        .unwrap_or_default();
+        .find(|stream| stream.stream_index == request.audio_stream_index);
+    let metadata = selected.map(AudioExtractMetadata::from).unwrap_or_default();
+    // Container duration may include video or longer, unselected audio tracks.
+    let duration = selected
+        .and_then(|stream| stream.duration)
+        .filter(|duration| !duration.is_zero())
+        .or_else(|| {
+            (media.streams.len() == 1
+                && media.streams[0].stream_index == request.audio_stream_index)
+                .then_some(media.duration)
+                .flatten()
+        });
 
     let output = MediaOutput::prepare_with_policy(&request.output, collision_policy)
         .map_err(AudioExtractPreparationError::Output)?;
@@ -74,6 +83,50 @@ pub fn prepare_audio_extract_operation(
         output,
         tools,
         invocation.args,
-        media.duration,
+        duration,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{audio_extract::model::AudioExtractFormat, media::probe::parse_ffprobe_json};
+    use std::{fs, time::Duration};
+
+    #[test]
+    fn selected_audio_duration_is_used_instead_of_container_duration() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("source.mp4");
+        fs::write(&input, b"source").unwrap();
+        let media = parse_ffprobe_json(
+            &input,
+            br#"{
+            "format": {"duration": "60"},
+            "streams": [
+                {"index": 0, "codec_type": "video", "duration": "60"},
+                {"index": 1, "codec_type": "audio", "duration": "12.5"},
+                {"index": 2, "codec_type": "audio", "duration": "N/A"}
+            ]
+        }"#,
+        )
+        .unwrap();
+        let tools = MediaTools::new("ffmpeg", "ffprobe");
+        for (index, expected) in [(1, Some(Duration::from_millis(12_500))), (2, None)] {
+            let request = AudioExtractRequest {
+                input: input.clone(),
+                output: directory.path().join("out.mka"),
+                audio_stream_index: index,
+                format: AudioExtractFormat::Original,
+            };
+            let (_, _, duration) = prepare_audio_extract_operation(
+                &tools,
+                &media,
+                &request,
+                OutputCollisionPolicy::Numbered,
+            )
+            .unwrap()
+            .into_parts();
+            assert_eq!(duration, expected);
+        }
+    }
 }
