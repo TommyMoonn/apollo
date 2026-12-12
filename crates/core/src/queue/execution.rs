@@ -165,19 +165,34 @@ impl MediaQueue {
     /// `batch_admission_errors` remains the authoritative filesystem-backed Start check.
     pub(crate) fn batch_readiness_errors(
         &self,
-        items: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
+        items: &[(&MediaFile, &QueuedOperation, Option<std::path::PathBuf>)],
+        known_reservations: &[(JobId, std::path::PathBuf, std::path::PathBuf)],
     ) -> Vec<BatchEnqueueError> {
+        use std::path::PathBuf;
+        // Compare canonical paths when both sides have accepted evidence, otherwise
+        // retain the lexical projection until authoritative admission.
         let mut reserved = Vec::new();
         for job in self.pending_jobs() {
-            reserved.push(projected_destination(job.operation().output()));
-            if let QueueJobState::Running { output } = job.state() {
-                reserved.push(projected_destination(output));
+            let known = known_reservations
+                .iter()
+                .find(|(id, output, _)| *id == job.id() && output == job.operation().output());
+            let output = job.operation().output();
+            reserved.push((
+                job.id(),
+                projected_destination(output),
+                known.map(|(_, _, path)| path.clone()),
+            ));
+            if let QueueJobState::Running { output: running } = job.state() {
+                let canonical = known.and_then(|(_, _, path)| {
+                    (running.parent() == output.parent())
+                        .then(|| path.with_file_name(running.file_name().unwrap_or_default()))
+                });
+                reserved.push((job.id(), projected_destination(running), canonical));
             }
         }
-        let mut destinations: Vec<std::path::PathBuf> = Vec::new();
+        let mut destinations: Vec<(PathBuf, Option<&PathBuf>)> = Vec::new();
         let mut errors = Vec::new();
-
-        for (index, (_, media, operation)) in items.iter().enumerate() {
+        for (index, (media, operation, canonical)) in items.iter().enumerate() {
             let result = operation
                 .validate(media)
                 .map_err(QueueEnqueueError::InvalidRequest)
@@ -185,43 +200,32 @@ impl MediaQueue {
                     validate_output_path(operation.output()).map_err(QueueEnqueueError::Output)
                 })
                 .map(|()| projected_destination(operation.output()));
-
             match result {
-                Ok(destination)
-                    if reserved
+                Ok(destination) => {
+                    let matches = |other: &PathBuf, other_canonical: Option<&PathBuf>| match (
+                        canonical.as_ref(),
+                        other_canonical,
+                    ) {
+                        (Some(left), Some(right)) => same_destination(left, right),
+                        _ => same_destination(&destination, other),
+                    };
+                    if let Some((id, _, _)) = reserved
                         .iter()
-                        .any(|path| same_destination(&destination, path)) =>
-                {
-                    errors.push(BatchEnqueueError::Item {
-                        index,
-                        error: QueueEnqueueError::DestinationReserved(
-                            self.pending_jobs()
-                                .find(|job| {
-                                    same_destination(
-                                        &destination,
-                                        &projected_destination(job.operation().output()),
-                                    ) || matches!(
-                                        job.state(),
-                                        QueueJobState::Running { output }
-                                            if same_destination(
-                                                &destination,
-                                                &projected_destination(output),
-                                            )
-                                    )
-                                })
-                                .expect("reserved destination has an owning job")
-                                .id(),
-                        ),
-                    });
-                }
-                Ok(destination)
-                    if destinations
+                        .find(|(_, path, resolved)| matches(path, resolved.as_ref()))
+                    {
+                        errors.push(BatchEnqueueError::Item {
+                            index,
+                            error: QueueEnqueueError::DestinationReserved(*id),
+                        });
+                    } else if destinations
                         .iter()
-                        .any(|path| same_destination(&destination, path)) =>
-                {
-                    errors.push(BatchEnqueueError::DuplicateDestination { index });
+                        .any(|(path, resolved)| matches(path, *resolved))
+                    {
+                        errors.push(BatchEnqueueError::DuplicateDestination { index });
+                    } else {
+                        destinations.push((destination, canonical.as_ref()));
+                    }
                 }
-                Ok(destination) => destinations.push(destination),
                 Err(error) => errors.push(BatchEnqueueError::Item { index, error }),
             }
         }

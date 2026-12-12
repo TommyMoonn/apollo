@@ -24,6 +24,16 @@ pub struct OperationEditorState {
 }
 
 impl OperationEditorState {
+    pub(crate) fn output_directory(&self) -> &std::path::Path {
+        match self.active_operation {
+            Operation::AudioMix => self.audio_mix.output_directory(),
+            Operation::VideoUpscale => self.upscale.output_directory(),
+            Operation::Remux => self.remux.output_directory(),
+            Operation::AudioExtract => self.audio_extract.output_directory(),
+            Operation::FrameCapture => self.frame_capture.selection.output_directory(),
+        }
+    }
+
     pub(crate) fn output_path(&self) -> std::path::PathBuf {
         match self.active_operation {
             Operation::AudioMix => self.audio_mix.output_path(),

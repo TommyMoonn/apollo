@@ -782,8 +782,8 @@ impl Application {
             QueueAction::AddFiles if self.queue_origin().is_some() => AddFiles,
             QueueAction::AddFiles => Handled(false),
             QueueAction::Start => {
-                if let Err(reason) = self.start_gate() {
-                    self.queue_action_error = Some(reason.to_owned());
+                if let Some(reason) = self.start_blocker() {
+                    self.queue_action_error = Some(reason);
                     return Handled(false);
                 }
                 let Some(tools) = self.discovery.ready() else {

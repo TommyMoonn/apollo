@@ -166,12 +166,35 @@ pub fn preflight_output_destination(output: &Path) -> Result<(), MediaOutputErro
 pub fn normalized_output_destination(output: &Path) -> Result<PathBuf, MediaOutputError> {
     validate_output_path(output)?;
     let parent = output_parent(output);
-    let parent =
-        fs::canonicalize(&parent).map_err(|error| MediaOutputError::OutputParentUnavailable {
-            path: parent,
+    let parent = canonical_output_parent(&parent)?;
+    Ok(parent.join(output.file_name().expect("validated file name")))
+}
+
+/// Read-only readiness evidence for a directory, independently of the draft filename.
+pub fn preflight_output_parent(parent: &Path) -> Result<PathBuf, MediaOutputError> {
+    validate_output_parent(parent)?;
+    canonical_output_parent(parent)
+}
+
+fn canonical_output_parent(parent: &Path) -> Result<PathBuf, MediaOutputError> {
+    fs::canonicalize(parent).map_err(|error| MediaOutputError::OutputParentUnavailable {
+        path: parent.to_path_buf(),
+        kind: error.kind(),
+    })
+}
+
+fn validate_output_parent(parent: &Path) -> Result<(), MediaOutputError> {
+    let metadata =
+        fs::metadata(parent).map_err(|error| MediaOutputError::OutputParentUnavailable {
+            path: parent.to_path_buf(),
             kind: error.kind(),
         })?;
-    Ok(parent.join(output.file_name().expect("validated file name")))
+    if !metadata.is_dir() {
+        return Err(MediaOutputError::OutputParentNotDirectory(
+            parent.to_path_buf(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn require_vacant_destination(output: &Path) -> Result<(), MediaOutputError> {
@@ -194,16 +217,7 @@ fn validated_output_destination(
         .expect("validated output path has a file name")
         .to_os_string();
     let requested_parent = output_parent(output);
-    let parent_metadata = fs::metadata(&requested_parent).map_err(|error| {
-        MediaOutputError::OutputParentUnavailable {
-            path: requested_parent.clone(),
-            kind: error.kind(),
-        }
-    })?;
-
-    if !parent_metadata.is_dir() {
-        return Err(MediaOutputError::OutputParentNotDirectory(requested_parent));
-    }
+    validate_output_parent(&requested_parent)?;
 
     let parent = std::path::absolute(&requested_parent).map_err(|error| {
         MediaOutputError::OutputParentUnavailable {

@@ -106,7 +106,9 @@ fn add_start_entry(
     editor
         .remux
         .set_custom_output_path(directory.join(format!("{name}-output.mkv")));
-    app.queue.entries.insert_ready(identity, editor).unwrap()
+    let id = app.queue.entries.insert_ready(identity, editor).unwrap();
+    app.queue.entries.settle_readiness_for_test();
+    id
 }
 
 #[test]
@@ -240,6 +242,7 @@ fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pen
         .unwrap()
         .remux
         .set_custom_output_path(directory.path().join("inspected-output.mkv"));
+    app.queue.entries.settle_readiness_for_test();
     assert!(!app.poll_media_queue(|| panic!("inspection must not start processing")));
     assert!(app.start_blocker().is_none());
     assert!(matches!(
@@ -426,6 +429,7 @@ fn idle_waiting_edit_reuses_entry_and_start_admits_updated_draft() {
         .unwrap()
         .remux
         .set_custom_output_path(output.clone());
+    app.queue.entries.settle_readiness_for_test();
     assert!(matches!(
         app.queue_action(QueueAction::Start, MediaProcessWake::default),
         QueueEffect::Handled(true)

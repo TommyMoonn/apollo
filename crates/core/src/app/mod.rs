@@ -68,11 +68,13 @@ impl Application {
         self.poll_media_queue(wake);
         self.discovery.poll();
         self.queue.poll_inspection();
+        self.queue.entries.poll_readiness();
         let frame_settled = self.frame_work.poll_shutdown();
         !self.queue.scheduler().is_running()
             && frame_settled
             && !self.queue_is_inspecting()
             && !self.discovery.is_pending()
+            && !self.queue.entries.readiness_active()
     }
 
     fn queue_is_inspecting(&self) -> bool {

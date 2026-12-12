@@ -363,6 +363,11 @@ impl ApolloRoot {
                     })
                     .map(|text| components::inline_message(text, palette)),
             )
+            .children(
+                self.core
+                    .source_readiness_error()
+                    .map(|error| components::inline_message(error.to_owned(), palette)),
+            )
             .children(error.map(|error| {
                 components::inline_message(
                     format!(

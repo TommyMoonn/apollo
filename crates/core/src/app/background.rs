@@ -3,6 +3,18 @@ use super::Application;
 use ::media::media::process::MediaProcessWake;
 
 impl Application {
+    /// Called by the foreground adapter after application mutations, not rendering.
+    pub fn refresh_readiness(&mut self, wake: impl FnOnce() + Send + 'static) -> bool {
+        !self.is_closing() && self.queue.entries.refresh_readiness(wake)
+    }
+
+    /// Current entry's settled filesystem failure, independent of group blockers.
+    pub fn source_readiness_error(&self) -> Option<&str> {
+        self.queue
+            .entries
+            .readiness_error(self.source_workspace_entry_id()?)
+    }
+
     /// Called for a worker wake, never from rendering. The foreground adapter
     /// also drains frame work, which needs its current editor and native window.
     pub fn poll_background(&mut self, wake: impl FnMut() -> MediaProcessWake) -> bool {
@@ -11,7 +23,12 @@ impl Application {
         let queue_changed = self.poll_media_queue(wake);
         let queue_inspection_changed = self.queue.poll_inspection();
         let pending_source_changed = self.settle_pending_source_entry();
-        discovery_finished || queue_changed || queue_inspection_changed || pending_source_changed
+        let readiness_changed = self.queue.entries.poll_readiness();
+        discovery_finished
+            || queue_changed
+            || queue_inspection_changed
+            || pending_source_changed
+            || readiness_changed
     }
 }
 

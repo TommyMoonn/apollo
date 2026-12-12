@@ -6,14 +6,15 @@ use crate::{
 };
 use ::media::{
     media::{
-        batch::BatchInspectedMedia,
-        intake::SourceIdentity,
-        model::MediaFile,
-        output::{preflight_output_destination, require_vacant_destination},
+        batch::BatchInspectedMedia, intake::SourceIdentity, model::MediaFile,
+        output::require_vacant_destination,
     },
     upscale::draft::UpscaleEncoderCapabilities,
 };
 use std::path::PathBuf;
+
+mod readiness;
+use readiness::{ReadinessCheck, ReadinessWorker};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QueueEntryId(u64);
@@ -44,13 +45,8 @@ struct QueueEntry {
     id: QueueEntryId,
     path: PathBuf,
     identity: SourceIdentity,
-    readiness_evidence: Option<ReadinessEvidence>,
+    readiness_check: Option<ReadinessCheck>,
     state: EntryState,
-}
-
-struct ReadinessEvidence {
-    input: PathBuf,
-    output_parent: PathBuf,
 }
 
 enum EntryState {
@@ -93,6 +89,7 @@ pub(crate) enum EntryAdmissionError {
 pub(crate) struct QueueEntries {
     entries: Vec<QueueEntry>,
     next_id: u64,
+    readiness_worker: ReadinessWorker,
 }
 
 impl QueueEntries {
@@ -111,7 +108,7 @@ impl QueueEntries {
             id,
             path,
             identity,
-            readiness_evidence: None,
+            readiness_check: None,
             state: EntryState::Inspecting(seed),
         });
         Ok(id)
@@ -132,7 +129,9 @@ impl QueueEntries {
                     EntryState::Inspecting(_) | EntryState::Draft { admitted: None, .. }
                 )
         }) {
-            return Ok((entry.id, false));
+            let id = entry.id;
+            self.retry_readiness(id);
+            return Ok((id, false));
         }
         self.import(path, seed).map(|id| (id, true))
     }
@@ -147,17 +146,16 @@ impl QueueEntries {
             .next_id
             .checked_add(1)
             .ok_or("Queue entry identifiers are exhausted.")?;
-        let mut entry = QueueEntry {
+        let entry = QueueEntry {
             id,
             path: editor.media.path.clone(),
             identity,
-            readiness_evidence: None,
+            readiness_check: None,
             state: EntryState::Draft {
                 editor: Box::new(editor),
                 admitted: None,
             },
         };
-        entry.capture_readiness_evidence();
         self.entries.push(entry);
         Ok(id)
     }
@@ -264,7 +262,6 @@ impl QueueEntries {
                 operation: seed.operation,
             },
         };
-        entry.capture_readiness_evidence();
         true
     }
 
@@ -316,6 +313,7 @@ impl QueueEntries {
             return None;
         }
         *admitted = None;
+        self.entry_mut(id)?.readiness_check = None;
         Some(id)
     }
 
@@ -353,6 +351,7 @@ impl QueueEntries {
             EntryState::Cancelled { .. } => return false,
         };
         entry.state = EntryState::Cancelled { operation };
+        entry.readiness_check = None;
         true
     }
 
@@ -457,9 +456,26 @@ impl QueueEntries {
         }
         let requests = candidates
             .iter()
-            .map(|(_, identity, media, request)| (*identity, *media, request))
+            .map(|(row, _, media, request)| {
+                let entry = &self.entries[*row];
+                (
+                    *media,
+                    request,
+                    entry.canonical_destination(request.output()),
+                )
+            })
             .collect::<Vec<_>>();
-        for error in scheduler.batch_readiness_errors(&requests) {
+        let reservations = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let job = entry.admitted_job()?;
+                let editor = self.editor(entry.id)?;
+                let output = editor.output_path();
+                Some((job, output.clone(), entry.canonical_destination(&output)?))
+            })
+            .collect::<Vec<_>>();
+        for error in scheduler.batch_readiness_errors(&requests, &reservations) {
             if let Some(index) = batch_error_index(&error) {
                 readiness[candidates[index].0].1 =
                     EntryReadiness::NotReady(batch_error_reason(&error));
@@ -467,12 +483,8 @@ impl QueueEntries {
         }
         for (row_index, _, _, request) in candidates {
             if readiness[row_index].1 == EntryReadiness::Ready {
-                let entry = self
-                    .entry(readiness[row_index].0)
-                    .expect("candidate entry remains present");
-                if !entry.has_readiness_evidence(request.input(), request.output()) {
-                    readiness[row_index].1 = EntryReadiness::Checking;
-                }
+                readiness[row_index].1 =
+                    self.entries[row_index].filesystem_readiness(request.output());
             }
         }
         readiness
@@ -634,35 +646,6 @@ type AdmissionCandidate<'a> = (
 );
 
 impl QueueEntry {
-    fn capture_readiness_evidence(&mut self) {
-        self.readiness_evidence = match &self.state {
-            EntryState::Draft {
-                editor,
-                admitted: None,
-            } => {
-                let output = editor.output_path();
-                preflight_output_destination(&output)
-                    .is_ok()
-                    .then(|| ReadinessEvidence {
-                        input: editor.media.path.clone(),
-                        output_parent: output
-                            .parent()
-                            .unwrap_or_else(|| std::path::Path::new("."))
-                            .to_path_buf(),
-                    })
-            }
-            _ => None,
-        };
-    }
-
-    fn has_readiness_evidence(&self, input: &std::path::Path, output: &std::path::Path) -> bool {
-        self.readiness_evidence.as_ref().is_some_and(|evidence| {
-            evidence.input == input
-                && evidence.output_parent
-                    == output.parent().unwrap_or_else(|| std::path::Path::new("."))
-        })
-    }
-
     fn admitted_job(&self) -> Option<JobId> {
         match self.state {
             EntryState::Draft { admitted, .. } => admitted,

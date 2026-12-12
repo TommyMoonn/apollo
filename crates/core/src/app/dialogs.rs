@@ -407,6 +407,9 @@ impl Application {
             }) && let DialogOutcome::Selected(path) = outcome
             {
                 self.settings.remember_output(&path);
+                if let Some(id) = self.source_entry {
+                    self.queue.entries.retry_readiness(id);
+                }
             }
             return;
         }

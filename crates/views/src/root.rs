@@ -111,6 +111,18 @@ impl ApolloRoot {
             previous_focus: None,
             queue_ui: QueuePresentation::new(cx),
         };
+        // Root notifications follow foreground mutations and worker settlements.
+        // Pump readiness here, never while constructing the render tree.
+        cx.observe_self(|root, cx| {
+            let wake = root.lifecycle.wake.clone();
+            if root
+                .core
+                .refresh_readiness(move || app_core::app::background::notify(&wake))
+            {
+                cx.notify();
+            }
+        })
+        .detach();
         root.install_appearance_observers(window, cx);
         root.install_window_geometry_observer(window, cx);
         root.retry_discovery();

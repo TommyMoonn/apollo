@@ -62,6 +62,7 @@ fn import(entries: &mut QueueEntries, media: &MediaFile, session_id: u64) -> Que
 fn ready(entries: &mut QueueEntries, media: &MediaFile, session_id: u64) -> QueueEntryId {
     let id = import(entries, media, session_id);
     assert!(entries.settle(id, Ok(inspected(media))));
+    entries.settle_readiness_for_test();
     id
 }
 
@@ -96,6 +97,7 @@ fn inspection_settlement_preserves_order_and_ignores_retired_results() {
         queue.entries.editor(second_id).unwrap().remux.container(),
         MediaContainer::Mp4
     );
+    queue.entries.settle_readiness_for_test();
     assert_eq!(readiness(&queue, second_id), Some(EntryReadiness::Ready));
     assert!(queue.scheduler.jobs().is_empty());
 }
@@ -418,6 +420,7 @@ fn encoder_readiness_does_not_admit_auto_before_discovery_or_reset_the_draft() {
         .unwrap()
         .upscale
         .set_encoder_selection(VideoEncoderSelection::Cpu);
+    queue.entries.settle_readiness_for_test();
     assert_eq!(readiness(&queue, id), Some(EntryReadiness::Ready));
     assert_eq!(
         queue.admit_pending(CHECKING).unwrap(),
