@@ -215,7 +215,7 @@ fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pen
         .unwrap();
     assert!(app.enter_queue());
     assert_eq!(app.start_label(), "Start queue");
-    assert!(app.start_blocker().unwrap().contains("inspecting.mkv"));
+    assert!(app.start_blocker().unwrap().contains("inspection"));
     assert!(matches!(
         app.queue_action(QueueAction::Start, || panic!("inspection must block Start")),
         QueueEffect::Handled(false)

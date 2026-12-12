@@ -453,6 +453,7 @@ impl QueueWorkflow {
                 let path = self.entries.path(*id)?;
                 let status = match readiness {
                     entries::EntryReadiness::Inspecting => "Inspecting".to_owned(),
+                    entries::EntryReadiness::Checking => "Checking".to_owned(),
                     entries::EntryReadiness::Ready => "Ready".to_owned(),
                     entries::EntryReadiness::NotReady(reason) => format!("Not ready · {reason}"),
                     entries::EntryReadiness::Admitted(_) | entries::EntryReadiness::Cancelled => {

@@ -4,7 +4,7 @@ use ::media::media::{
     model::MediaFile,
     output::{
         OutputCollisionPolicy, normalized_output_destination, preflight_output_destination,
-        require_vacant_destination,
+        require_vacant_destination, validate_output_path,
     },
     process::{MediaProcess, MediaProcessCommand, MediaProcessStartError, MediaProcessWake},
     progress::MediaProgress,
@@ -159,6 +159,73 @@ impl MediaQueue {
         }
         self.next_job_id = raw_last.checked_add(1);
         Ok(ids)
+    }
+
+    /// Project request readiness without touching the filesystem. This is advisory UI state;
+    /// `batch_admission_errors` remains the authoritative filesystem-backed Start check.
+    pub(crate) fn batch_readiness_errors(
+        &self,
+        items: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
+    ) -> Vec<BatchEnqueueError> {
+        let mut reserved = Vec::new();
+        for job in self.pending_jobs() {
+            reserved.push(projected_destination(job.operation().output()));
+            if let QueueJobState::Running { output } = job.state() {
+                reserved.push(projected_destination(output));
+            }
+        }
+        let mut destinations: Vec<std::path::PathBuf> = Vec::new();
+        let mut errors = Vec::new();
+
+        for (index, (_, media, operation)) in items.iter().enumerate() {
+            let result = operation
+                .validate(media)
+                .map_err(QueueEnqueueError::InvalidRequest)
+                .and_then(|()| {
+                    validate_output_path(operation.output()).map_err(QueueEnqueueError::Output)
+                })
+                .map(|()| projected_destination(operation.output()));
+
+            match result {
+                Ok(destination)
+                    if reserved
+                        .iter()
+                        .any(|path| same_destination(&destination, path)) =>
+                {
+                    errors.push(BatchEnqueueError::Item {
+                        index,
+                        error: QueueEnqueueError::DestinationReserved(
+                            self.pending_jobs()
+                                .find(|job| {
+                                    same_destination(
+                                        &destination,
+                                        &projected_destination(job.operation().output()),
+                                    ) || matches!(
+                                        job.state(),
+                                        QueueJobState::Running { output }
+                                            if same_destination(
+                                                &destination,
+                                                &projected_destination(output),
+                                            )
+                                    )
+                                })
+                                .expect("reserved destination has an owning job")
+                                .id(),
+                        ),
+                    });
+                }
+                Ok(destination)
+                    if destinations
+                        .iter()
+                        .any(|path| same_destination(&destination, path)) =>
+                {
+                    errors.push(BatchEnqueueError::DuplicateDestination { index });
+                }
+                Ok(destination) => destinations.push(destination),
+                Err(error) => errors.push(BatchEnqueueError::Item { index, error }),
+            }
+        }
+        errors
     }
 
     /// Check all included candidates using the same rules as atomic submission.
@@ -658,6 +725,26 @@ impl MediaQueue {
             .as_deref()
             .filter(|_| self.active_job.is_some())
     }
+}
+
+/// Lexically normalize a destination for responsive projection. Symlink and parent
+/// existence checks intentionally remain in the authoritative admission path.
+fn projected_destination(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 fn same_destination(left: &std::path::Path, right: &std::path::Path) -> bool {

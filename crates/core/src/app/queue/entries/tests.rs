@@ -101,6 +101,26 @@ fn inspection_settlement_preserves_order_and_ignores_retired_results() {
 }
 
 #[test]
+fn changed_destination_evidence_is_checking_until_authoritative_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let media = source(directory.path(), "source.mp4");
+    let mut queue = QueueWorkflow::default();
+    let id = ready(&mut queue.entries, &media, 1);
+
+    queue
+        .entries
+        .editor_mut(id)
+        .unwrap()
+        .remux
+        .set_custom_output_path(directory.path().join("missing").join("output.mp4"));
+
+    assert_eq!(readiness(&queue, id), Some(EntryReadiness::Checking));
+    assert!(queue.pending_start_blocker(CHECKING).is_some());
+    assert!(queue.admit_pending(CHECKING).is_err());
+    assert!(queue.scheduler.jobs().is_empty());
+}
+
+#[test]
 fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
     let directory = tempfile::tempdir().unwrap();
     let media = source(directory.path(), "source.mp4");
@@ -152,6 +172,36 @@ fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
     assert!(created);
     assert_ne!(new_entry, first);
     assert_eq!(queue.entries.pending_count(), 1);
+}
+
+#[test]
+fn readiness_projects_lexical_destination_aliases_without_resolving_the_filesystem() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = source(directory.path(), "first.mp4");
+    let second = source(directory.path(), "second.mp4");
+    let mut queue = QueueWorkflow::default();
+    let a = ready(&mut queue.entries, &first, 1);
+    let b = ready(&mut queue.entries, &second, 2);
+    let shared = directory.path().join("shared.mp4");
+    queue
+        .entries
+        .editor_mut(a)
+        .unwrap()
+        .remux
+        .set_custom_output_path(shared.clone());
+    queue
+        .entries
+        .editor_mut(b)
+        .unwrap()
+        .remux
+        .set_custom_output_path(directory.path().join(".").join("shared.mp4"));
+
+    assert!(matches!(
+        readiness(&queue, b),
+        Some(EntryReadiness::NotReady(_))
+    ));
+    assert!(queue.admit_pending(CHECKING).is_err());
+    assert!(queue.scheduler.jobs().is_empty());
 }
 
 #[test]
@@ -260,10 +310,7 @@ fn destination_conflicts_and_stale_waiting_sources_block_the_entire_set() {
         .unwrap()
         .remux
         .set_custom_output_path(directory.path().join("missing/other.mp4"));
-    assert!(matches!(
-        readiness(&queue, b),
-        Some(EntryReadiness::NotReady(_))
-    ));
+    assert_eq!(readiness(&queue, b), Some(EntryReadiness::Checking));
     assert!(queue.admit_pending(CHECKING).is_err());
     let legacy = source(directory.path(), "legacy.mp4");
     let legacy_id = queue

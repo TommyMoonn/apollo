@@ -6,8 +6,10 @@ use crate::{
 };
 use ::media::{
     media::{
-        batch::BatchInspectedMedia, intake::SourceIdentity, model::MediaFile,
-        output::require_vacant_destination,
+        batch::BatchInspectedMedia,
+        intake::SourceIdentity,
+        model::MediaFile,
+        output::{preflight_output_destination, require_vacant_destination},
     },
     upscale::draft::UpscaleEncoderCapabilities,
 };
@@ -42,7 +44,13 @@ struct QueueEntry {
     id: QueueEntryId,
     path: PathBuf,
     identity: SourceIdentity,
+    readiness_evidence: Option<ReadinessEvidence>,
     state: EntryState,
+}
+
+struct ReadinessEvidence {
+    input: PathBuf,
+    output_parent: PathBuf,
 }
 
 enum EntryState {
@@ -63,6 +71,7 @@ enum EntryState {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EntryReadiness {
     Inspecting,
+    Checking,
     NotReady(String),
     Ready,
     Admitted(JobId),
@@ -102,6 +111,7 @@ impl QueueEntries {
             id,
             path,
             identity,
+            readiness_evidence: None,
             state: EntryState::Inspecting(seed),
         });
         Ok(id)
@@ -137,15 +147,18 @@ impl QueueEntries {
             .next_id
             .checked_add(1)
             .ok_or("Queue entry identifiers are exhausted.")?;
-        self.entries.push(QueueEntry {
+        let mut entry = QueueEntry {
             id,
             path: editor.media.path.clone(),
             identity,
+            readiness_evidence: None,
             state: EntryState::Draft {
                 editor: Box::new(editor),
                 admitted: None,
             },
-        });
+        };
+        entry.capture_readiness_evidence();
+        self.entries.push(entry);
         Ok(id)
     }
 
@@ -251,6 +264,7 @@ impl QueueEntries {
                 operation: seed.operation,
             },
         };
+        entry.capture_readiness_evidence();
         true
     }
 
@@ -445,10 +459,20 @@ impl QueueEntries {
             .iter()
             .map(|(_, identity, media, request)| (*identity, *media, request))
             .collect::<Vec<_>>();
-        for error in scheduler.batch_admission_errors(&requests) {
+        for error in scheduler.batch_readiness_errors(&requests) {
             if let Some(index) = batch_error_index(&error) {
                 readiness[candidates[index].0].1 =
                     EntryReadiness::NotReady(batch_error_reason(&error));
+            }
+        }
+        for (row_index, _, _, request) in candidates {
+            if readiness[row_index].1 == EntryReadiness::Ready {
+                let entry = self
+                    .entry(readiness[row_index].0)
+                    .expect("candidate entry remains present");
+                if !entry.has_readiness_evidence(request.input(), request.output()) {
+                    readiness[row_index].1 = EntryReadiness::Checking;
+                }
             }
         }
         readiness
@@ -539,6 +563,32 @@ impl QueueEntries {
     }
 }
 
+fn validate_waiting_readiness(
+    scheduler: &MediaQueue,
+    capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+) -> Result<(), EntryAdmissionError> {
+    for job in scheduler.waiting_jobs() {
+        let mut operation = job.operation().clone();
+        if operation.requires_encoder_capabilities() {
+            let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities else {
+                return Err(EntryAdmissionError::Waiting(
+                    job.id(),
+                    "Waiting for encoder capabilities before starting this job.".to_owned(),
+                ));
+            };
+            operation
+                .refresh_encoder_capabilities(Some(caps))
+                .map_err(|error| EntryAdmissionError::Waiting(job.id(), error.to_string()))?;
+        }
+        operation
+            .validate(job.media())
+            .map_err(|error| EntryAdmissionError::Waiting(job.id(), error.to_string()))?;
+        ::media::media::output::validate_output_path(operation.output())
+            .map_err(|error| EntryAdmissionError::Waiting(job.id(), error.to_string()))?;
+    }
+    Ok(())
+}
+
 pub(super) fn validate_waiting_jobs(
     scheduler: &MediaQueue,
     capabilities: Option<UpscaleEncoderCapabilities<'_>>,
@@ -584,6 +634,35 @@ type AdmissionCandidate<'a> = (
 );
 
 impl QueueEntry {
+    fn capture_readiness_evidence(&mut self) {
+        self.readiness_evidence = match &self.state {
+            EntryState::Draft {
+                editor,
+                admitted: None,
+            } => {
+                let output = editor.output_path();
+                preflight_output_destination(&output)
+                    .is_ok()
+                    .then(|| ReadinessEvidence {
+                        input: editor.media.path.clone(),
+                        output_parent: output
+                            .parent()
+                            .unwrap_or_else(|| std::path::Path::new("."))
+                            .to_path_buf(),
+                    })
+            }
+            _ => None,
+        };
+    }
+
+    fn has_readiness_evidence(&self, input: &std::path::Path, output: &std::path::Path) -> bool {
+        self.readiness_evidence.as_ref().is_some_and(|evidence| {
+            evidence.input == input
+                && evidence.output_parent
+                    == output.parent().unwrap_or_else(|| std::path::Path::new("."))
+        })
+    }
+
     fn admitted_job(&self) -> Option<JobId> {
         match self.state {
             EntryState::Draft { admitted, .. } => admitted,
@@ -657,10 +736,24 @@ impl QueueWorkflow {
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
     ) -> Option<String> {
-        self.entries
-            .validate_admission(&self.scheduler, capabilities)
-            .err()
-            .map(|error| self.admission_error_message(&error))
+        if !self.scheduler.can_edit() {
+            return Some("Wait for the current run to finish before starting again.".to_owned());
+        }
+        if let Err(error) = validate_waiting_readiness(&self.scheduler, capabilities) {
+            return Some(self.admission_error_message(&error));
+        }
+        let readiness = self.entries.readiness(&self.scheduler, capabilities);
+        readiness.into_iter().find_map(|(id, state)| match state {
+            EntryReadiness::Ready | EntryReadiness::Admitted(_) | EntryReadiness::Cancelled => None,
+            EntryReadiness::Inspecting => Some("Wait for media inspection to finish.".to_owned()),
+            EntryReadiness::Checking => Some(format!(
+                "{}: checking source and output availability.",
+                self.entries.path(id)?.display()
+            )),
+            EntryReadiness::NotReady(reason) => {
+                Some(format!("{}: {reason}", self.entries.path(id)?.display()))
+            }
+        })
     }
 
     pub(super) fn admission_error_message(&self, error: &EntryAdmissionError) -> String {
@@ -684,6 +777,7 @@ impl QueueWorkflow {
             EntryAdmissionError::Entry(id, state) => {
                 let reason = match state {
                     EntryReadiness::Inspecting => "File inspection is still in progress.",
+                    EntryReadiness::Checking => "Source and output availability is being checked.",
                     EntryReadiness::NotReady(reason) => reason,
                     _ => "This entry is not ready to process.",
                 };

@@ -24,6 +24,16 @@ pub struct OperationEditorState {
 }
 
 impl OperationEditorState {
+    pub(crate) fn output_path(&self) -> std::path::PathBuf {
+        match self.active_operation {
+            Operation::AudioMix => self.audio_mix.output_path(),
+            Operation::VideoUpscale => self.upscale.output_path(),
+            Operation::Remux => self.remux.output_path(),
+            Operation::AudioExtract => self.audio_extract.output_path(),
+            Operation::FrameCapture => self.frame_capture.selection.output_path(),
+        }
+    }
+
     pub(crate) fn new(
         session_id: u64,
         source_identity: Option<SourceIdentity>,
