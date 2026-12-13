@@ -54,6 +54,8 @@ struct ActiveCheck {
 pub(super) struct ReadinessWorker {
     next_revision: u64,
     active: Option<ActiveCheck>,
+    reconciled_revision: Option<u64>,
+    needs_dispatch: bool,
 }
 
 impl QueueEntry {
@@ -139,10 +141,18 @@ impl QueueEntries {
         wake: impl FnOnce() + Send + 'static,
         validate: impl FnOnce(&Request) -> Result<PathBuf, String> + Send + 'static,
     ) -> bool {
-        let changed = self.reconcile_readiness_keys();
-        if self.readiness_worker.active.is_some() {
+        let changed = if self.readiness_worker.reconciled_revision != Some(self.admission_revision)
+        {
+            self.readiness_worker.reconciled_revision = Some(self.admission_revision);
+            self.readiness_worker.needs_dispatch = true;
+            self.reconcile_readiness_keys()
+        } else {
+            false
+        };
+        if self.readiness_worker.active.is_some() || !self.readiness_worker.needs_dispatch {
             return changed;
         }
+        self.readiness_worker.needs_dispatch = false;
         let Some(request) = self.entries.iter().find_map(|entry| {
             let EntryState::Draft { admitted: None, .. } = &entry.state else {
                 return None;
@@ -190,6 +200,7 @@ impl QueueEntries {
             }
             Err(error) => {
                 self.accept_readiness(entry, revision, Err(format!("Readiness worker could not start: {error}. Choose the output folder again to retry.")));
+                self.readiness_worker.needs_dispatch = true;
                 // A failed spawn must not strand the remaining entries waiting for a wake.
                 return true;
             }
@@ -219,6 +230,10 @@ impl QueueEntries {
             return false;
         }
         check.result = Some(result);
+        self.readiness_revision = self
+            .readiness_revision
+            .checked_add(1)
+            .expect("readiness revision exhausted");
         true
     }
 
@@ -237,6 +252,7 @@ impl QueueEntries {
         let entry = active.entry;
         let revision = active.revision;
         self.readiness_worker.active = None;
+        self.readiness_worker.needs_dispatch = true;
         self.accept_readiness(entry, revision, result);
         true
     }

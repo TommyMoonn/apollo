@@ -39,13 +39,10 @@ fn output(queue: &mut QueueWorkflow, id: QueueEntryId, path: PathBuf) {
 }
 fn status(queue: &QueueWorkflow, id: QueueEntryId) -> Option<EntryReadiness> {
     queue
-        .entries
-        .readiness(
-            queue.scheduler(),
-            Some(UpscaleEncoderCapabilities::Checking),
-        )
-        .into_iter()
-        .find_map(|(entry, state)| (entry == id).then_some(state))
+        .readiness_projection(Some(UpscaleEncoderCapabilities::Checking))
+        .readiness
+        .iter()
+        .find_map(|(entry, state)| (*entry == id).then(|| state.clone()))
 }
 
 #[test]

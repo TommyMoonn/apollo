@@ -12,7 +12,10 @@ use ::media::media::{
 };
 #[cfg(any(windows, test))]
 use app_core::{
-    app::{Application, QueueAction},
+    app::{
+        Application, QueueAction,
+        queue::{QueueProjectionRevision, QueueWorkflow, WaitingTarget, entries::PendingEntryRow},
+    },
     queue::{JobId, MediaQueue, QueueJobFailure, QueueJobState, QueueRunState, QueuedJob},
 };
 #[cfg(any(windows, test))]
@@ -44,9 +47,6 @@ impl Section {
             | QueueJobState::Cancelled => Self::Finished,
         }
     }
-    fn jobs(self, jobs: &[QueuedJob]) -> impl Iterator<Item = &QueuedJob> {
-        jobs.iter().filter(move |job| Self::of(job) == self)
-    }
     fn title(self) -> &'static str {
         match self {
             Self::Processing => "Active job",
@@ -57,8 +57,110 @@ impl Section {
 }
 
 #[cfg(any(windows, test))]
-fn summary(jobs: &[QueuedJob], pending_entries: usize, cancelled_entries: usize) -> String {
-    let [processing, waiting, finished] = Section::ALL.map(|section| section.jobs(jobs).count());
+#[derive(Default)]
+struct JobSections {
+    indices: [Vec<usize>; 3],
+}
+
+#[cfg(any(windows, test))]
+impl JobSections {
+    fn new(jobs: &[QueuedJob]) -> Self {
+        let mut sections = Self::default();
+        for (index, job) in jobs.iter().enumerate() {
+            sections.indices[Section::of(job) as usize].push(index);
+        }
+        sections
+    }
+
+    fn jobs<'a>(
+        &'a self,
+        section: Section,
+        jobs: &'a [QueuedJob],
+    ) -> impl Iterator<Item = &'a QueuedJob> + 'a {
+        self.indices[section as usize]
+            .iter()
+            .map(|&index| &jobs[index])
+    }
+
+    fn count(&self, section: Section) -> usize {
+        self.indices[section as usize].len()
+    }
+}
+
+/// Section indices and pending labels only; current job state/progress stays in the scheduler.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct QueueProjection {
+    revision: Option<QueueProjectionRevision>,
+    sections: JobSections,
+    pub(crate) pending: Vec<PendingEntryRow>,
+    pub(crate) cancelled: Vec<PendingEntryRow>,
+    pub(crate) waiting_groups: [Vec<WaitingTarget>; 2],
+}
+
+#[cfg(any(windows, test))]
+impl QueueProjection {
+    /// None means no work; Some reports whether focus membership may have changed.
+    pub(crate) fn refresh(
+        &mut self,
+        queue: &QueueWorkflow,
+        capabilities: Option<::media::upscale::draft::UpscaleEncoderCapabilities<'_>>,
+    ) -> Option<bool> {
+        let revision = queue.projection_revision(capabilities);
+        if self.revision.as_ref() == Some(&revision) {
+            return None;
+        }
+        let sections_changed = self
+            .revision
+            .as_ref()
+            .is_none_or(|previous| previous.scheduler_revision() != revision.scheduler_revision());
+        if sections_changed {
+            self.sections = JobSections::new(queue.scheduler().jobs());
+            self.waiting_groups[0] = self
+                .sections
+                .jobs(Section::Waiting, queue.scheduler().jobs())
+                .map(|job| WaitingTarget::Admitted(job.id()))
+                .collect();
+        }
+        self.pending = queue.pending_entry_rows(capabilities);
+        self.cancelled = queue.cancelled_entry_rows();
+        let pending_order: Vec<_> = self
+            .pending
+            .iter()
+            .map(|entry| WaitingTarget::Pending(entry.id))
+            .collect();
+        let focus_changed = sections_changed || self.waiting_groups[1] != pending_order;
+        self.waiting_groups[1] = pending_order;
+        self.revision = Some(revision);
+        Some(focus_changed)
+    }
+
+    pub(crate) fn waiting_jobs<'a>(
+        &'a self,
+        queue: &'a MediaQueue,
+    ) -> impl Iterator<Item = &'a QueuedJob> + 'a {
+        self.sections.jobs(Section::Waiting, queue.jobs())
+    }
+
+    pub(crate) fn finished_jobs<'a>(
+        &'a self,
+        queue: &'a MediaQueue,
+    ) -> impl Iterator<Item = &'a QueuedJob> + 'a {
+        self.sections.jobs(Section::Finished, queue.jobs())
+    }
+
+    pub(crate) fn admitted_count(&self) -> usize {
+        self.sections.count(Section::Processing) + self.sections.count(Section::Waiting)
+    }
+
+    pub(crate) fn has_finished(&self) -> bool {
+        self.sections.count(Section::Finished) > 0 || !self.cancelled.is_empty()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn summary(sections: &JobSections, pending_entries: usize, cancelled_entries: usize) -> String {
+    let [processing, waiting, finished] = Section::ALL.map(|section| sections.count(section));
     let waiting = waiting + pending_entries;
     let finished = finished + cancelled_entries;
     format!("{processing} processing · {waiting} waiting · {finished} finished")
@@ -171,13 +273,25 @@ pub(crate) struct Controls {
 impl Controls {
     pub(crate) fn for_app(app: &Application) -> Self {
         let queue = app.queue().scheduler();
-        let pending = app.queue().pending_entry_count();
-        let blocker = if queue.can_edit() && app.unfinished_work_count() > 0 {
+        Self::for_counts(
+            app,
+            queue.pending_count(),
+            app.queue().pending_entry_count(),
+        )
+    }
+
+    pub(crate) fn for_projection(app: &Application, projection: &QueueProjection) -> Self {
+        Self::for_counts(app, projection.admitted_count(), projection.pending.len())
+    }
+
+    fn for_counts(app: &Application, admitted: usize, pending: usize) -> Self {
+        let queue = app.queue().scheduler();
+        let blocker = if queue.can_edit() && admitted + pending > 0 {
             app.start_blocker()
         } else {
             None
         };
-        let mut controls = Self::new(queue, pending, blocker);
+        let mut controls = Self::from_counts(queue, admitted, pending, blocker);
         if app.admission_active() {
             controls.primary_label = if app.admission_retired() {
                 "Cancelling"
@@ -195,13 +309,23 @@ impl Controls {
         controls
     }
 
+    #[cfg(test)]
     pub(crate) fn new(queue: &MediaQueue, pending: usize, start_blocker: Option<String>) -> Self {
+        Self::from_counts(queue, queue.pending_count(), pending, start_blocker)
+    }
+
+    fn from_counts(
+        queue: &MediaQueue,
+        admitted: usize,
+        pending: usize,
+        start_blocker: Option<String>,
+    ) -> Self {
         let mut controls = Self::project(
             queue.run_state(),
             queue.active_job(),
             queue.cancellation_pending(),
             queue.can_edit(),
-            queue.pending_count(),
+            admitted,
             pending,
             start_blocker,
         );
@@ -675,24 +799,21 @@ mod view {
         }
     }
 
-    pub(crate) struct HeaderState {
+    pub(crate) struct HeaderState<'a> {
         pub pending_entries: usize,
         pub cancelled_entries: usize,
+        pub projection: &'a QueueProjection,
         pub back: Stateful<Div>,
         pub add: Stateful<Div>,
         pub scheduler_actions: Div,
         pub controls: Controls,
     }
 
-    pub(crate) fn header(
-        queue: &MediaQueue,
-        state: HeaderState,
-        palette: Palette,
-        window: &Window,
-    ) -> Div {
+    pub(crate) fn header(state: HeaderState<'_>, palette: Palette, window: &Window) -> Div {
         let HeaderState {
             pending_entries,
             cancelled_entries,
+            projection,
             back,
             add,
             scheduler_actions,
@@ -728,7 +849,11 @@ mod view {
                 Some(back),
                 "Queue",
                 TextRole::PageTitle,
-                Some(summary(queue.jobs(), pending_entries, cancelled_entries)),
+                Some(summary(
+                    &projection.sections,
+                    pending_entries,
+                    cancelled_entries,
+                )),
                 Some(status),
                 div()
                     .flex()
@@ -738,7 +863,7 @@ mod view {
                     .gap(ui_px(M.action_gap))
                     .child(add)
                     .when(
-                        queue.pending_count() > 0
+                        projection.admitted_count() > 0
                             || pending_entries > 0
                             || controls.status == SchedulerStatus::CheckingAdmission
                             || controls.status == SchedulerStatus::Cancelling,
@@ -752,8 +877,7 @@ mod view {
     }
 
     pub(crate) struct BodyState<'a> {
-        pub pending_entries: &'a [PendingEntryRow],
-        pub cancelled_entries: &'a [PendingEntryRow],
+        pub projection: &'a QueueProjection,
         pub active_cancel: Option<Stateful<Div>>,
         pub clear_finished: Option<Stateful<Div>>,
         pub action_error: Option<&'a str>,
@@ -776,8 +900,7 @@ mod view {
         mut finished_action: impl FnMut(JobId, FinishedAction) -> (ActionState, Option<FocusHandle>),
     ) -> Div {
         let BodyState {
-            pending_entries,
-            cancelled_entries,
+            projection,
             active_cancel,
             clear_finished,
             action_error,
@@ -787,6 +910,8 @@ mod view {
             reorder_enabled,
         } = state;
         let jobs = queue.jobs();
+        let pending_entries = &projection.pending;
+        let cancelled_entries = &projection.cancelled;
         if jobs.is_empty() && pending_entries.is_empty() && cancelled_entries.is_empty() {
             return div()
                 .flex()
@@ -860,13 +985,13 @@ mod view {
                 Section::ALL
                     .into_iter()
                     .filter(|section| {
-                        section.jobs(jobs).next().is_some()
+                        projection.sections.count(*section) > 0
                             || (*section == Section::Waiting && !pending_entries.is_empty())
                             || (*section == Section::Finished && !cancelled_entries.is_empty())
                     })
                     .enumerate()
                     .map(|(section_index, section)| {
-                        let count = section.jobs(jobs).count();
+                        let count = projection.sections.count(section);
                         div()
                             .flex()
                             .flex_col()
@@ -883,174 +1008,180 @@ mod view {
                                 };
                                 components::section_header(section.title(), actions)
                             }))
-                            .children(section.jobs(jobs).enumerate().map(|(index, job)| {
-                                let active = queue.active_job() == Some(job.id());
-                                let cancelling = active && queue.cancellation_pending();
-                                let progress = job_progress(queue, job.id());
-                                let feedback = ActiveFeedback::new(
-                                    progress.and_then(|progress| progress.fraction),
-                                    cancelling,
-                                    job.state(),
-                                );
-                                let actions = match section {
-                                    Section::Processing => div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(ui_px(M.related))
-                                        .children(feedback.busy_label().map(|label| {
-                                            if feedback.fraction().is_some() {
-                                                TextRole::Status
-                                                    .apply(div())
-                                                    .id("active-job-status")
-                                                    .flex_shrink_0()
-                                                    .child(label)
-                                            } else {
-                                                components::spinner(
-                                                    "active-job-status",
-                                                    label,
-                                                    palette,
-                                                )
-                                                .flex_shrink_0()
-                                            }
-                                        }))
-                                        .children(active_cancel.take()),
-                                    Section::Waiting => waiting_actions(
-                                        job,
-                                        WaitingControls { index, count },
-                                        palette,
-                                        window,
-                                        &mut waiting_action,
-                                    ),
-                                    Section::Finished => {
-                                        let buttons = [
-                                            FinishedAction::Reveal,
-                                            FinishedAction::Open,
-                                            FinishedAction::Details,
-                                            FinishedAction::Retry,
-                                        ]
-                                        .into_iter()
-                                        .filter(|action| action.allows(job))
-                                        .map(|action| {
-                                            finished_button(
-                                                job,
-                                                action,
-                                                expanded,
-                                                palette,
-                                                window,
-                                                &mut finished_action,
-                                            )
-                                        });
-                                        let status_icon = match job.state() {
-                                            QueueJobState::Completed { .. } => {
-                                                Some(StatusIcon::Completed)
-                                            }
-                                            QueueJobState::Failed(_) => Some(StatusIcon::Failed),
-                                            QueueJobState::Cancelled => Some(StatusIcon::Cancelled),
-                                            _ => None,
-                                        };
-                                        div()
+                            .children(projection.sections.jobs(section, jobs).enumerate().map(
+                                |(index, job)| {
+                                    let active = queue.active_job() == Some(job.id());
+                                    let cancelling = active && queue.cancellation_pending();
+                                    let progress = job_progress(queue, job.id());
+                                    let feedback = ActiveFeedback::new(
+                                        progress.and_then(|progress| progress.fraction),
+                                        cancelling,
+                                        job.state(),
+                                    );
+                                    let actions = match section {
+                                        Section::Processing => div()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_end()
                                             .gap(ui_px(M.related))
-                                            .when(stacked(section), |group| group.flex_wrap())
-                                            .when(!stacked(section), |group| {
-                                                group.w(finished_width)
-                                            })
-                                            .child(
-                                                components::status(
-                                                    status_icon,
-                                                    status(job, cancelling),
+                                            .children(feedback.busy_label().map(|label| {
+                                                if feedback.fraction().is_some() {
+                                                    TextRole::Status
+                                                        .apply(div())
+                                                        .id("active-job-status")
+                                                        .flex_shrink_0()
+                                                        .child(label)
+                                                } else {
+                                                    components::spinner(
+                                                        "active-job-status",
+                                                        label,
+                                                        palette,
+                                                    )
+                                                    .flex_shrink_0()
+                                                }
+                                            }))
+                                            .children(active_cancel.take()),
+                                        Section::Waiting => waiting_actions(
+                                            job,
+                                            WaitingControls { index, count },
+                                            palette,
+                                            window,
+                                            &mut waiting_action,
+                                        ),
+                                        Section::Finished => {
+                                            let buttons = [
+                                                FinishedAction::Reveal,
+                                                FinishedAction::Open,
+                                                FinishedAction::Details,
+                                                FinishedAction::Retry,
+                                            ]
+                                            .into_iter()
+                                            .filter(|action| action.allows(job))
+                                            .map(|action| {
+                                                finished_button(
+                                                    job,
+                                                    action,
+                                                    expanded,
                                                     palette,
                                                     window,
-                                                    None,
+                                                    &mut finished_action,
                                                 )
-                                                .when(!stacked(section), |status| {
-                                                    status.w(status_width)
-                                                }),
-                                            )
-                                            .child(
-                                                components::selector(buttons)
-                                                    .justify_end()
-                                                    .max_w_full()
-                                                    .when(!stacked(section), |actions| {
-                                                        actions
-                                                            .w(finished_actions_width)
-                                                            .flex_shrink_0()
+                                            });
+                                            let status_icon = match job.state() {
+                                                QueueJobState::Completed { .. } => {
+                                                    Some(StatusIcon::Completed)
+                                                }
+                                                QueueJobState::Failed(_) => {
+                                                    Some(StatusIcon::Failed)
+                                                }
+                                                QueueJobState::Cancelled => {
+                                                    Some(StatusIcon::Cancelled)
+                                                }
+                                                _ => None,
+                                            };
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_end()
+                                                .gap(ui_px(M.related))
+                                                .when(stacked(section), |group| group.flex_wrap())
+                                                .when(!stacked(section), |group| {
+                                                    group.w(finished_width)
+                                                })
+                                                .child(
+                                                    components::status(
+                                                        status_icon,
+                                                        status(job, cancelling),
+                                                        palette,
+                                                        window,
+                                                        None,
+                                                    )
+                                                    .when(!stacked(section), |status| {
+                                                        status.w(status_width)
                                                     }),
-                                            )
-                                    }
-                                };
-                                let identity = RowIdentity::for_job(job);
-                                let mut content = div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(ui_px(density_metrics().row_gap))
-                                    .child(row(
-                                        job,
-                                        cancelling,
-                                        palette,
-                                        stacked(section),
-                                        actions,
-                                        &identity,
-                                        if section == Section::Waiting {
-                                            drag.grip(
-                                                WaitingTarget::Admitted(job.id()),
-                                                identity.clone(),
-                                                palette,
-                                                reorder_enabled,
-                                                stacked(section),
-                                            )
-                                        } else {
-                                            None
-                                        },
-                                    ));
-                                if active {
-                                    content = content.children(active_progress(
-                                        job, progress, feedback, palette, window,
-                                    ));
-                                }
-                                if section == Section::Finished {
-                                    if expanded == Some(job.id())
-                                        && let Some(error) = failure_error(job)
-                                    {
-                                        content = content.child(failure_panel(
+                                                )
+                                                .child(
+                                                    components::selector(buttons)
+                                                        .justify_end()
+                                                        .max_w_full()
+                                                        .when(!stacked(section), |actions| {
+                                                            actions
+                                                                .w(finished_actions_width)
+                                                                .flex_shrink_0()
+                                                        }),
+                                                )
+                                        }
+                                    };
+                                    let identity = RowIdentity::for_job(job);
+                                    let mut content = div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(ui_px(density_metrics().row_gap))
+                                        .child(row(
                                             job,
-                                            &error,
+                                            cancelling,
                                             palette,
-                                            finished_button(
+                                            stacked(section),
+                                            actions,
+                                            &identity,
+                                            if section == Section::Waiting {
+                                                drag.grip(
+                                                    WaitingTarget::Admitted(job.id()),
+                                                    identity.clone(),
+                                                    palette,
+                                                    reorder_enabled,
+                                                    stacked(section),
+                                                )
+                                            } else {
+                                                None
+                                            },
+                                        ));
+                                    if active {
+                                        content = content.children(active_progress(
+                                            job, progress, feedback, palette, window,
+                                        ));
+                                    }
+                                    if section == Section::Finished {
+                                        if expanded == Some(job.id())
+                                            && let Some(error) = failure_error(job)
+                                        {
+                                            content = content.child(failure_panel(
                                                 job,
-                                                FinishedAction::CopyDetails,
-                                                expanded,
+                                                &error,
                                                 palette,
-                                                window,
-                                                &mut finished_action,
-                                            ),
-                                        ));
+                                                finished_button(
+                                                    job,
+                                                    FinishedAction::CopyDetails,
+                                                    expanded,
+                                                    palette,
+                                                    window,
+                                                    &mut finished_action,
+                                                ),
+                                            ));
+                                        }
+                                        if let Some((id, error)) = row_error
+                                            && id == job.id()
+                                        {
+                                            content = content.child(components::inline_message(
+                                                error.to_owned(),
+                                                palette,
+                                            ));
+                                        }
                                     }
-                                    if let Some((id, error)) = row_error
-                                        && id == job.id()
-                                    {
-                                        content = content.child(components::inline_message(
-                                            error.to_owned(),
+                                    if section == Section::Waiting {
+                                        drag.wrap(
+                                            WaitingTarget::Admitted(job.id()),
+                                            content,
                                             palette,
-                                        ));
+                                            index,
+                                            false,
+                                        )
+                                    } else {
+                                        with_row_separator(content, palette, index > 0)
                                     }
-                                }
-                                if section == Section::Waiting {
-                                    drag.wrap(
-                                        WaitingTarget::Admitted(job.id()),
-                                        content,
-                                        palette,
-                                        index,
-                                        false,
-                                    )
-                                } else {
-                                    with_row_separator(content, palette, index > 0)
-                                }
-                            }))
+                                },
+                            ))
                             .children(if section == Section::Waiting {
                                 pending_entries
                                     .iter()
@@ -1563,6 +1694,73 @@ mod tests {
             .unwrap()
     }
 
+    fn inspecting_queue(count: usize) -> Application {
+        use app_core::app::dialogs::{
+            DialogOutcome, DialogTarget, FileDialogCompletion, InputDialogOrigin,
+        };
+        let mut app = Application::default();
+        // Base discovery remains pending until the foreground polls it. No probe is launched.
+        assert!(app.start_discovery(|| {}));
+        assert!(app.enter_queue());
+        let origin = InputDialogOrigin::capture(&app);
+        let paths = (0..count)
+            .map(|index| std::env::temp_dir().join(format!("apollo-projection-source-{index}.mkv")))
+            .collect();
+        app.settle_native_dialog(
+            origin,
+            FileDialogCompletion {
+                target: DialogTarget::SourceInput,
+                outcome: DialogOutcome::SelectedMany(paths),
+            },
+            || {},
+        );
+        app
+    }
+
+    #[test]
+    fn projection_reuses_unchanged_rows_and_updates_order_and_membership() {
+        use app_core::app::queue::QueueRemoval;
+        let mut app = inspecting_queue(3);
+        let mut projection = QueueProjection::default();
+        assert_eq!(projection.refresh(app.queue(), None), Some(true));
+        let ids: Vec<_> = projection.pending.iter().map(|row| row.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(projection.refresh(app.queue(), None), None);
+        assert_eq!(
+            projection.waiting_groups[1],
+            ids.iter()
+                .copied()
+                .map(WaitingTarget::Pending)
+                .collect::<Vec<_>>()
+        );
+        assert!(app.move_pending_entry(ids[2], true));
+        assert_eq!(projection.refresh(app.queue(), None), Some(true));
+        assert_eq!(
+            projection.waiting_groups[1],
+            [ids[0], ids[2], ids[1]].map(WaitingTarget::Pending)
+        );
+        assert!(app.confirm_queue_removal(QueueRemoval::One(WaitingTarget::Pending(ids[2]))));
+        assert_eq!(projection.refresh(app.queue(), None), Some(true));
+        assert_eq!(
+            projection.waiting_groups[1],
+            [ids[0], ids[1]].map(WaitingTarget::Pending)
+        );
+        assert_eq!(projection.refresh(app.queue(), None), None);
+        assert_eq!(projection.waiting_jobs(app.queue().scheduler()).count(), 0);
+        assert_eq!(projection.finished_jobs(app.queue().scheduler()).count(), 0);
+        assert!(!projection.has_finished());
+        assert_eq!(
+            Controls::for_projection(&app, &projection),
+            Controls::for_app(&app)
+        );
+        let targets = app.queue().cancellation_targets();
+        assert!(app.confirm_queue_action(targets));
+        assert_eq!(projection.refresh(app.queue(), None), Some(true));
+        assert!(projection.pending.is_empty());
+        assert_eq!(projection.cancelled.len(), 2);
+        assert!(projection.has_finished());
+    }
+
     #[test]
     fn waiting_controls_follow_order_and_restore_focus_after_removal() {
         use WaitingAction as Action;
@@ -1853,24 +2051,27 @@ mod tests {
         assert!(queue.cancel_queue());
         let second = enqueue(&mut queue, dir.path(), "second.mkv");
         assert_eq!(
-            Section::Finished
-                .jobs(queue.jobs())
+            JobSections::new(queue.jobs())
+                .jobs(Section::Finished, queue.jobs())
                 .map(QueuedJob::id)
                 .collect::<Vec<_>>(),
             [first]
         );
         assert_eq!(
-            Section::Waiting
-                .jobs(queue.jobs())
+            JobSections::new(queue.jobs())
+                .jobs(Section::Waiting, queue.jobs())
                 .map(QueuedJob::id)
                 .collect::<Vec<_>>(),
             [second]
         );
         assert_eq!(
-            summary(queue.jobs(), 1, 2),
+            summary(&JobSections::new(queue.jobs()), 1, 2),
             "0 processing · 2 waiting · 3 finished"
         );
-        assert_eq!(summary(&[], 0, 0), "0 processing · 0 waiting · 0 finished");
+        assert_eq!(
+            summary(&JobSections::default(), 0, 0),
+            "0 processing · 0 waiting · 0 finished"
+        );
         assert_eq!(Section::Waiting.title(), "Waiting");
         assert_eq!(destination(&queue.jobs()[1]), dir.path().join("second.mkv"));
         assert_eq!(status(&queue.jobs()[0], false), "Cancelled");

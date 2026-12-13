@@ -33,24 +33,33 @@ impl WindowOwner {
     }
 }
 
-/// Validate the recorded path immediately before requesting the native shell effect.
-#[cfg(windows)]
-pub(crate) fn run_output_action(action: OutputAction, path: &Path) -> io::Result<()> {
-    run_output_action_with(action, path, launch_output)
-}
+/// A worker-validated recorded output; the shell effect stays on the native UI thread.
+#[derive(Debug)]
+pub(crate) struct ValidatedOutput(std::path::PathBuf);
 
-fn run_output_action_with(
-    action: OutputAction,
-    path: &Path,
-    launch: impl FnOnce(OutputAction, &Path) -> io::Result<()>,
-) -> io::Result<()> {
-    if !path.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "The output file is unavailable",
-        ));
+impl ValidatedOutput {
+    pub(crate) fn check(path: std::path::PathBuf) -> io::Result<Self> {
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "The output file is unavailable",
+            ));
+        }
+        Ok(Self(path))
     }
-    launch(action, path)
+
+    #[cfg(windows)]
+    pub(crate) fn launch(self, action: OutputAction) -> io::Result<()> {
+        self.launch_with(action, launch_output)
+    }
+
+    fn launch_with(
+        self,
+        action: OutputAction,
+        launch: impl FnOnce(OutputAction, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        launch(action, &self.0)
+    }
 }
 
 #[cfg(windows)]
@@ -797,32 +806,36 @@ mod tests {
 
     #[test]
     fn output_actions_validate_at_activation_and_keep_the_published_file() {
-        use super::{OutputAction, run_output_action_with};
+        use super::{OutputAction, ValidatedOutput};
         use std::io;
 
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("export (1).mkv");
         std::fs::write(&output, b"published").unwrap();
         for action in [OutputAction::Open, OutputAction::Reveal] {
-            run_output_action_with(action, &output, |received, path| {
-                assert_eq!(received, action);
-                assert_eq!(path, output);
-                Ok(())
-            })
-            .unwrap();
-            let failure = run_output_action_with(action, &output, |_, _| {
-                Err(io::Error::other("shell rejected the action"))
-            })
-            .unwrap_err();
+            ValidatedOutput::check(output.clone())
+                .unwrap()
+                .launch_with(action, |received, path| {
+                    assert_eq!(received, action);
+                    assert_eq!(path, output);
+                    Ok(())
+                })
+                .unwrap();
+            let failure = ValidatedOutput::check(output.clone())
+                .unwrap()
+                .launch_with(action, |_, _| {
+                    Err(io::Error::other("shell rejected the action"))
+                })
+                .unwrap_err();
             assert_eq!(failure.to_string(), "shell rejected the action");
             assert_eq!(std::fs::read(&output).unwrap(), b"published");
             for missing in [root.path().join("missing.mkv"), root.path().to_path_buf()] {
                 assert_eq!(
-                    run_output_action_with(action, &missing, |_, _| panic!(
-                        "must not launch without a file"
-                    ))
-                    .unwrap_err()
-                    .kind(),
+                    ValidatedOutput::check(missing)
+                        .and_then(|validated| validated
+                            .launch_with(action, |_, _| panic!("must not launch without a file")))
+                        .unwrap_err()
+                        .kind(),
                     io::ErrorKind::NotFound
                 );
             }

@@ -118,25 +118,28 @@ mod native {
             }
         }
 
-        /// Refresh membership on every queue render. A changed group invalidates
+        /// Refresh membership only after projection changes. A changed group invalidates
         /// the preview rather than accidentally moving a different job.
         pub(crate) fn sync(
             &self,
-            groups: [Vec<WaitingTarget>; 2],
+            groups: Option<&[Vec<WaitingTarget>; 2]>,
             scroll: &ScrollHandle,
             viewport_size: Size<Pixels>,
         ) -> bool {
             let mut state = self.state.borrow_mut();
-            let invalid = state.session.as_ref().is_some_and(|session| {
-                state.groups != groups || session.viewport_size != viewport_size
-            });
+            let groups_changed = groups.is_some_and(|groups| &state.groups != groups);
+            let invalid = state
+                .session
+                .as_ref()
+                .is_some_and(|session| groups_changed || session.viewport_size != viewport_size);
             if invalid {
                 state.session = None;
             }
-            state
-                .bounds
-                .retain(|id, _| groups.iter().any(|group| group.contains(id)));
-            state.groups = groups;
+            if let Some(groups) = groups.filter(|_| groups_changed) {
+                let ids: std::collections::HashSet<_> = groups.iter().flatten().copied().collect();
+                state.bounds.retain(|id, _| ids.contains(id));
+                state.groups = (*groups).clone();
+            }
             state.scroll = Some(scroll.clone());
             invalid
         }

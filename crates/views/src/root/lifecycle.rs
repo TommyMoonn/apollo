@@ -84,6 +84,11 @@ impl ApolloRoot {
         if self.lifecycle.exit == ExitState::Failed {
             return;
         }
+        let previous_queue_revision = self.core.queue_origin().map(|_| {
+            self.core
+                .queue()
+                .projection_revision(self.core.discovery().upscale_capabilities())
+        });
         self.poll_file_dialog(window, cx);
         let theme_changed = self.settle_theme_work();
         let wake = self.lifecycle.wake.clone();
@@ -120,7 +125,15 @@ impl ApolloRoot {
             if !changed && !frame_changed && !settings_changed && !theme_changed {
                 return;
             }
-            self.reconcile_queue_focus(window, cx);
+            if previous_queue_revision.is_some_and(|before| {
+                before
+                    != self
+                        .core
+                        .queue()
+                        .projection_revision(self.core.discovery().upscale_capabilities())
+            }) {
+                self.reconcile_queue_focus(window, cx);
+            }
             cx.notify();
         }
     }

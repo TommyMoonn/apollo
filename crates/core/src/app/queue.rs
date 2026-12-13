@@ -16,6 +16,7 @@ use crate::queue::{
 use ::media::media::{intake::SourceIdentity, model::MediaFile};
 use ::media::media::{process::MediaProcessWake, tools::MediaTools};
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     sync::{
         Arc,
@@ -286,6 +287,28 @@ struct QueueExecutionEvent {
     job_id: JobId,
 }
 
+/// Opaque key for derived queue rows. Progress and preview pixels are not inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueProjectionRevision {
+    scheduler: u64,
+    entries: u64,
+    readiness: u64,
+    capabilities: Option<Option<::media::media::tools::VideoEncoderCapabilities>>,
+    waiting_for_tools: bool,
+}
+
+impl QueueProjectionRevision {
+    pub fn scheduler_revision(&self) -> u64 {
+        self.scheduler
+    }
+}
+
+struct ReadinessProjection {
+    revision: QueueProjectionRevision,
+    readiness: Vec<(entries::QueueEntryId, entries::EntryReadiness)>,
+    blocker: Option<String>,
+}
+
 pub struct QueueWorkflow {
     scheduler: MediaQueue,
     pub(crate) entries: entries::QueueEntries,
@@ -294,6 +317,7 @@ pub struct QueueWorkflow {
     inspection: Option<QueueInspectionSession>,
     inspection_cache: InspectionCache,
     admission: entries::admission::AdmissionWorker,
+    readiness_projection: RefCell<Option<ReadinessProjection>>,
 }
 
 struct ActiveInspection {
@@ -535,6 +559,7 @@ impl Default for QueueWorkflow {
             inspection: None,
             inspection_cache: InspectionCache::default(),
             admission: Default::default(),
+            readiness_projection: Default::default(),
         }
     }
 }
@@ -636,12 +661,32 @@ impl QueueWorkflow {
         self.entries.pending_count()
     }
 
+    pub fn projection_revision(
+        &self,
+        capabilities: Option<::media::upscale::draft::UpscaleEncoderCapabilities<'_>>,
+    ) -> QueueProjectionRevision {
+        use ::media::upscale::draft::UpscaleEncoderCapabilities;
+        QueueProjectionRevision {
+            scheduler: self.scheduler.projection_revision(),
+            entries: self.entries.admission_revision,
+            readiness: self.entries.readiness_revision,
+            capabilities: capabilities.map(|caps| match caps {
+                UpscaleEncoderCapabilities::Checking => None,
+                UpscaleEncoderCapabilities::Ready(caps) => Some(caps.clone()),
+            }),
+            waiting_for_tools: self
+                .inspection
+                .as_ref()
+                .is_some_and(|session| session.tools.is_none()),
+        }
+    }
+
     pub fn pending_entry_rows(
         &self,
         capabilities: Option<::media::upscale::draft::UpscaleEncoderCapabilities<'_>>,
     ) -> Vec<entries::PendingEntryRow> {
-        let readiness = self.entries.readiness(&self.scheduler, capabilities);
-        self.pending_rows_from_readiness(&readiness)
+        let projection = self.readiness_projection(capabilities);
+        self.pending_rows_from_readiness(&projection.readiness)
     }
 
     fn pending_rows_from_readiness(
@@ -877,11 +922,14 @@ impl QueueWorkflow {
         if !received && !readiness_lost && !awaiting_launch {
             return;
         }
+        let revision = self.scheduler.projection_revision();
         let sender = self.sender.clone();
         self.scheduler.poll(tools, capabilities_ready, |job_id| {
             queue_execution_wake(job_id, sender.clone(), wake())
         });
-        self.entries.reconcile_scheduler(&self.scheduler);
+        if revision != self.scheduler.projection_revision() {
+            self.entries.reconcile_scheduler(&self.scheduler);
+        }
     }
 }
 
@@ -1001,7 +1049,7 @@ impl Application {
     pub(crate) fn poll_media_queue(&mut self, mut wake: impl FnMut() -> MediaProcessWake) -> bool {
         let admission_changed = self.poll_admission(&mut wake);
         let before = self.queue.scheduler();
-        let pending = before.pending_count();
+        let revision = before.projection_revision();
         let active = before.active_job();
         let starting = before.is_starting();
         let preparing = before.is_preparing();
@@ -1014,7 +1062,7 @@ impl Application {
             wake,
         );
         let after = self.queue.scheduler();
-        let jobs_changed = pending != after.pending_count() || active != after.active_job();
+        let jobs_changed = revision != after.projection_revision() || active != after.active_job();
         admission_changed
             || jobs_changed
             || starting != after.is_starting()

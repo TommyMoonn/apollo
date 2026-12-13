@@ -53,6 +53,7 @@ pub(super) fn queue_progress_state(
 
 pub(super) struct QueuePresentation {
     drag: QueueDrag,
+    projection: queue::QueueProjection,
     drag_scroll_armed: bool,
     queue_confirmation: Option<(QueueConfirmation, String)>,
     active_cancel_focus: FocusHandle,
@@ -65,12 +66,14 @@ pub(super) struct QueuePresentation {
     pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
     expanded_failure: Option<JobId>,
     finished_error: Option<(JobId, String)>,
+    output_action: Option<gpui::Task<()>>,
 }
 
 impl QueuePresentation {
     pub(super) fn new(cx: &Context<ApolloRoot>) -> Self {
         Self {
             drag: QueueDrag::new(cx.entity_id()),
+            projection: queue::QueueProjection::default(),
             drag_scroll_armed: false,
             queue_confirmation: None,
             active_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
@@ -83,6 +86,7 @@ impl QueuePresentation {
             pending_entry_focus: HashMap::new(),
             expanded_failure: None,
             finished_error: None,
+            output_action: None,
         }
     }
 
@@ -192,7 +196,7 @@ impl ApolloRoot {
         }
         let groups = self.waiting_groups();
         if self.queue_ui.drag.sync(
-            groups.clone(),
+            Some(&groups),
             self.page_scroll.handle(),
             window.viewport_size(),
         ) {
@@ -540,6 +544,11 @@ impl ApolloRoot {
         if !self.can_navigate() || self.core.queue_origin().is_none() {
             return;
         }
+        if matches!(action, FinishedAction::Open | FinishedAction::Reveal)
+            && self.queue_ui.output_action.is_some()
+        {
+            return;
+        }
         let Some(job) = self
             .core
             .queue()
@@ -579,11 +588,31 @@ impl ApolloRoot {
                 match self.core.queue_action(command, || progress.begin()) {
                     QueueEffect::Handled(true) => {}
                     QueueEffect::Output(action, output) => {
-                        self.core.settle_output_action(
-                            action,
-                            &output,
-                            native::run_output_action(action, &output),
-                        );
+                        let path = output.clone();
+                        let validation = cx
+                            .background_executor()
+                            .spawn(async move { native::ValidatedOutput::check(path) });
+                        self.queue_ui.output_action = Some(cx.spawn_in(window, async move |root, cx| {
+                            let result = validation.await;
+                            let _ = root.update_in(cx, |root, _, cx| {
+                                root.queue_ui.output_action.take();
+                                let current = root.core.queue().scheduler().jobs().iter().any(|job| {
+                                    job.id() == id && matches!(job.state(), app_core::queue::QueueJobState::Completed { output: path } if path == &output)
+                                });
+                                if root.can_navigate() && root.core.queue_origin().is_some() && current {
+                                    let result = result.and_then(|validated| validated.launch(action));
+                                    if result.is_err() {
+                                        let previous = root.core.queue_action_error_mut().take();
+                                        root.core.settle_output_action(action, &output, result);
+                                        root.queue_ui.finished_error = root.core.queue_action_error_mut().take().map(|error| (id, error));
+                                        *root.core.queue_action_error_mut() = previous;
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }));
+                        cx.notify();
+                        return;
                     }
                     _ => {
                         self.core.queue_action_error_mut().get_or_insert_with(|| "The job action is no longer available. Check the queue and try again.".into());
@@ -811,33 +840,17 @@ impl ApolloRoot {
         }
     }
 
-    pub(super) fn render_queue(
-        &mut self,
-        back: Button<'_>,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (Div, Div, Div) {
-        let groups = self.waiting_groups();
-        if self
-            .queue_ui
-            .drag
-            .sync(groups, self.page_scroll.handle(), window.viewport_size())
-        {
-            // A changed group invalidates the native drag immediately.
-            cx.stop_active_drag(window);
-        }
-        let ids: HashSet<_> = self
-            .core
-            .queue()
-            .scheduler()
-            .waiting_jobs()
+    fn sync_queue_focus_handles(&mut self, cx: &mut Context<Self>) {
+        let scheduler = self.core.queue().scheduler();
+        let projection = &self.queue_ui.projection;
+        let waiting_ids: HashSet<_> = projection
+            .waiting_jobs(scheduler)
             .map(|job| job.id())
             .collect();
         self.queue_ui
             .waiting_focus
-            .retain(|(id, _), _| ids.contains(id));
-        for id in ids {
+            .retain(|(id, _), _| waiting_ids.contains(id));
+        for id in waiting_ids {
             for action in WaitingAction::ALL {
                 self.queue_ui
                     .waiting_focus
@@ -845,26 +858,14 @@ impl ApolloRoot {
                     .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
             }
         }
-        let finished_ids: HashSet<_> = self
-            .core
-            .queue()
-            .scheduler()
-            .jobs()
-            .iter()
-            .filter(|job| job.state().is_terminal())
+        let finished_ids: HashSet<_> = projection
+            .finished_jobs(scheduler)
             .map(|job| job.id())
             .collect();
         self.queue_ui
             .finished_focus
             .retain(|(id, _), _| finished_ids.contains(id));
-        for job in self
-            .core
-            .queue()
-            .scheduler()
-            .jobs()
-            .iter()
-            .filter(|job| job.state().is_terminal())
-        {
+        for job in projection.finished_jobs(scheduler) {
             for action in FinishedAction::ALL
                 .into_iter()
                 .filter(|action| action.allows(job))
@@ -875,24 +876,46 @@ impl ApolloRoot {
                     .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
             }
         }
-        let pending_entries = self
-            .core
-            .queue()
-            .pending_entry_rows(self.core.discovery().upscale_capabilities());
-        let cancelled_entries = self.core.queue().cancelled_entry_rows();
-        let has_finished = !finished_ids.is_empty() || !cancelled_entries.is_empty();
-        let pending_entry_ids: HashSet<_> = pending_entries.iter().map(|entry| entry.id).collect();
+        let pending_ids: HashSet<_> = projection.pending.iter().map(|entry| entry.id).collect();
         self.queue_ui
             .pending_entry_focus
-            .retain(|(id, _), _| pending_entry_ids.contains(id));
-        for entry in &pending_entries {
+            .retain(|(id, _), _| pending_ids.contains(id));
+        for id in pending_ids {
             for action in WaitingAction::ALL {
                 self.queue_ui
                     .pending_entry_focus
-                    .entry((entry.id, action))
+                    .entry((id, action))
                     .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
             }
         }
+    }
+
+    pub(super) fn render_queue(
+        &mut self,
+        back: Button<'_>,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Div, Div) {
+        let focus_changed = self
+            .queue_ui
+            .projection
+            .refresh(
+                self.core.queue(),
+                self.core.discovery().upscale_capabilities(),
+            )
+            .unwrap_or(false);
+        if self.queue_ui.drag.sync(
+            focus_changed.then_some(&self.queue_ui.projection.waiting_groups),
+            self.page_scroll.handle(),
+            window.viewport_size(),
+        ) {
+            cx.stop_active_drag(window);
+        }
+        if focus_changed {
+            self.sync_queue_focus_handles(cx);
+        }
+        let has_finished = self.queue_ui.projection.has_finished();
         let mut add = Button::new("queue-add-files", "Add files", Tone::Standard);
         if self.intake.is_pending() {
             add.state = ActionState::Busy;
@@ -913,7 +936,7 @@ impl ApolloRoot {
             add
         };
         let scheduler = self.core.queue().scheduler();
-        let controls = self.queue_controls();
+        let controls = queue::Controls::for_projection(&self.core, &self.queue_ui.projection);
         let mut primary = Button::new("queue-primary", controls.primary_label, Tone::Primary);
         primary.alternate_labels = &[
             "Start processing",
@@ -978,7 +1001,13 @@ impl ApolloRoot {
         } else {
             cancel_queue
         };
-        let remove_all_available = self.core.queue().can_remove_all();
+        let remove_all_available = scheduler.can_edit()
+            && self
+                .queue_ui
+                .projection
+                .waiting_groups
+                .iter()
+                .any(|group| !group.is_empty());
         let mut remove_all = Button::new("queue-remove-all", "Remove all", Tone::Destructive);
         if remove_all_available && self.can_navigate() {
             remove_all.state =
@@ -1015,14 +1044,14 @@ impl ApolloRoot {
         };
         (
             queue::header(
-                scheduler,
                 queue::HeaderState {
-                    pending_entries: self.core.queue().pending_entry_count(),
-                    cancelled_entries: cancelled_entries.len(),
+                    pending_entries: self.queue_ui.projection.pending.len(),
+                    cancelled_entries: self.queue_ui.projection.cancelled.len(),
+                    projection: &self.queue_ui.projection,
                     back,
                     add,
                     scheduler_actions: components::selector(
-                        (scheduler.pending_count() > 0 && !scheduler.can_edit())
+                        (self.queue_ui.projection.admitted_count() > 0 && !scheduler.can_edit())
                             .then_some(cancel_queue)
                             .into_iter()
                             .chain(remove_all_available.then_some(remove_all))
@@ -1038,8 +1067,7 @@ impl ApolloRoot {
                 let body = queue::body(
                     scheduler,
                     queue::BodyState {
-                        pending_entries: &pending_entries,
-                        cancelled_entries: &cancelled_entries,
+                        projection: &self.queue_ui.projection,
                         active_cancel,
                         clear_finished: has_finished.then_some(clear),
                         action_error: self.core.queue_action_error().map(String::as_str),

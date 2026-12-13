@@ -196,6 +196,9 @@ impl Snapshot {
             };
             *admitted = Some(*job);
         }
+        if !admitted.is_empty() {
+            queue.entries.revise_admission();
+        }
         Ok(admitted)
     }
 }

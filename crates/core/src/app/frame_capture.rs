@@ -1384,6 +1384,26 @@ impl super::Application {
         now: Instant,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> bool {
+        let before = self
+            .frame_context()
+            .and_then(|(media, editor)| editor.selection.valid_position(media));
+        let changed = self.poll_frame_position_inner(now, wake);
+        let after = self
+            .frame_context()
+            .and_then(|(media, editor)| editor.selection.valid_position(media));
+        if before != after
+            && let Some(id) = self.source_entry
+        {
+            self.queue.entries.revise_pending_draft(id);
+        }
+        changed
+    }
+
+    fn poll_frame_position_inner(
+        &mut self,
+        now: Instant,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) -> bool {
         let Some(tools) = self.discovery.ready().cloned() else {
             return false;
         };

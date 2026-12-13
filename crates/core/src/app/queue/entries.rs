@@ -71,7 +71,7 @@ enum EntryState {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub(crate) enum EntryReadiness {
     Inspecting,
     Checking,
@@ -99,7 +99,8 @@ pub(crate) struct QueueEntries {
     entries: Vec<QueueEntry>,
     next_id: u64,
     readiness_worker: ReadinessWorker,
-    admission_revision: u64,
+    pub(super) admission_revision: u64,
+    pub(super) readiness_revision: u64,
     merged: Vec<(QueueEntryId, QueueEntryId)>,
 }
 
@@ -410,6 +411,7 @@ impl QueueEntries {
                 if let Some(drafts) = &mut entry.provisional {
                     drafts.operation_changed = true;
                 }
+                self.revise_admission();
                 true
             }
             _ => false,
@@ -519,6 +521,7 @@ impl QueueEntries {
                 seed: seed.clone(),
             },
         };
+        self.revise_admission();
         true
     }
 
@@ -592,12 +595,16 @@ impl QueueEntries {
         }
         let jobs: std::collections::HashSet<_> =
             scheduler.jobs().iter().map(|job| job.id()).collect();
+        let before = self.entries.len();
         self.entries.retain_mut(|entry| {
             let Some(id) = entry.admitted_job() else {
                 return true;
             };
             jobs.contains(&id)
         });
+        if before != self.entries.len() {
+            self.revise_admission();
+        }
     }
 
     pub(crate) fn cancelled_ids(&self) -> impl Iterator<Item = QueueEntryId> + '_ {
@@ -628,7 +635,11 @@ impl QueueEntries {
         self.entries.retain(|entry| {
             !matches!(entry.state, EntryState::Cancelled { .. }) || !targets.contains(&entry.id)
         });
-        before - self.entries.len()
+        let removed = before - self.entries.len();
+        if removed > 0 {
+            self.revise_admission();
+        }
+        removed
     }
 
     pub(crate) fn remove_pending(&mut self, id: QueueEntryId) -> bool {
@@ -878,19 +889,49 @@ impl QueueWorkflow {
         if !self.scheduler.can_edit() {
             return Some("Wait for the current run to finish before starting again.".to_owned());
         }
-        if let Err(error) = validate_waiting_readiness(&self.scheduler, capabilities) {
-            return Some(self.admission_error_message(&error));
+        self.readiness_projection(capabilities).blocker.clone()
+    }
+
+    pub(super) fn readiness_projection(
+        &self,
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> std::cell::Ref<'_, super::ReadinessProjection> {
+        let revision = self.projection_revision(capabilities);
+        let stale = self
+            .readiness_projection
+            .borrow()
+            .as_ref()
+            .is_none_or(|cached| cached.revision != revision);
+        if stale {
+            let readiness = self.entries.readiness(&self.scheduler, capabilities);
+            let blocker = validate_waiting_readiness(&self.scheduler, capabilities)
+                .err()
+                .map(|error| self.admission_error_message(&error))
+                .or_else(|| self.project_start_blocker(&readiness));
+            *self.readiness_projection.borrow_mut() = Some(super::ReadinessProjection {
+                revision,
+                readiness,
+                blocker,
+            });
         }
-        let readiness = self.entries.readiness(&self.scheduler, capabilities);
-        readiness.into_iter().find_map(|(id, state)| match state {
+        std::cell::Ref::map(self.readiness_projection.borrow(), |cached| {
+            cached.as_ref().expect("readiness projection populated")
+        })
+    }
+
+    fn project_start_blocker(
+        &self,
+        readiness: &[(QueueEntryId, EntryReadiness)],
+    ) -> Option<String> {
+        readiness.iter().find_map(|(id, state)| match state {
             EntryReadiness::Ready | EntryReadiness::Admitted(_) | EntryReadiness::Cancelled => None,
             EntryReadiness::Inspecting => Some("Wait for media inspection to finish.".to_owned()),
             EntryReadiness::Checking => Some(format!(
                 "{}: checking source and output availability.",
-                self.entries.path(id)?.display()
+                self.entries.path(*id)?.display()
             )),
             EntryReadiness::NotReady(reason) => {
-                Some(format!("{}: {reason}", self.entries.path(id)?.display()))
+                Some(format!("{}: {reason}", self.entries.path(*id)?.display()))
             }
         })
     }

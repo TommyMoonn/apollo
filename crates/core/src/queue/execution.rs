@@ -29,6 +29,7 @@ pub struct MediaQueue {
     jobs: Vec<QueuedJob>,
     next_job_id: Option<u64>,
     admission_revision: u64,
+    projection_revision: u64,
     run_state: QueueRunState,
     active_job: Option<JobId>,
     cancellation_pending: bool,
@@ -59,6 +60,7 @@ impl MediaQueue {
             jobs: Vec::new(),
             next_job_id: Some(1),
             admission_revision: 0,
+            projection_revision: 0,
             run_state: QueueRunState::Stopped,
             active_job: None,
             cancellation_pending: false,
@@ -75,7 +77,19 @@ impl MediaQueue {
         self.admission_revision
     }
 
+    pub(crate) fn projection_revision(&self) -> u64 {
+        self.projection_revision
+    }
+
+    fn revise_projection(&mut self) {
+        self.projection_revision = self
+            .projection_revision
+            .checked_add(1)
+            .expect("queue projection revision exhausted");
+    }
+
     fn revise_admission(&mut self) {
+        self.revise_projection();
         self.admission_revision = self
             .admission_revision
             .checked_add(1)
@@ -243,7 +257,8 @@ impl MediaQueue {
                 known.map(|(_, _, path)| path.clone()),
             ));
             if let QueueJobState::Starting { output: running }
-            | QueueJobState::Running { output: running } = job.state()
+            | QueueJobState::Running { output: running }
+            | QueueJobState::Finalizing { output: running } = job.state()
             {
                 let canonical = known.and_then(|(_, _, path)| {
                     (running.parent() == output.parent())
@@ -596,7 +611,11 @@ impl MediaQueue {
         let previous_len = self.jobs.len();
         self.jobs
             .retain(|job| !job.state().is_terminal() || !targets.contains(&job.id()));
-        previous_len - self.jobs.len()
+        let removed = previous_len - self.jobs.len();
+        if removed > 0 {
+            self.revise_projection();
+        }
+        removed
     }
 
     fn prepare_job(
@@ -667,6 +686,7 @@ impl MediaQueue {
                     let state = Self::execution_job_state(self.execution.state().clone());
                     if !state.is_terminal() {
                         self.job_mut(active_job).set_state(state);
+                        self.revise_projection();
                         return;
                     }
                     state
@@ -680,12 +700,14 @@ impl MediaQueue {
                 let job = self.job_mut(active_job);
                 if job.state() != &state {
                     job.set_state(state);
+                    self.revise_projection();
                 }
                 return;
             }
             state
         };
         self.job_mut(active_job).set_state(terminal_state);
+        self.revise_projection();
         self.active_job = None;
         self.cancellation_pending = false;
         assert!(
@@ -735,7 +757,9 @@ impl MediaQueue {
                 return;
             }
             let job_id = job.id();
-            match prepare(job.clone(), tools) {
+            // Leaving Waiting changes both section membership and reservation facts.
+            self.revise_projection();
+            match prepare(self.jobs[index].clone(), tools) {
                 Ok(preparation) => {
                     self.preparation = Some(preparation);
                     self.jobs[index].set_state(QueueJobState::Preparing);
@@ -2890,9 +2914,19 @@ mod tests {
         let mut launcher = |_, _| Ok(processes.next().unwrap());
         let tools = tools(&directory);
         assert!(queue.start_with_launcher(&tools, true, &mut launcher));
+        first.set_progress(2);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(queue.active_progress().unwrap().fraction, Some(0.2));
+        let revision = queue.projection_revision();
+        let waiting: Vec<_> = queue.waiting_jobs().map(|job| job.id()).collect();
         first.set_progress(10);
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
         assert_eq!(queue.active_progress().unwrap().fraction, Some(1.0));
+        assert_eq!(queue.projection_revision(), revision);
+        assert_eq!(
+            queue.waiting_jobs().map(|job| job.id()).collect::<Vec<_>>(),
+            waiting
+        );
         assert!(matches!(
             queue.jobs()[0].state(),
             QueueJobState::Running { .. }
@@ -2903,6 +2937,7 @@ mod tests {
         ));
         queue.poll_with_launcher(Some(&tools), true, &mut launcher);
         assert!(matches!(queue.jobs()[0].state(), QueueJobState::Failed(_)));
+        assert_ne!(queue.projection_revision(), revision);
         assert!(!first_output.exists());
         assert!(queue.active_progress().is_none());
         second.set_progress(2);
