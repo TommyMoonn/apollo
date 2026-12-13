@@ -516,6 +516,71 @@ fn editing_one_waiting_job_leaves_other_entries_and_requests_unchanged() {
 }
 
 #[test]
+fn removing_active_inspection_requests_cancellation_before_releasing_ownership() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.mkv");
+    std::fs::write(&path, b"source").unwrap();
+    let mut app = Application::default();
+    let id = app
+        .queue
+        .entries
+        .import(
+            path.clone(),
+            entries::EntrySeed {
+                session_id: 1,
+                operation: Operation::Remux,
+                defaults: Default::default(),
+                output_directory: None,
+            },
+        )
+        .unwrap();
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (observed, cancellation) = mpsc::channel();
+    let (wake, notified) = mpsc::channel();
+    let timeout = Duration::from_secs(10);
+    let owner = BatchInspectionOwner::spawn_with(
+        vec![path],
+        move || {
+            let _ = wake.send(());
+        },
+        move |_, token| {
+            started.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(timeout).unwrap();
+            observed
+                .send(token.load(std::sync::atomic::Ordering::Acquire))
+                .unwrap();
+            Err("retired".into())
+        },
+    )
+    .unwrap();
+    app.queue.inspection = Some(QueueInspectionSession {
+        owner: Some(owner),
+        active_entries: vec![id],
+        pending: VecDeque::new(),
+        tools: None,
+        wake: Arc::new(|| {}),
+    });
+    running.recv_timeout(timeout).unwrap();
+    assert!(
+        app.queue
+            .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(id)))
+    );
+    app.queue.poll_inspection(None);
+    assert!(app.queue.is_inspecting());
+    assert!(!app.queue.entry_exists(id));
+    release.send(()).unwrap();
+    assert!(cancellation.recv_timeout(timeout).unwrap());
+    notified.recv_timeout(timeout).unwrap();
+    app.queue.poll_inspection(None);
+    assert!(!app.queue.is_inspecting());
+    assert!(!app.queue.entry_exists(id));
+}
+
+#[test]
 fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
     use ::media::media::batch::BatchInspectedMedia;
     use std::time::Duration;
@@ -545,6 +610,7 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         pending.push(id);
     }
     let (started_tx, started_rx) = mpsc::channel();
+    let (cancelled_tx, cancelled_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let release_rx = Mutex::new(release_rx);
     let (wake_tx, wake_rx) = mpsc::channel();
@@ -553,12 +619,15 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         move || {
             let _ = wake_tx.send(());
         },
-        move |path| {
+        move |path, cancellation| {
             started_tx.send(()).unwrap();
             release_rx
                 .lock()
                 .unwrap()
                 .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            cancelled_tx
+                .send(cancellation.load(std::sync::atomic::Ordering::Acquire))
                 .unwrap();
             let mut media = crate::test_fixtures::remux::media();
             media.path = path.to_owned();
@@ -591,6 +660,7 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
     assert!(app.queue.inspection.as_ref().unwrap().pending.is_empty());
     assert!(!app.poll_shutdown(Default::default));
     release_tx.send(()).unwrap();
+    assert!(cancelled_rx.recv_timeout(Duration::from_secs(10)).unwrap());
     wake_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(app.poll_shutdown(Default::default));
     assert!(!app.queue.is_inspecting());

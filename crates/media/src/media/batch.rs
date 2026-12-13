@@ -26,10 +26,26 @@ pub struct BatchInspectedMedia {
     pub media: MediaFile,
 }
 
+fn inspect_source(
+    path: &std::path::Path,
+    probe: impl FnOnce() -> Result<MediaFile, super::probe::MediaProbeError>,
+) -> Result<BatchInspectedMedia, String> {
+    let source_identity = SourceIdentity::read(path).map_err(|error| error.to_string())?;
+    let media = probe().map_err(|error| error.to_string())?;
+    let current = SourceIdentity::read(path).map_err(|error| error.to_string())?;
+    if !source_identity.is_reliably_same(&current) {
+        return Err("The source changed during media inspection. Open it again to retry.".into());
+    }
+    Ok(BatchInspectedMedia {
+        source_identity,
+        media,
+    })
+}
+
 pub struct BatchInspectionOwner {
     receiver: Receiver<BatchInspectionResult>,
-    cancellation: Arc<AtomicBool>,
-    remaining: usize,
+    cancellation: Arc<Vec<AtomicBool>>,
+    complete: bool,
 }
 
 impl BatchInspectionOwner {
@@ -38,13 +54,9 @@ impl BatchInspectionOwner {
         paths: Vec<PathBuf>,
         wake: impl Fn() + Clone + Send + 'static,
     ) -> io::Result<Self> {
-        Self::spawn_with(paths, wake, move |path| {
-            let source_identity = SourceIdentity::read(path).map_err(|error| error.to_string())?;
-            let media =
-                super::probe::probe_media(&tools, path).map_err(|error| error.to_string())?;
-            Ok(BatchInspectedMedia {
-                source_identity,
-                media,
+        Self::spawn_with(paths, wake, move |path, cancellation| {
+            inspect_source(path, || {
+                super::probe::probe_media_cancellable(&tools, path, cancellation)
             })
         })
     }
@@ -55,14 +67,21 @@ impl BatchInspectionOwner {
         inspect: F,
     ) -> io::Result<Self>
     where
-        F: Fn(&std::path::Path) -> Result<BatchInspectedMedia, String> + Send + Sync + 'static,
+        F: Fn(&std::path::Path, &AtomicBool) -> Result<BatchInspectedMedia, String>
+            + Send
+            + Sync
+            + 'static,
     {
         let remaining = paths.len();
         let work = Arc::new(Mutex::new(
             paths.into_iter().enumerate().collect::<VecDeque<_>>(),
         ));
         let inspect = Arc::new(inspect);
-        let cancellation = Arc::new(AtomicBool::new(false));
+        let cancellation = Arc::new(
+            (0..remaining)
+                .map(|_| AtomicBool::new(false))
+                .collect::<Vec<_>>(),
+        );
         let (sender, receiver) = mpsc::channel();
         let worker_count = remaining.min(MAX_BATCH_INSPECTIONS);
 
@@ -76,24 +95,22 @@ impl BatchInspectionOwner {
                 .name(format!("apollo-batch-inspection-{worker_index}"))
                 .spawn(move || {
                     loop {
-                        if worker_cancellation.load(Ordering::Acquire) {
-                            break;
-                        }
                         let next = work.lock().ok().and_then(|mut work| work.pop_front());
                         let Some((index, path)) = next else {
                             break;
                         };
-                        if worker_cancellation.load(Ordering::Acquire) {
-                            break;
+                        let cancelled = &worker_cancellation[index];
+                        if cancelled.load(Ordering::Acquire) {
+                            continue;
                         }
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            inspect(&path)
+                            inspect(&path, cancelled)
                         }))
                         .unwrap_or_else(|_| {
                             Err("Media inspection worker stopped unexpectedly.".to_owned())
                         });
-                        if worker_cancellation.load(Ordering::Acquire) {
-                            break;
+                        if cancelled.load(Ordering::Acquire) {
+                            continue;
                         }
                         if sender
                             .send(BatchInspectionResult { index, result })
@@ -109,20 +126,32 @@ impl BatchInspectionOwner {
                     wake();
                 });
             if let Err(error) = spawned {
-                cancellation.store(true, Ordering::Release);
-                return Err(error);
+                if worker_index == 0 {
+                    return Err(error);
+                }
+                // The existing worker still owns all remaining work. Do not
+                // abandon an active child if an additional worker cannot start.
+                break;
             }
         }
         drop(sender);
         Ok(Self {
             receiver,
             cancellation,
-            remaining,
+            complete: remaining == 0,
         })
     }
 
     pub fn request_cancel(&self) {
-        self.cancellation.store(true, Ordering::Release);
+        for cancellation in self.cancellation.iter() {
+            cancellation.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn cancel_index(&self, index: usize) {
+        if let Some(cancellation) = self.cancellation.get(index) {
+            cancellation.store(true, Ordering::Release);
+        }
     }
 
     pub fn poll(&mut self) -> Vec<BatchInspectionResult> {
@@ -130,12 +159,11 @@ impl BatchInspectionOwner {
         loop {
             match self.receiver.try_recv() {
                 Ok(result) => {
-                    self.remaining = self.remaining.saturating_sub(1);
                     results.push(result);
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.remaining = 0;
+                    self.complete = true;
                     break;
                 }
             }
@@ -144,7 +172,7 @@ impl BatchInspectionOwner {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.remaining == 0
+        self.complete
     }
 }
 
@@ -174,6 +202,100 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_secs(10);
     const SOURCES: usize = 8;
     const EXPECTED_CONCURRENCY: usize = 2;
+
+    #[test]
+    fn source_replaced_during_inspection_cannot_publish_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mkv");
+        std::fs::write(&path, b"before").unwrap();
+        let result = super::inspect_source(&path, || {
+            std::fs::write(&path, b"replacement of different size").unwrap();
+            Ok(MediaFile {
+                path: path.clone(),
+                duration: None,
+                streams: Vec::new(),
+                video_streams: Vec::new(),
+                audio_streams: Vec::new(),
+            })
+        });
+        assert!(result.unwrap_err().contains("source changed"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            super::inspect_source(&path, || panic!("missing input must not launch"))
+                .unwrap_err()
+                .contains("no longer exists")
+        );
+    }
+
+    #[test]
+    fn retired_inspection_holds_its_slot_until_cleanup_without_cancelling_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..2)
+            .map(|index| {
+                let path = dir.path().join(index.to_string());
+                std::fs::write(&path, b"fixture").unwrap();
+                path
+            })
+            .collect();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let (sibling_tx, sibling_rx) = mpsc::channel();
+        let sibling_rx = Mutex::new(sibling_rx);
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let mut owner = BatchInspectionOwner::spawn_with(
+            paths.clone(),
+            move || {
+                let _ = wake_tx.send(());
+            },
+            move |path, cancellation| {
+                let index = path
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                started_tx.send(index).unwrap();
+                if index == 0 {
+                    release_rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                    assert!(cancellation.load(Ordering::Acquire));
+                    return Err("cancelled after cleanup".into());
+                }
+                sibling_rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                assert!(!cancellation.load(Ordering::Acquire));
+                Ok(BatchInspectedMedia {
+                    source_identity: SourceIdentity::read(path).unwrap(),
+                    media: MediaFile {
+                        path: path.to_owned(),
+                        duration: None,
+                        streams: Vec::new(),
+                        video_streams: Vec::new(),
+                        audio_streams: Vec::new(),
+                    },
+                })
+            },
+        )
+        .unwrap();
+        let started = HashSet::from([
+            started_rx.recv_timeout(TIMEOUT).unwrap(),
+            started_rx.recv_timeout(TIMEOUT).unwrap(),
+        ]);
+        assert_eq!(started, HashSet::from([0, 1]));
+        owner.cancel_index(0);
+        sibling_tx.send(()).unwrap();
+        wake_rx.recv_timeout(TIMEOUT).unwrap();
+        let results = owner.poll();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].index, 1);
+        assert!(results[0].result.is_ok());
+        assert!(!owner.is_complete());
+        release_tx.send(()).unwrap();
+        while !owner.is_complete() {
+            wake_rx.recv_timeout(TIMEOUT).unwrap();
+            assert!(owner.poll().is_empty());
+        }
+    }
 
     #[test]
     fn inspection_concurrency_is_bounded_and_results_keep_source_order_identity() {
@@ -216,7 +338,7 @@ mod tests {
             move || {
                 let _ = wake_tx.send(());
             },
-            move |path: &Path| {
+            move |path: &Path, _| {
                 let index: usize = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
                 let current = worker_active.fetch_add(1, Ordering::AcqRel) + 1;
                 worker_peak.fetch_max(current, Ordering::AcqRel);

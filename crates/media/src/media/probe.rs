@@ -1,8 +1,9 @@
 use std::{
     fmt, io,
     path::Path,
-    process::{Command, ExitStatus, Stdio},
-    time::Duration,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -12,13 +13,27 @@ use super::{
         AudioStream, FrameRate, MediaFile, MediaStream, StreamKind, VideoFormat, VideoStream,
         pixel_format_bit_depth,
     },
-    process::background_command,
+    process::{
+        MediaProcess, MediaProcessCommand, MediaProcessFailure, MediaProcessStartError,
+        MediaProcessState, MediaProcessWake,
+    },
     tools::MediaTools,
 };
+
+// Keep complete metadata, including all stream types and tags. Allow generous
+// headroom for unusual inventories while bounding a broken probe.
+const PROBE_JSON_LIMIT: usize = 16 * 1024 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaProbeError {
     LaunchFailed(io::ErrorKind),
+    ProcessFailed(MediaProcessStartError),
+    ReadFailed(io::ErrorKind),
+    TimedOut,
+    OutputTooLarge,
+    Cancelled,
     FfprobeFailed {
         code: Option<i32>,
         diagnostic: String,
@@ -34,6 +49,13 @@ impl fmt::Display for MediaProbeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LaunchFailed(kind) => write!(f, "FFprobe could not start ({kind:?})"),
+            Self::ProcessFailed(error) => write!(f, "FFprobe could not start: {error}"),
+            Self::ReadFailed(kind) => write!(f, "FFprobe output could not be read ({kind:?})"),
+            Self::TimedOut => write!(f, "FFprobe inspection timed out."),
+            Self::OutputTooLarge => {
+                write!(f, "FFprobe metadata exceeded the inspection size limit.")
+            }
+            Self::Cancelled => write!(f, "Media inspection was cancelled."),
             Self::FfprobeFailed {
                 code: Some(code), ..
             } => {
@@ -96,12 +118,83 @@ struct RawTags {
 }
 
 pub fn probe_media(tools: &MediaTools, path: &Path) -> Result<MediaFile, MediaProbeError> {
-    let output = ffprobe_command(&tools.ffprobe, path)
-        .output()
-        .map_err(|error| MediaProbeError::LaunchFailed(error.kind()))?;
+    probe_media_cancellable(tools, path, &AtomicBool::new(false))
+}
 
-    validate_exit_status(output.status, &output.stderr)?;
-    parse_ffprobe_json(path, &output.stdout)
+pub(super) fn probe_media_cancellable(
+    tools: &MediaTools,
+    path: &Path,
+    cancellation: &AtomicBool,
+) -> Result<MediaFile, MediaProbeError> {
+    run_probe(
+        ffprobe_command(&tools.ffprobe, path),
+        path,
+        cancellation,
+        PROBE_TIMEOUT,
+        PROBE_JSON_LIMIT,
+    )
+}
+
+fn run_probe(
+    command: MediaProcessCommand,
+    path: &Path,
+    cancellation: &AtomicBool,
+    timeout: Duration,
+    limit: usize,
+) -> Result<MediaFile, MediaProbeError> {
+    if cancellation.load(Ordering::Acquire) {
+        return Err(MediaProbeError::Cancelled);
+    }
+    let started = Instant::now();
+    let mut process = MediaProcess::launch_with_wake(
+        command.captured_stdout_limit(limit),
+        MediaProcessWake::default(),
+    )
+    .map_err(probe_start_error)?;
+    loop {
+        let state = process.state();
+        let failure = if cancellation.load(Ordering::Acquire) {
+            Some(MediaProbeError::Cancelled)
+        } else if process.captured_stdout_truncated() {
+            Some(MediaProbeError::OutputTooLarge)
+        } else if started.elapsed() >= timeout && !state.is_terminal() {
+            Some(MediaProbeError::TimedOut)
+        } else {
+            None
+        };
+        if let Some(error) = failure {
+            process.stop_and_wait();
+            return Err(error);
+        }
+        match state {
+            MediaProcessState::Starting | MediaProcessState::Running => {
+                thread::sleep(PROBE_POLL_INTERVAL)
+            }
+            MediaProcessState::Completed => {
+                return parse_ffprobe_json(path, &process.captured_stdout_bytes());
+            }
+            MediaProcessState::Failed(MediaProcessFailure::Start(error)) => {
+                return Err(probe_start_error(error));
+            }
+            MediaProcessState::Failed(MediaProcessFailure::Exit(code)) => {
+                return Err(MediaProbeError::FfprobeFailed {
+                    code,
+                    diagnostic: process.diagnostic_stderr(),
+                });
+            }
+            MediaProcessState::Failed(MediaProcessFailure::Io(kind)) => {
+                return Err(MediaProbeError::ReadFailed(kind));
+            }
+            MediaProcessState::Cancelled => return Err(MediaProbeError::Cancelled),
+        }
+    }
+}
+
+fn probe_start_error(error: MediaProcessStartError) -> MediaProbeError {
+    match error {
+        MediaProcessStartError::ProcessLaunchFailed(kind) => MediaProbeError::LaunchFailed(kind),
+        other => MediaProbeError::ProcessFailed(other),
+    }
 }
 
 pub fn parse_ffprobe_json(path: &Path, json: &[u8]) -> Result<MediaFile, MediaProbeError> {
@@ -115,9 +208,8 @@ pub fn parse_ffprobe_json(path: &Path, json: &[u8]) -> Result<MediaFile, MediaPr
     Ok(normalize_probe(path, raw))
 }
 
-fn ffprobe_command(executable: &Path, input: &Path) -> Command {
-    let mut command = background_command(executable);
-    command
+fn ffprobe_command(executable: &Path, input: &Path) -> MediaProcessCommand {
+    MediaProcessCommand::new(executable)
         .args([
             "-v",
             "error",
@@ -127,24 +219,6 @@ fn ffprobe_command(executable: &Path, input: &Path) -> Command {
             "json",
         ])
         .arg(input)
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped());
-    command
-}
-
-fn validate_exit_status(status: ExitStatus, stderr: &[u8]) -> Result<(), MediaProbeError> {
-    if status.success() {
-        Ok(())
-    } else {
-        Err(ffprobe_failure(status.code(), stderr))
-    }
-}
-
-fn ffprobe_failure(code: Option<i32>, stderr: &[u8]) -> MediaProbeError {
-    MediaProbeError::FfprobeFailed {
-        code,
-        diagnostic: String::from_utf8_lossy(stderr).into_owned(),
-    }
 }
 
 fn normalize_probe(path: &Path, raw: RawProbe) -> MediaFile {
@@ -255,15 +329,15 @@ fn known_metadata(value: Option<String>) -> Option<String> {
 mod tests {
     use std::{ffi::OsStr, path::Path};
 
-    use super::{MediaProbeError, ffprobe_command, ffprobe_failure, parse_frame_rate};
+    use super::{MediaProbeError, ffprobe_command, parse_frame_rate};
     use crate::media::model::FrameRate;
 
     #[test]
     fn ffprobe_command_requests_json_format_and_stream_metadata() {
         let command = ffprobe_command(Path::new("/tools/ffprobe"), Path::new("input file.mkv"));
-        let args = command.get_args().collect::<Vec<_>>();
+        let args = command.arguments();
 
-        assert_eq!(command.get_program(), OsStr::new("/tools/ffprobe"));
+        assert_eq!(command.program().as_os_str(), OsStr::new("/tools/ffprobe"));
         assert_eq!(
             args,
             [
@@ -278,16 +352,153 @@ mod tests {
         );
     }
 
+    fn fixture_command(script: &str) -> super::MediaProcessCommand {
+        #[cfg(windows)]
+        {
+            super::MediaProcessCommand::new("cmd.exe").args(["/D", "/S", "/C", script])
+        }
+        #[cfg(not(windows))]
+        {
+            super::MediaProcessCommand::new("sh").args(["-c", script])
+        }
+    }
+
     #[test]
-    fn ffprobe_failure_retains_raw_stderr_for_diagnostics() {
-        let error = ffprobe_failure(Some(1), b"Invalid data found when processing input");
+    fn ffprobe_failure_retains_stderr_for_diagnostics() {
+        let script = if cfg!(windows) {
+            "1>&2 echo probe-failure& exit /b 7"
+        } else {
+            "printf 'probe-failure' >&2; exit 7"
+        };
+        let error = super::run_probe(
+            fixture_command(script),
+            Path::new("fixture"),
+            &super::AtomicBool::new(false),
+            super::PROBE_TIMEOUT,
+            1024,
+        )
+        .unwrap_err();
+        assert!(matches!(error, MediaProbeError::FfprobeFailed {
+            code: Some(7), diagnostic
+        } if diagnostic.trim() == "probe-failure"));
+    }
+
+    #[test]
+    fn complete_json_is_accepted_but_a_valid_truncated_tail_is_rejected() {
+        // The oversized payload ends in a complete JSON document. Parsing
+        // only the retained tail would silently accept the wrong inventory.
+        let script = if cfg!(windows) {
+            "echo {}"
+        } else {
+            r#"printf '{"streams":[]}'"#
+        };
+        let cancellation = super::AtomicBool::new(false);
+        let run = |script, limit| {
+            super::run_probe(
+                fixture_command(script),
+                Path::new("fixture"),
+                &cancellation,
+                super::PROBE_TIMEOUT,
+                limit,
+            )
+        };
+        assert!(run(script, 1024).unwrap().streams.is_empty());
+        let oversized = if cfg!(windows) {
+            "echo invalid-prefix&echo {}"
+        } else {
+            r#"printf 'invalid-prefix{"streams":[]}'"#
+        };
+        let limit = if cfg!(windows) { 4 } else { 14 };
+        assert_eq!(run(oversized, limit), Err(MediaProbeError::OutputTooLarge));
+        assert!(matches!(
+            run("echo malformed", 1024),
+            Err(MediaProbeError::InvalidOutput { .. })
+        ));
+    }
+
+    #[test]
+    fn hanging_probe_times_out_and_can_be_retried() {
+        let script = if cfg!(windows) {
+            "for /L %i in (1,1,2147483647) do @rem"
+        } else {
+            "exec sleep 60"
+        };
+        let cancellation = super::AtomicBool::new(false);
+        // This is an injected policy deadline, not a wall-time assertion.
         assert_eq!(
-            error,
-            MediaProbeError::FfprobeFailed {
-                code: Some(1),
-                diagnostic: "Invalid data found when processing input".to_owned(),
-            }
+            super::run_probe(
+                fixture_command(script),
+                Path::new("fixture"),
+                &cancellation,
+                super::Duration::from_millis(100),
+                1024
+            ),
+            Err(MediaProbeError::TimedOut)
         );
+        assert!(matches!(
+            super::run_probe(
+                fixture_command("echo malformed"),
+                Path::new("fixture"),
+                &cancellation,
+                super::PROBE_TIMEOUT,
+                1024
+            ),
+            Err(MediaProbeError::InvalidOutput { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_during_partial_json_reaps_the_child_before_return() {
+        use std::{
+            sync::{Arc, mpsc},
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let cancellation = Arc::new(super::AtomicBool::new(false));
+        let token = cancellation.clone();
+        let command = super::MediaProcessCommand::new("sh")
+            .args([
+                "-c",
+                r#"printf '{"streams":['; printf '%s' "$$" > "$1"; exec sleep 60"#,
+                "fixture",
+            ])
+            .arg(&marker);
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = super::run_probe(
+                command,
+                Path::new("fixture"),
+                &token,
+                super::PROBE_TIMEOUT,
+                1024,
+            );
+            tx.send(result).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Ok(value) = std::fs::read_to_string(&marker)
+                && let Ok(pid) = value.parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "fixture never started");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        cancellation.store(true, super::Ordering::Release);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Err(MediaProbeError::Cancelled)
+        );
+        worker.join().unwrap();
+        #[cfg(target_os = "linux")]
+        assert!(
+            !Path::new("/proc").join(pid.to_string()).exists(),
+            "probe child survived settlement"
+        );
+        #[cfg(not(target_os = "linux"))]
+        let _ = pid;
     }
 
     #[test]

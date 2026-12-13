@@ -101,7 +101,7 @@ impl QueueWorkflow {
                 WaitingTarget::Pending(id) => {
                     let removed = self.entries.remove_pending(id);
                     if removed && let Some(session) = &mut self.inspection {
-                        session.pending.retain(|(_, pending)| *pending != id);
+                        session.retire_entry(id);
                     }
                     removed
                 }
@@ -295,6 +295,15 @@ struct QueueInspectionSession {
 }
 
 impl QueueInspectionSession {
+    fn retire_entry(&mut self, id: entries::QueueEntryId) {
+        self.pending.retain(|(_, pending)| *pending != id);
+        if let Some(owner) = &self.owner
+            && let Some(index) = self.active_entries.iter().position(|entry| *entry == id)
+        {
+            owner.cancel_index(index);
+        }
+    }
+
     fn start_next(&mut self, entries: &mut entries::QueueEntries) -> bool {
         let Some(tools) = &self.tools else {
             return false;
@@ -390,7 +399,7 @@ impl QueueWorkflow {
                     if self.entries.cancel_pending(id) {
                         changed = true;
                         if let Some(session) = &mut self.inspection {
-                            session.pending.retain(|(_, pending)| *pending != id);
+                            session.retire_entry(id);
                         }
                     }
                 }

@@ -322,6 +322,11 @@ impl MediaProcess {
         lock_unpoisoned(&self.captured_stdout).as_lossy_string()
     }
 
+    /// Whether capture lost any bytes to its configured tail limit.
+    pub fn captured_stdout_truncated(&self) -> bool {
+        lock_unpoisoned(&self.captured_stdout).truncated
+    }
+
     pub fn captured_stdout_bytes(&self) -> Vec<u8> {
         lock_unpoisoned(&self.captured_stdout).bytes.clone()
     }
@@ -512,6 +517,7 @@ enum ChildPoll {
 struct BoundedDiagnostic {
     limit: usize,
     bytes: Vec<u8>,
+    truncated: bool,
 }
 
 impl BoundedDiagnostic {
@@ -519,6 +525,7 @@ impl BoundedDiagnostic {
         Self {
             limit,
             bytes: Vec::with_capacity(limit.min(4096)),
+            truncated: false,
         }
     }
 
@@ -527,6 +534,7 @@ impl BoundedDiagnostic {
             return;
         }
 
+        self.truncated |= bytes.len() > self.limit.saturating_sub(self.bytes.len());
         if bytes.len() >= self.limit {
             self.bytes.clear();
             self.bytes

@@ -251,10 +251,14 @@ impl MediaError {
             MediaProbeError::LaunchFailed(io::ErrorKind::NotFound) => {
                 Self::with_diagnostic(MediaErrorKind::FfprobeUnavailable, error.to_string())
             }
-            MediaProbeError::LaunchFailed(_) => {
+            MediaProbeError::LaunchFailed(_) | MediaProbeError::ProcessFailed(_) => {
                 Self::with_diagnostic(MediaErrorKind::FfprobeValidationFailed, error.to_string())
             }
-            MediaProbeError::InvalidOutput { .. } => {
+            MediaProbeError::InvalidOutput { .. }
+            | MediaProbeError::ReadFailed(_)
+            | MediaProbeError::TimedOut
+            | MediaProbeError::OutputTooLarge
+            | MediaProbeError::Cancelled => {
                 Self::with_diagnostic(MediaErrorKind::ProbeFailure, error.to_string())
             }
             MediaProbeError::FfprobeFailed { diagnostic, .. } => Self::new(
