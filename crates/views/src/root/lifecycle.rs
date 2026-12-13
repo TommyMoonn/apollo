@@ -1,5 +1,6 @@
 //! Foreground wake subscription, worker settlement and graceful close.
 use super::ApolloRoot;
+use crate::settings_file::CloseStatus;
 use ::ui::{
     components::{self, ActionState, Button, Tone},
     design::Palette,
@@ -7,8 +8,9 @@ use ::ui::{
 use app_core::{
     app::{background, discovery::MediaToolsState},
     progress_wake::MediaProgressWakeOwner,
+    settings,
 };
-use gpui::{Context, InteractiveElement, Task, Window, div};
+use gpui::{Context, InteractiveElement, Task, Window, div, prelude::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExitState {
@@ -83,10 +85,21 @@ impl ApolloRoot {
             return;
         }
         self.poll_file_dialog(window, cx);
+        let wake = self.lifecycle.wake.clone();
+        let settings_changed =
+            self.settings_file
+                .poll(self.core.settings(), settings::settings_path, move || {
+                    background::notify(&wake)
+                });
         let progress = &mut self.lifecycle.progress_wake;
         if self.core.is_closing() {
-            if self.core.poll_shutdown(|| progress.begin()) && !self.intake.is_pending() {
-                if self.core.shutdown_failure().is_some() {
+            if self.core.poll_shutdown(|| progress.begin())
+                && !self.intake.is_pending()
+                && self.settings_file.close_status() != CloseStatus::Pending
+            {
+                if self.core.shutdown_failure().is_some()
+                    || self.settings_file.close_status() == CloseStatus::Failed
+                {
                     self.lifecycle.exit = ExitState::Failed;
                     window.focus(&self.dialog_focus, cx);
                     cx.notify();
@@ -102,7 +115,7 @@ impl ApolloRoot {
                 self.persist_settings();
             }
             let frame_changed = self.settle_frame_work(window, cx);
-            if !changed && !frame_changed {
+            if !changed && !frame_changed && !settings_changed {
                 return;
             }
             self.reconcile_queue_focus(window, cx);
@@ -163,6 +176,7 @@ impl ApolloRoot {
 
     fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.core.begin_shutdown() {
+            self.cancel_appearance_drags(cx);
             self.flush_settings_on_close(window, cx);
             self.frame_ui.clear_preview(window);
             self.lifecycle.exit = ExitState::Settling;
@@ -242,7 +256,20 @@ impl ApolloRoot {
                 components::centered_spinner("shutdown", "Closing Apollo", palette)
             }
             ExitState::Failed => {
-                let mut exit = Button::new("acknowledge-close", "Exit", Tone::Primary);
+                let settings_failed = self.settings_file.close_status() == CloseStatus::Failed;
+                let mut exit = Button::new(
+                    "acknowledge-close",
+                    if settings_failed {
+                        "Exit without saving"
+                    } else {
+                        "Exit"
+                    },
+                    if settings_failed {
+                        Tone::Standard
+                    } else {
+                        Tone::Primary
+                    },
+                );
                 exit.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, _| {
                     if root.lifecycle.exit == ExitState::Failed {
                         window.remove_window();
@@ -255,11 +282,49 @@ impl ApolloRoot {
                     message.push_str("\n\n");
                     message.push_str(&error.to_string());
                 }
+                let (title, action) = if settings_failed {
+                    message.push_str("\n\nYour latest preferences have not been saved.");
+                    if let Some(error) = self.settings_file.error() {
+                        message.push_str("\n\n");
+                        message.push_str(error);
+                    }
+                    let mut retry =
+                        Button::new("retry-close-settings", "Retry saving", Tone::Primary);
+                    retry.state =
+                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                            if root.lifecycle.exit == ExitState::Failed {
+                                root.lifecycle.exit = ExitState::Settling;
+                                root.persist_settings();
+                                window.focus(&root.focus, cx);
+                                cx.notify();
+                                root.settle_background(window, cx);
+                            }
+                        })));
+                    (
+                        "Could not save preferences",
+                        div()
+                            .id("close-settings-actions")
+                            .flex()
+                            .flex_wrap()
+                            .gap(::ui::design::ui_px(::ui::design::METRICS.related))
+                            .child(exit.render(palette, window))
+                            .child(
+                                retry
+                                    .render(palette, window)
+                                    .track_focus(&self.dialog_focus),
+                            ),
+                    )
+                } else {
+                    (
+                        "A job failed while closing",
+                        exit.render(palette, window).track_focus(&self.dialog_focus),
+                    )
+                };
                 components::centered_state(
                     components::StateIcon::Error,
-                    "A job failed while closing",
+                    title,
                     message,
-                    Some(exit.render(palette, window).track_focus(&self.dialog_focus)),
+                    Some(action),
                     palette,
                 )
             }

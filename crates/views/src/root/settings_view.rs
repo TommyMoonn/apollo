@@ -1721,7 +1721,9 @@ impl ApolloRoot {
         self.settings_ui.window_geometry_save = None;
         let before = self.core.settings().clone();
         self.capture_window_geometry(window, cx);
-        self.persist_changed_settings(&before);
+        if self.core.settings() != &before {
+            self.settings_file.mark_dirty();
+        }
         self.persist_settings();
     }
 
@@ -1819,8 +1821,11 @@ impl ApolloRoot {
     }
 
     pub(super) fn persist_settings(&mut self) {
+        let wake = self.lifecycle.wake.clone();
         self.settings_file
-            .save(self.core.settings(), settings::settings_path);
+            .save(self.core.settings(), settings::settings_path, move || {
+                app_core::app::background::notify(&wake);
+            });
     }
 
     pub(super) fn settings_feedback(
@@ -1835,7 +1840,10 @@ impl ApolloRoot {
                 .flex_col()
                 .gap(ui_px(M.related))
                 .child(components::inline_message(error.to_owned(), palette));
-            if self.settings_file.is_dirty() && !self.intake.is_pending() {
+            if self.settings_file.is_dirty()
+                && !self.settings_file.is_pending()
+                && !self.intake.is_pending()
+            {
                 let mut retry =
                     Button::new("retry-settings", "Retry saving preferences", Tone::Standard);
                 retry.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
