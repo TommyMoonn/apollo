@@ -3,7 +3,8 @@
 pub mod entries;
 use super::{Application, Operation, editor::OperationEditorState};
 use ::media::media::batch::{
-    BatchInspectionResult, InspectionOutcome, InspectionPool, MAX_BATCH_INSPECTIONS,
+    BatchInspectionResult, InspectionCache, InspectionOutcome, InspectionPool,
+    MAX_BATCH_INSPECTIONS,
 };
 
 #[cfg(test)]
@@ -291,6 +292,7 @@ pub struct QueueWorkflow {
     sender: mpsc::Sender<QueueExecutionEvent>,
     receiver: mpsc::Receiver<QueueExecutionEvent>,
     inspection: Option<QueueInspectionSession>,
+    inspection_cache: InspectionCache,
     admission: entries::admission::AdmissionWorker,
 }
 
@@ -348,6 +350,7 @@ impl QueueInspectionSession {
         &mut self,
         entries: &mut entries::QueueEntries,
         selected: Option<entries::QueueEntryId>,
+        cache: &InspectionCache,
     ) -> bool {
         let Some(tools) = &self.tools else {
             return false;
@@ -357,7 +360,7 @@ impl QueueInspectionSession {
         }
         if self.pool.is_none() {
             let wake = self.wake.clone();
-            match InspectionPool::spawn(tools.clone(), move || wake()) {
+            match InspectionPool::spawn(tools.clone(), cache.clone(), move || wake()) {
                 Ok(pool) => self.pool = Some(pool),
                 Err(error) => return self.fail_pending(entries, &error.to_string()),
             }
@@ -421,6 +424,7 @@ impl QueueInspectionSession {
         &mut self,
         entries: &mut entries::QueueEntries,
         selected: Option<entries::QueueEntryId>,
+        cache: &InspectionCache,
     ) -> bool {
         let mut changed = false;
         if let Some(pool) = &mut self.pool {
@@ -449,26 +453,30 @@ impl QueueInspectionSession {
                             } else if entries.is_inspecting(active.id)
                                 && let Some(path) = entries.path(active.id)
                             {
-                                // The retained draft was removed or admitted during the read.
-                                // Reinspect against the current candidate set, never resurrect it.
+                                // The retained draft was removed or admitted while the worker checked it.
                                 self.pending.push_front((path.to_path_buf(), active.id));
                             }
                         }
-                        Ok(InspectionOutcome::Inspected(inspected)) => {
+                        Ok(InspectionOutcome::Inspected {
+                            inspected,
+                            probe_identity,
+                        }) => {
                             if entries.has_new_reuse_candidate(
                                 &inspected.source_identity,
                                 &checked_candidates,
+                                probe_identity.as_ref(),
                             ) && entries.is_inspecting(active.id)
                                 && let Some(path) = entries.path(active.id)
                             {
-                                // A sibling may have established this alias during our probe.
-                                // Resolve it on the worker before publishing a second draft.
+                                // A sibling established an alias after dispatch. Recheck its path;
+                                // the shared cache avoids launching another probe.
                                 self.pending.push_front((path.to_path_buf(), active.id));
                             } else {
                                 changed |= entries.settle_with_output(
                                     active.id,
-                                    Ok(inspected),
+                                    Ok(*inspected),
                                     output_directory,
+                                    probe_identity,
                                 );
                             }
                         }
@@ -492,7 +500,7 @@ impl QueueInspectionSession {
                 }
             }
         }
-        changed |= self.start_next(entries, selected);
+        changed |= self.start_next(entries, selected, cache);
         if self.pending.is_empty()
             && self.active.iter().all(Option::is_none)
             && let Some(pool) = &mut self.pool
@@ -525,6 +533,7 @@ impl Default for QueueWorkflow {
             sender,
             receiver,
             inspection: None,
+            inspection_cache: InspectionCache::default(),
             admission: Default::default(),
         }
     }
@@ -744,7 +753,7 @@ impl QueueWorkflow {
         if session.tools.is_none() {
             session.tools = tools.cloned();
         }
-        let changed = session.poll(&mut self.entries, selected);
+        let changed = session.poll(&mut self.entries, selected, &self.inspection_cache);
         if session.pool.is_none() && session.pending.is_empty() {
             self.inspection = None;
         }

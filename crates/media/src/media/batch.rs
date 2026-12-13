@@ -11,6 +11,10 @@ use std::{
 
 use super::{intake::SourceIdentity, model::MediaFile, tools::MediaTools};
 
+mod cache;
+pub use cache::InspectionCache;
+use cache::{Claim, Key};
+
 pub const MAX_BATCH_INSPECTIONS: usize = 2;
 
 #[derive(Debug)]
@@ -23,7 +27,10 @@ pub struct BatchInspectionResult {
 
 #[derive(Debug)]
 pub enum InspectionOutcome {
-    Inspected(BatchInspectedMedia),
+    Inspected {
+        inspected: Box<BatchInspectedMedia>,
+        probe_identity: Option<SourceIdentity>,
+    },
     Reused {
         entry: u64,
         source_identity: SourceIdentity,
@@ -37,6 +44,7 @@ pub struct InspectionCandidate {
     pub entry: u64,
     pub path: PathBuf,
     pub identity: SourceIdentity,
+    pub probe_identity: SourceIdentity,
 }
 
 #[derive(Debug)]
@@ -47,32 +55,86 @@ pub struct BatchInspectedMedia {
 
 fn inspect_source(
     path: &Path,
+    tool: &Path,
     reusable: &[InspectionCandidate],
+    cache: &InspectionCache,
+    cancellation: &AtomicBool,
     probe: impl FnOnce() -> Result<MediaFile, super::probe::MediaProbeError>,
 ) -> Result<InspectionOutcome, String> {
     let source_identity = SourceIdentity::read(path).map_err(|error| error.to_string())?;
-    let matched = reusable.iter().rev().find(|candidate| {
-        candidate.identity.is_reliably_same(&source_identity)
-            && (candidate.path == path
-                || SourceIdentity::read(&candidate.path)
-                    .is_ok_and(|current| candidate.identity.is_reliably_same(&current)))
-    });
-    let outcome = if let Some(candidate) = matched {
-        InspectionOutcome::Reused {
-            entry: candidate.entry,
-            source_identity: source_identity.clone(),
+    let tool_identity = SourceIdentity::read(tool).ok();
+    // Revalidate before publication, including after a potentially long
+    // single-flight wait.
+    let validate = || {
+        if cancellation.load(Ordering::Acquire) {
+            return Err("Media inspection cancelled.".to_owned());
         }
-    } else {
-        InspectionOutcome::Inspected(BatchInspectedMedia {
-            media: probe().map_err(|error| error.to_string())?,
-            source_identity: source_identity.clone(),
-        })
+        let current = SourceIdentity::read(path).map_err(|error| error.to_string())?;
+        if !source_identity.is_reliably_same(&current) {
+            return Err(
+                "The source changed during media inspection. Open it again to retry.".into(),
+            );
+        }
+        if let Some(identity) = tool_identity
+            .as_ref()
+            .filter(|identity| identity.cacheable())
+            && !SourceIdentity::read(tool).is_ok_and(|current| identity.is_reliably_same(&current))
+        {
+            return Err(
+                "FFprobe changed during media inspection. Open the file again to retry.".into(),
+            );
+        }
+        Ok(())
     };
-    let current = SourceIdentity::read(path).map_err(|error| error.to_string())?;
-    if !source_identity.is_reliably_same(&current) {
-        return Err("The source changed during media inspection. Open it again to retry.".into());
+    if source_identity.cacheable()
+        && let Some(tool) = tool_identity.as_ref().filter(|tool| tool.cacheable())
+        && let Some(candidate) = reusable.iter().rev().find(|candidate| {
+            candidate.identity.is_reliably_same(&source_identity)
+                && candidate.probe_identity.is_reliably_same(tool)
+                && (candidate.path == path
+                    || SourceIdentity::read(&candidate.path)
+                        .is_ok_and(|current| candidate.identity.is_reliably_same(&current)))
+        })
+    {
+        validate()?;
+        return Ok(InspectionOutcome::Reused {
+            entry: candidate.entry,
+            source_identity,
+        });
     }
-    Ok(outcome)
+    let claim = if source_identity.cacheable()
+        && let Some(tool) = tool_identity.as_ref().filter(|tool| tool.cacheable())
+    {
+        Some(cache.claim(
+            Key {
+                source: source_identity.clone(),
+                tool: tool.clone(),
+            },
+            cancellation,
+        )?)
+    } else {
+        None
+    };
+    if cancellation.load(Ordering::Acquire) {
+        return Err("Media inspection cancelled.".into());
+    }
+    let mut media = match &claim {
+        Some(Claim::Hit(media)) => (**media).clone(),
+        _ => probe().map_err(|error| error.to_string())?,
+    };
+    media.path = path.to_path_buf();
+    validate()?;
+    if let Some(Claim::Probe(flight)) = &claim {
+        flight.publish(media.clone(), cancellation)?;
+    }
+    let inspected = BatchInspectedMedia {
+        source_identity,
+        media,
+    };
+    Ok(InspectionOutcome::Inspected {
+        inspected: Box::new(inspected),
+        probe_identity: tool_identity.filter(|identity| identity.cacheable()),
+    })
 }
 
 struct InspectionTask {
@@ -94,10 +156,11 @@ pub struct InspectionPool {
 impl InspectionPool {
     pub fn spawn(
         tools: MediaTools,
+        cache: InspectionCache,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> io::Result<Self> {
         Self::spawn_worker(wake, move |path, reusable, cancellation| {
-            inspect_source(path, reusable, || {
+            inspect_source(path, &tools.ffprobe, reusable, &cache, cancellation, || {
                 super::probe::probe_media_cancellable(&tools, path, cancellation)
             })
         })
@@ -111,7 +174,10 @@ impl InspectionPool {
         F: Fn(&Path, &AtomicBool) -> Result<BatchInspectedMedia, String> + Send + Sync + 'static,
     {
         Self::spawn_worker(wake, move |path, _, cancellation| {
-            inspect(path, cancellation).map(InspectionOutcome::Inspected)
+            inspect(path, cancellation).map(|inspected| InspectionOutcome::Inspected {
+                inspected: Box::new(inspected),
+                probe_identity: None,
+            })
         })
     }
 
@@ -168,14 +234,9 @@ impl InspectionPool {
                                     if results
                                         .send(BatchInspectionResult {
                                             index: task.index,
-                                            output_directory: task.output_directory.filter(
-                                                |path| {
-                                                    matches!(
-                                                        &result,
-                                                        Ok(InspectionOutcome::Inspected(_))
-                                                    ) && path.is_dir()
-                                                },
-                                            ),
+                                            output_directory: task
+                                                .output_directory
+                                                .filter(|path| result.is_ok() && path.is_dir()),
                                             checked_candidates: task
                                                 .reusable
                                                 .iter()
@@ -255,92 +316,4 @@ impl InspectionPool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn unchanged_alias_reuses_identity_without_probing_but_changed_source_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.mkv");
-        let alias = dir.path().join(".").join("source.mkv");
-        std::fs::write(&path, b"before").unwrap();
-        let retained = InspectionCandidate {
-            entry: 7,
-            path: path.clone(),
-            identity: SourceIdentity::read(&path).unwrap(),
-        };
-        assert!(matches!(
-            inspect_source(&alias, std::slice::from_ref(&retained), || panic!(
-                "unchanged source must not probe"
-            ))
-            .unwrap(),
-            InspectionOutcome::Reused { entry: 7, .. }
-        ));
-        std::fs::write(&path, b"replacement of different size").unwrap();
-        let result = inspect_source(&alias, &[retained], || {
-            Ok(MediaFile {
-                path: alias.clone(),
-                duration: None,
-                streams: Vec::new(),
-                video_streams: Vec::new(),
-                audio_streams: Vec::new(),
-            })
-        })
-        .unwrap();
-        assert!(matches!(result, InspectionOutcome::Inspected(_)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn retargeted_retained_alias_is_not_reused_for_the_original_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("original.mkv");
-        let other = dir.path().join("other.mkv");
-        let alias = dir.path().join("alias.mkv");
-        std::fs::write(&original, b"original").unwrap();
-        std::fs::write(&other, b"different").unwrap();
-        std::os::unix::fs::symlink(&original, &alias).unwrap();
-        let candidate = InspectionCandidate {
-            entry: 9,
-            path: alias.clone(),
-            identity: SourceIdentity::read(&alias).unwrap(),
-        };
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(&other, &alias).unwrap();
-
-        let result = inspect_source(&original, &[candidate], || {
-            Ok(MediaFile {
-                path: original.clone(),
-                duration: None,
-                streams: Vec::new(),
-                video_streams: Vec::new(),
-                audio_streams: Vec::new(),
-            })
-        })
-        .unwrap();
-        assert!(matches!(result, InspectionOutcome::Inspected(_)));
-    }
-
-    #[test]
-    fn source_replaced_during_inspection_cannot_publish_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.mkv");
-        std::fs::write(&path, b"before").unwrap();
-        let result = super::inspect_source(&path, &[], || {
-            std::fs::write(&path, b"replacement of different size").unwrap();
-            Ok(MediaFile {
-                path: path.clone(),
-                duration: None,
-                streams: Vec::new(),
-                video_streams: Vec::new(),
-                audio_streams: Vec::new(),
-            })
-        });
-        assert!(result.unwrap_err().contains("source changed"));
-        std::fs::remove_file(&path).unwrap();
-        assert!(
-            super::inspect_source(&path, &[], || panic!("missing input must not launch"))
-                .unwrap_err()
-                .contains("no longer exists")
-        );
-    }
-}
+mod tests;

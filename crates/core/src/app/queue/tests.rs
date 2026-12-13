@@ -1258,3 +1258,75 @@ fn intake_and_navigation_do_not_wait_for_a_held_identity_read() {
     assert!(!app.queue.entry_exists(first_id));
     assert!(app.queue.scheduler().jobs().is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn inspection_cache_survives_idle_sessions_without_reusing_drafts_or_stale_tool_metadata() {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.mkv");
+    let probe = dir.path().join("ffprobe");
+    let count = dir.path().join("ffprobe.count");
+    std::fs::write(&source, b"source fixture").unwrap();
+    let write_probe = |duration: &str| {
+        let script = format!(
+            "#!/bin/sh\nprintf x >> \"$0.count\"\nprintf '%s' '{{\"streams\":[{{\"index\":0,\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1280,\"height\":720}}],\"format\":{{\"duration\":\"{duration}\"}}}}'\n"
+        );
+        std::fs::write(&probe, script).unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    write_probe("2");
+    let tools = MediaTools::new(dir.path().join("ffmpeg"), &probe);
+    let mut workflow = QueueWorkflow::default();
+    let import = |workflow: &mut QueueWorkflow, session| {
+        let (wake, notified) = mpsc::channel();
+        let id = workflow
+            .import_paths(
+                vec![source.clone()],
+                QueueImportSeed {
+                    session_ids: vec![session],
+                    operation: Operation::Remux,
+                    defaults: Default::default(),
+                    output_directory: None,
+                },
+                Some(tools.clone()),
+                move || {
+                    let _ = wake.send(());
+                },
+            )
+            .unwrap()[0];
+        workflow.poll_inspection(Some(&tools), Some(id));
+        while workflow.is_inspecting() {
+            notified.recv_timeout(Duration::from_secs(10)).unwrap();
+            workflow.poll_inspection(Some(&tools), Some(id));
+        }
+        id
+    };
+    let first = import(&mut workflow, 1);
+    let custom = dir.path().join("custom.mp4");
+    workflow
+        .entries
+        .editor_mut(first)
+        .unwrap()
+        .remux
+        .set_custom_output_path(custom.clone());
+    assert!(workflow.entries.remove_pending(first));
+    let reopened = import(&mut workflow, 2);
+    let editor = workflow.entries.editor(reopened).unwrap();
+    assert_eq!(editor.session_id, 2);
+    assert_ne!(editor.remux.output_path(), custom);
+    assert_eq!(editor.media.duration, Some(Duration::from_secs(2)));
+    assert_eq!(std::fs::read(&count).unwrap(), b"x");
+    write_probe("300");
+    let refreshed = import(&mut workflow, 3);
+    assert_ne!(refreshed, reopened);
+    assert_eq!(
+        workflow.entries.editor(reopened).unwrap().media.duration,
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        workflow.entries.editor(refreshed).unwrap().media.duration,
+        Some(Duration::from_secs(300))
+    );
+    assert_eq!(std::fs::read(&count).unwrap(), b"xx");
+}

@@ -142,20 +142,25 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source file.mkv");
     std::fs::write(&source, b"fixture").unwrap();
+    let probe = root.path().join("ffprobe");
+    std::fs::write(&probe, b"retained probe fixture; must not execute").unwrap();
     let mut app = Application {
         discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(MediaTools::new(
             "missing-ffmpeg",
-            "missing-ffprobe",
+            &probe,
         ))),
         ..Application::default()
     };
     let mut retained = media();
     retained.path = source.clone();
-    app.open_test_source(
+    let entry = app.open_test_source(
         SourceIdentity::read(&source).unwrap(),
         retained,
         Operation::Remux,
     );
+    app.queue
+        .entries
+        .record_probe_identity(entry, Some(SourceIdentity::read(&probe).unwrap()));
     let session = app
         .source_workspace_editor()
         .map(|editor| editor.session_id);

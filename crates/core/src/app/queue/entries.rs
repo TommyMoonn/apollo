@@ -50,6 +50,7 @@ struct QueueEntry {
     id: QueueEntryId,
     path: PathBuf,
     identity: Option<SourceIdentity>,
+    probe_identity: Option<SourceIdentity>,
     readiness_check: Option<ReadinessCheck>,
     state: EntryState,
     provisional: Option<Box<ProvisionalDrafts>>,
@@ -126,6 +127,7 @@ impl QueueEntries {
             provisional: Some(Box::new(ProvisionalDrafts::new(&path, seed.defaults))),
             path,
             identity: None,
+            probe_identity: None,
             readiness_check: None,
             state: EntryState::Inspecting(seed),
         });
@@ -169,6 +171,7 @@ impl QueueEntries {
                     entry: entry.id.get(),
                     path: entry.path.clone(),
                     identity: entry.identity.clone()?,
+                    probe_identity: entry.probe_identity.clone()?,
                 })
             })
             .collect()
@@ -178,10 +181,18 @@ impl QueueEntries {
         &self,
         identity: &SourceIdentity,
         checked: &[u64],
+        probe_identity: Option<&SourceIdentity>,
     ) -> bool {
+        let Some(probe_identity) = probe_identity else {
+            return false;
+        };
         self.entries.iter().any(|entry| {
             matches!(&entry.state, EntryState::Draft { admitted: None, .. })
                 && !checked.contains(&entry.id.get())
+                && entry
+                    .probe_identity
+                    .as_ref()
+                    .is_some_and(|previous| previous.is_reliably_same(probe_identity))
                 && entry
                     .identity
                     .as_ref()
@@ -193,6 +204,16 @@ impl QueueEntries {
         match &self.entry(id)?.state {
             EntryState::Inspecting(seed) => seed.output_directory.clone(),
             _ => None,
+        }
+    }
+
+    pub(in crate::app) fn record_probe_identity(
+        &mut self,
+        id: QueueEntryId,
+        identity: Option<SourceIdentity>,
+    ) {
+        if let Some(entry) = self.entry_mut(id) {
+            entry.probe_identity = identity;
         }
     }
 
@@ -241,6 +262,9 @@ impl QueueEntries {
                 .media
                 .clone();
             media.path = self.path(id).expect("provisional exists").to_path_buf();
+            let probe_identity = self
+                .entry(existing)
+                .and_then(|entry| entry.probe_identity.clone());
             return self.settle_with_output(
                 id,
                 Ok(BatchInspectedMedia {
@@ -248,6 +272,7 @@ impl QueueEntries {
                     source_identity: identity.clone(),
                 }),
                 output_directory,
+                probe_identity,
             );
         }
         // If a later import established the draft first, retain that editor but
@@ -294,6 +319,7 @@ impl QueueEntries {
             provisional: None,
             path: editor.media.path.clone(),
             identity: Some(identity),
+            probe_identity: None,
             readiness_check: None,
             state: EntryState::Draft {
                 editor: Box::new(editor),
@@ -447,7 +473,7 @@ impl QueueEntries {
         result: Result<BatchInspectedMedia, String>,
     ) -> bool {
         let output = self.output_seed(id);
-        self.settle_with_output(id, result, output)
+        self.settle_with_output(id, result, output, None)
     }
 
     pub(super) fn settle_with_output(
@@ -455,6 +481,7 @@ impl QueueEntries {
         id: QueueEntryId,
         result: Result<BatchInspectedMedia, String>,
         output_directory: Option<PathBuf>,
+        probe_identity: Option<SourceIdentity>,
     ) -> bool {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return false;
@@ -478,6 +505,7 @@ impl QueueEntries {
                     *drafts,
                 );
                 entry.identity = Some(identity);
+                entry.probe_identity = probe_identity;
                 if let Some(directory) = &output_directory {
                     editor.seed_output_directory(directory);
                 }
@@ -648,7 +676,10 @@ impl QueueEntries {
             error: None,
             error_details_open: false,
         };
-        self.insert_ready(identity, copy)
+        let probe_identity = entry.probe_identity.clone();
+        let duplicate = self.insert_ready(identity, copy)?;
+        self.record_probe_identity(duplicate, probe_identity);
+        Ok(duplicate)
     }
 
     /// Preserve pending order without changing admitted scheduler order.

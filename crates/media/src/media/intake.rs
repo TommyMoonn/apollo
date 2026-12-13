@@ -58,6 +58,7 @@ pub struct SourceIdentity {
     canonical_path: PathBuf,
     len: u64,
     modified: Option<SystemTime>,
+    revision: Option<FileRevision>,
 }
 
 impl SourceIdentity {
@@ -76,6 +77,7 @@ impl SourceIdentity {
             canonical_path,
             len: metadata.len(),
             modified: metadata.modified().ok(),
+            revision: file_revision(path, &metadata),
         })
     }
 
@@ -84,7 +86,77 @@ impl SourceIdentity {
             && self.len == other.len
             && self.modified.is_some()
             && self.modified == other.modified
+            && self.revision == other.revision
     }
+
+    /// Reuse across entry lifetimes requires a file identifier and change stamp,
+    /// not merely a path, size and last-write time.
+    pub(super) fn cacheable(&self) -> bool {
+        self.modified.is_some() && self.revision.is_some()
+    }
+}
+
+#[cfg(unix)]
+type FileRevision = (u64, u64, i64, i64);
+
+#[cfg(unix)]
+fn file_revision(_path: &Path, metadata: &fs::Metadata) -> Option<FileRevision> {
+    use std::os::unix::fs::MetadataExt;
+    Some((
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ))
+}
+
+#[cfg(windows)]
+type FileRevision = (u64, [u8; 16], i64);
+
+#[cfg(windows)]
+fn file_revision(path: &Path, _metadata: &fs::Metadata) -> Option<FileRevision> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, FileIdInfo,
+        GetFileInformationByHandleEx,
+    };
+    // Metadata-only access avoids requiring read permission on the executable or
+    // interfering with another process's ordinary read/write/delete sharing.
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)
+        .ok()?;
+    let mut id = FILE_ID_INFO::default();
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: The file owns a live handle and the two output buffers have the
+    // exact layout and size required by their respective information classes.
+    let available = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ) != 0
+            && GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            ) != 0
+    };
+    (available && id.FileId.Identifier != [0; 16] && basic.ChangeTime != 0).then_some((
+        id.VolumeSerialNumber,
+        id.FileId.Identifier,
+        basic.ChangeTime,
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+type FileRevision = ();
+
+#[cfg(not(any(unix, windows)))]
+fn file_revision(_path: &Path, _metadata: &fs::Metadata) -> Option<FileRevision> {
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
