@@ -307,6 +307,7 @@ impl MediaError {
                 classified
             }
             MediaExecutionFailure::Process { reason, diagnostic } => match reason {
+                MediaProcessFailure::Start(error) => Self::from_process_start_error(error),
                 MediaProcessFailure::Io(_) => {
                     Self::new(MediaErrorKind::ChildProcessFailed, nonempty(diagnostic))
                 }

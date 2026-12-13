@@ -88,6 +88,10 @@ impl MediaQueue {
         self.active_job
     }
 
+    pub fn is_starting(&self) -> bool {
+        matches!(self.execution.state(), MediaExecutionState::Starting { .. })
+    }
+
     pub fn active_progress(&self) -> Option<&MediaProgress> {
         self.execution.progress()
     }
@@ -212,7 +216,9 @@ impl MediaQueue {
                 projected_destination(output),
                 known.map(|(_, _, path)| path.clone()),
             ));
-            if let QueueJobState::Running { output: running } = job.state() {
+            if let QueueJobState::Starting { output: running }
+            | QueueJobState::Running { output: running } = job.state()
+            {
                 let canonical = known.and_then(|(_, _, path)| {
                     (running.parent() == output.parent())
                         .then(|| path.with_file_name(running.file_name().unwrap_or_default()))
@@ -336,7 +342,7 @@ impl MediaQueue {
         F: FnMut(JobId) -> MediaProcessWake,
     {
         let mut launcher =
-            |job_id, command| MediaProcess::start_with_wake(command, wake_for_job(job_id));
+            |job_id, command| MediaProcess::launch_with_wake(command, wake_for_job(job_id));
         self.start_with_launcher(tools, capabilities_ready, &mut launcher)
     }
 
@@ -349,7 +355,7 @@ impl MediaQueue {
         F: FnMut(JobId) -> MediaProcessWake,
     {
         let mut launcher =
-            |job_id, command| MediaProcess::start_with_wake(command, wake_for_job(job_id));
+            |job_id, command| MediaProcess::launch_with_wake(command, wake_for_job(job_id));
         self.poll_with_launcher(tools, capabilities_ready, &mut launcher);
     }
 
@@ -476,7 +482,9 @@ impl MediaQueue {
     /// The requested destination and, for an active job, the selected publication name.
     fn job_destinations(job: &QueuedJob) -> impl Iterator<Item = std::path::PathBuf> + '_ {
         let active = match job.state() {
-            QueueJobState::Running { output } => Some(output.as_path()),
+            QueueJobState::Starting { output } | QueueJobState::Running { output } => {
+                Some(output.as_path())
+            }
             _ => None,
         };
         std::iter::once(job.operation().output())
@@ -601,16 +609,36 @@ impl MediaQueue {
 
         let execution_state = self.execution.poll();
         if execution_state.is_running() {
+            if let MediaExecutionState::Running { output } = execution_state {
+                let job = self
+                    .jobs
+                    .iter_mut()
+                    .find(|job| job.id() == active_job)
+                    .expect("active job must be retained");
+                if matches!(job.state(), QueueJobState::Starting { .. }) {
+                    job.set_state(QueueJobState::Running {
+                        output: output.clone(),
+                    });
+                }
+            }
             return;
         }
 
         let terminal_state = match execution_state.clone() {
             MediaExecutionState::Completed { output } => QueueJobState::Completed { output },
+            MediaExecutionState::Failed(
+                ::media::media::execution::MediaExecutionFailure::Process {
+                    reason: ::media::media::process::MediaProcessFailure::Start(error),
+                    ..
+                },
+            ) => QueueJobState::Failed(QueueJobFailure::ProcessStart(error)),
             MediaExecutionState::Failed(error) => {
                 QueueJobState::Failed(QueueJobFailure::Execution(error))
             }
             MediaExecutionState::Cancelled => QueueJobState::Cancelled,
-            MediaExecutionState::Idle | MediaExecutionState::Running { .. } => {
+            MediaExecutionState::Idle
+            | MediaExecutionState::Starting { .. }
+            | MediaExecutionState::Running { .. } => {
                 unreachable!("an active queue job must own a non-idle media execution")
             }
         };
@@ -686,12 +714,16 @@ impl MediaQueue {
                     launcher(job_id, command)
                 }) {
                 Ok(()) => {
-                    let MediaExecutionState::Running { output } = self.execution.state() else {
-                        unreachable!("successful launch must own a running execution");
+                    let state = match self.execution.state() {
+                        MediaExecutionState::Starting { output } => QueueJobState::Starting {
+                            output: output.clone(),
+                        },
+                        MediaExecutionState::Running { output } => QueueJobState::Running {
+                            output: output.clone(),
+                        },
+                        _ => unreachable!("accepted launch must own an active execution"),
                     };
-                    self.jobs[index].set_state(QueueJobState::Running {
-                        output: output.clone(),
-                    });
+                    self.jobs[index].set_state(state);
                     self.active_job = Some(job_id);
                     return;
                 }
@@ -2791,6 +2823,133 @@ mod tests {
         ));
         assert_eq!(fs::read(second_output).unwrap(), b"complete");
         assert!(queue.active_progress().is_none());
+    }
+
+    #[test]
+    fn starting_job_retains_reservation_and_can_cancel_before_acknowledgement() {
+        let directory = TestDirectory::new("cancel-starting");
+        let (identity, media) = media(&directory, "source.mkv");
+        let output = directory.path().join("existing.mkv");
+        fs::write(&output, b"existing").unwrap();
+        let mut queue = MediaQueue::new();
+        let id = queue
+            .enqueue(&identity, &media, remux(&media, output.clone()))
+            .unwrap();
+        let process = FakeProcessControl::deferred_cancellation();
+        process.set_state(MediaProcessState::Starting);
+        let mut launcher = |_, _| Ok(process.clone());
+        let tools = tools(&directory);
+
+        assert!(queue.start_with_launcher(&tools, true, &mut launcher));
+        let selected = directory.path().join("existing (1).mkv");
+        assert_eq!(
+            queue.jobs()[0].state(),
+            &QueueJobState::Starting {
+                output: selected.clone()
+            }
+        );
+        assert_eq!(queue.active_job(), Some(id));
+        assert_eq!(queue.pending_count(), 1);
+        let conflicting = remux(&media, selected.clone());
+        assert_eq!(
+            queue.enqueue_batch(&[(&identity, &media, &conflicting)]),
+            Err(BatchEnqueueError::Item {
+                index: 0,
+                error: QueueEnqueueError::DestinationReserved(id)
+            })
+        );
+        let temporary = queue.temporary_output_path().unwrap().to_path_buf();
+        let staging = temporary.parent().unwrap().to_path_buf();
+        fs::write(&temporary, b"partial").unwrap();
+
+        assert!(queue.cancel_current());
+        assert!(!queue.cancel_current());
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert!(queue.cancellation_pending());
+        assert_eq!(queue.active_job(), Some(id));
+        assert!(temporary.exists());
+        assert_eq!(
+            queue.enqueue_batch(&[(&identity, &media, &conflicting)]),
+            Err(BatchEnqueueError::Item {
+                index: 0,
+                error: QueueEnqueueError::DestinationReserved(id)
+            })
+        );
+        process.set_state(MediaProcessState::Cancelled);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(queue.jobs()[0].state(), &QueueJobState::Cancelled);
+        assert!(!staging.exists());
+        assert!(!selected.exists());
+        assert_eq!(fs::read(output).unwrap(), b"existing");
+        assert_eq!(
+            queue
+                .enqueue_batch(&[(&identity, &media, &conflicting)])
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn startup_acknowledgement_and_failure_preserve_fifo_and_cleanup() {
+        let directory = TestDirectory::new("async-start-failure");
+        let (identity, media) = media(&directory, "source.mkv");
+        let first_output = directory.path().join("first.mkv");
+        let second_output = directory.path().join("second.mkv");
+        let mut queue = MediaQueue::new();
+        queue
+            .enqueue(&identity, &media, remux(&media, first_output.clone()))
+            .unwrap();
+        queue
+            .enqueue(&identity, &media, remux(&media, second_output.clone()))
+            .unwrap();
+        let first = FakeProcessControl::running();
+        let second = FakeProcessControl::running();
+        first.set_state(MediaProcessState::Starting);
+        second.set_state(MediaProcessState::Starting);
+        let mut processes = [first.clone(), second.clone()].into_iter();
+        let mut launcher = |_, _| Ok(processes.next().unwrap());
+        let tools = tools(&directory);
+        assert!(queue.start_with_launcher(&tools, true, &mut launcher));
+        let temporary = queue.temporary_output_path().unwrap().to_path_buf();
+        fs::write(&temporary, b"partial").unwrap();
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert!(matches!(
+            queue.jobs()[0].state(),
+            QueueJobState::Starting { .. }
+        ));
+        assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);
+        let error = MediaProcessStartError::StreamReaderLaunchFailed(std::io::ErrorKind::Other);
+        first.set_state(MediaProcessState::Failed(MediaProcessFailure::Start(
+            error.clone(),
+        )));
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(
+            queue.jobs()[0].state(),
+            &QueueJobState::Failed(QueueJobFailure::ProcessStart(error))
+        );
+        assert!(!temporary.exists());
+        assert!(!first_output.exists());
+        assert!(matches!(
+            queue.jobs()[1].state(),
+            QueueJobState::Starting { .. }
+        ));
+        second.set_state(MediaProcessState::Running);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert!(matches!(
+            queue.jobs()[1].state(),
+            QueueJobState::Running { .. }
+        ));
+        fs::write(queue.temporary_output_path().unwrap(), b"complete").unwrap();
+        second.set_state(MediaProcessState::Completed);
+        queue.poll_with_launcher(Some(&tools), true, &mut launcher);
+        assert_eq!(
+            queue.jobs()[1].state(),
+            &QueueJobState::Completed {
+                output: second_output.clone()
+            }
+        );
+        assert_eq!(fs::read(second_output).unwrap(), b"complete");
     }
 
     #[test]

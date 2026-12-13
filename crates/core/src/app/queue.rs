@@ -801,6 +801,7 @@ impl Application {
         let before = self.queue.scheduler();
         let pending = before.pending_count();
         let active = before.active_job();
+        let starting = before.is_starting();
         let run_state = before.run_state();
         let progress = before.active_progress().cloned();
         self.queue.poll(
@@ -812,6 +813,7 @@ impl Application {
         let jobs_changed = pending != after.pending_count() || active != after.active_job();
         admission_changed
             || jobs_changed
+            || starting != after.is_starting()
             || run_state != after.run_state()
             || progress.as_ref() != after.active_progress()
     }

@@ -27,6 +27,7 @@ pub const DEFAULT_DIAGNOSTIC_STDERR_LIMIT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaProcessEvent {
+    Started,
     Progress,
     Terminal,
 }
@@ -135,12 +136,14 @@ impl MediaProcessCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaProcessFailure {
+    Start(MediaProcessStartError),
     Exit(Option<i32>),
     Io(io::ErrorKind),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaProcessState {
+    Starting,
     Running,
     Completed,
     Failed(MediaProcessFailure),
@@ -149,7 +152,7 @@ pub enum MediaProcessState {
 
 impl MediaProcessState {
     pub fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Running)
+        !matches!(self, Self::Starting | Self::Running)
     }
 }
 
@@ -204,6 +207,37 @@ impl MediaProcess {
         command: MediaProcessCommand,
         wake: MediaProcessWake,
     ) -> Result<Self, MediaProcessStartError> {
+        // Synchronous convenience for background tool queries and process fixtures.
+        let (startup_tx, startup_rx) = sync_channel(1);
+        let mut process = Self::launch(command, wake, Some(startup_tx), spawn_child)?;
+        match startup_rx.recv() {
+            Ok(Ok(())) => Ok(process),
+            failure => {
+                process.stop_and_wait();
+                Err(match failure {
+                    Ok(Err(error)) => error,
+                    Err(_) => MediaProcessStartError::WorkerTerminatedBeforeStart,
+                    Ok(Ok(())) => unreachable!(),
+                })
+            }
+        }
+    }
+
+    /// Accept ownership of a launch without waiting for child or pipe startup.
+    /// The worker publishes Started or Terminal before notifying the caller.
+    pub fn launch_with_wake(
+        command: MediaProcessCommand,
+        wake: MediaProcessWake,
+    ) -> Result<Self, MediaProcessStartError> {
+        Self::launch(command, wake, None, spawn_child)
+    }
+
+    fn launch(
+        command: MediaProcessCommand,
+        wake: MediaProcessWake,
+        startup_tx: Option<SyncSender<Result<(), MediaProcessStartError>>>,
+        spawn: impl FnOnce(&MediaProcessCommand) -> io::Result<Child> + Send + 'static,
+    ) -> Result<Self, MediaProcessStartError> {
         let lifecycle = Arc::new(ProcessLifecycle::new());
         let captured_stdout = Arc::new(Mutex::new(BoundedDiagnostic::new(
             command.captured_stdout_limit,
@@ -216,8 +250,6 @@ impl MediaProcess {
         let (stderr_tx, stderr_rx) = sync_channel(OUTPUT_CHANNEL_CAPACITY);
         let progress = Arc::new(Mutex::new(None));
         let worker_progress = Arc::clone(&progress);
-        let (startup_tx, startup_rx) = sync_channel(1);
-
         let worker_lifecycle = Arc::clone(&lifecycle);
         let worker_captured_stdout = Arc::clone(&captured_stdout);
         let worker_diagnostics = Arc::clone(&diagnostics);
@@ -230,6 +262,7 @@ impl MediaProcess {
                     worker_captured_stdout,
                     worker_diagnostics,
                     wake,
+                    spawn,
                     WorkerChannels {
                         stdout_tx,
                         stderr_tx,
@@ -240,25 +273,15 @@ impl MediaProcess {
             })
             .map_err(|error| MediaProcessStartError::WorkerLaunchFailed(error.kind()))?;
 
-        match startup_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
-                lifecycle,
-                worker: Some(worker),
-                captured_stdout,
-                diagnostics,
-                stdout_rx,
-                stderr_rx,
-                progress,
-            }),
-            failure => {
-                let _ = worker.join();
-                Err(match failure {
-                    Ok(Err(error)) => error,
-                    Err(_) => MediaProcessStartError::WorkerTerminatedBeforeStart,
-                    Ok(Ok(())) => unreachable!(),
-                })
-            }
-        }
+        Ok(Self {
+            lifecycle,
+            worker: Some(worker),
+            captured_stdout,
+            diagnostics,
+            stdout_rx,
+            stderr_rx,
+            progress,
+        })
     }
 
     pub fn state(&self) -> MediaProcessState {
@@ -317,8 +340,9 @@ struct ProcessLifecycle {
 
 #[derive(Debug)]
 enum ProcessPhase {
+    Starting,
     Running,
-    CancelRequested,
+    CancelRequested { starting: bool },
     // The worker has observed termination; readers still own the pipes.
     Draining(MediaProcessState),
     Terminal(MediaProcessState),
@@ -327,7 +351,7 @@ enum ProcessPhase {
 impl ProcessLifecycle {
     fn new() -> Self {
         Self {
-            inner: Mutex::new(ProcessPhase::Running),
+            inner: Mutex::new(ProcessPhase::Starting),
             changed: Condvar::new(),
         }
     }
@@ -335,18 +359,52 @@ impl ProcessLifecycle {
     fn state(&self) -> MediaProcessState {
         match &*lock_unpoisoned(&self.inner) {
             ProcessPhase::Terminal(state) => state.clone(),
+            ProcessPhase::Starting | ProcessPhase::CancelRequested { starting: true } => {
+                MediaProcessState::Starting
+            }
             _ => MediaProcessState::Running,
         }
     }
 
     fn request_cancel(&self) -> bool {
         let mut phase = lock_unpoisoned(&self.inner);
-        if !matches!(*phase, ProcessPhase::Running) {
-            return false;
-        }
-        *phase = ProcessPhase::CancelRequested;
+        let starting = match *phase {
+            ProcessPhase::Starting => true,
+            ProcessPhase::Running => false,
+            _ => return false,
+        };
+        *phase = ProcessPhase::CancelRequested { starting };
         self.changed.notify_all();
         true
+    }
+
+    fn cancel_requested(&self) -> bool {
+        matches!(
+            *lock_unpoisoned(&self.inner),
+            ProcessPhase::CancelRequested { .. }
+        )
+    }
+
+    fn acknowledge_start(&self) -> bool {
+        let mut phase = lock_unpoisoned(&self.inner);
+        if !matches!(*phase, ProcessPhase::Starting) {
+            return false;
+        }
+        *phase = ProcessPhase::Running;
+        self.changed.notify_all();
+        true
+    }
+
+    // Only called after any child and readers created during startup have stopped.
+    fn settle_start(&self, error: MediaProcessStartError) {
+        let mut phase = lock_unpoisoned(&self.inner);
+        let state = if matches!(*phase, ProcessPhase::CancelRequested { .. }) {
+            MediaProcessState::Cancelled
+        } else {
+            MediaProcessState::Failed(MediaProcessFailure::Start(error))
+        };
+        *phase = ProcessPhase::Terminal(state);
+        self.changed.notify_all();
     }
 
     fn wait_for_poll(&self) {
@@ -361,7 +419,7 @@ impl ProcessLifecycle {
     fn poll_owned_child(&self, child: &mut Child) -> ChildPoll {
         let mut phase = lock_unpoisoned(&self.inner);
         let (state, poll) = match *phase {
-            ProcessPhase::CancelRequested => {
+            ProcessPhase::CancelRequested { .. } => {
                 (MediaProcessState::Cancelled, ChildPoll::CancelClaimed)
             }
             ProcessPhase::Running => match child.try_wait() {
@@ -408,7 +466,12 @@ impl ProcessLifecycle {
         let (phase, _) = self
             .changed
             .wait_timeout_while(phase, timeout, |phase| {
-                matches!(phase, ProcessPhase::Running | ProcessPhase::CancelRequested)
+                matches!(
+                    phase,
+                    ProcessPhase::Starting
+                        | ProcessPhase::Running
+                        | ProcessPhase::CancelRequested { .. }
+                )
             })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*phase {
@@ -428,6 +491,9 @@ impl ProcessLifecycle {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*phase {
             ProcessPhase::Terminal(state) => state.clone(),
+            ProcessPhase::Starting | ProcessPhase::CancelRequested { starting: true } => {
+                MediaProcessState::Starting
+            }
             _ => MediaProcessState::Running,
         }
     }
@@ -489,7 +555,7 @@ struct WorkerChannels {
     stdout_tx: SyncSender<String>,
     stderr_tx: SyncSender<String>,
     progress: Arc<Mutex<Option<MediaProgress>>>,
-    startup_tx: SyncSender<Result<(), MediaProcessStartError>>,
+    startup_tx: Option<SyncSender<Result<(), MediaProcessStartError>>>,
 }
 
 fn run_worker(
@@ -498,6 +564,7 @@ fn run_worker(
     captured_stdout: Arc<Mutex<BoundedDiagnostic>>,
     diagnostics: Arc<Mutex<BoundedDiagnostic>>,
     wake: MediaProcessWake,
+    spawn: impl FnOnce(&MediaProcessCommand) -> io::Result<Child>,
     channels: WorkerChannels,
 ) {
     let WorkerChannels {
@@ -506,24 +573,44 @@ fn run_worker(
         progress,
         startup_tx,
     } = channels;
-    let mut child = match spawn_child(&command) {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = startup_tx.send(Err(MediaProcessStartError::ProcessLaunchFailed(
-                error.kind(),
-            )));
+    let fail_start = |error: MediaProcessStartError| {
+        lifecycle.settle_start(error.clone());
+        if let Some(sender) = &startup_tx {
+            let _ = sender.send(Err(error));
+        } else {
+            wake.notify(MediaProcessEvent::Terminal);
+        }
+    };
+    if lifecycle.cancel_requested() {
+        fail_start(MediaProcessStartError::WorkerTerminatedBeforeStart);
+        return;
+    }
+    // The launcher can be held or fail independently of the caller.
+    let mut child = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(&command)))
+    {
+        Ok(Ok(child)) => child,
+        Ok(Err(error)) => {
+            fail_start(MediaProcessStartError::ProcessLaunchFailed(error.kind()));
+            return;
+        }
+        Err(_) => {
+            fail_start(MediaProcessStartError::WorkerTerminatedBeforeStart);
             return;
         }
     };
+    if lifecycle.cancel_requested() {
+        stop_owned_child(&mut child);
+        fail_start(MediaProcessStartError::WorkerTerminatedBeforeStart);
+        return;
+    }
 
-    let stdout = child
-        .stdout
-        .take()
-        .expect("stdout is piped by media process owner");
-    let stderr = child
-        .stderr
-        .take()
-        .expect("stderr is piped by media process owner");
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        stop_owned_child(&mut child);
+        fail_start(MediaProcessStartError::StreamReaderLaunchFailed(
+            io::ErrorKind::InvalidInput,
+        ));
+        return;
+    };
 
     let stdout_progress = (command.progress_source == ProcessProgressSource::Stdout)
         .then(|| ProgressReader::new(Arc::clone(&progress), wake.clone()));
@@ -536,9 +623,9 @@ fn run_worker(
             Ok(reader) => reader,
             Err(error) => {
                 stop_owned_child(&mut child);
-                let _ = startup_tx.send(Err(MediaProcessStartError::StreamReaderLaunchFailed(
+                fail_start(MediaProcessStartError::StreamReaderLaunchFailed(
                     error.kind(),
-                )));
+                ));
                 return;
             }
         };
@@ -554,20 +641,25 @@ fn run_worker(
         Err(error) => {
             stop_owned_child(&mut child);
             let _ = stdout_reader.join();
-            let _ = startup_tx.send(Err(MediaProcessStartError::StreamReaderLaunchFailed(
+            fail_start(MediaProcessStartError::StreamReaderLaunchFailed(
                 error.kind(),
-            )));
+            ));
             return;
         }
     };
 
-    if startup_tx.send(Ok(())).is_err() {
-        stop_owned_child(&mut child);
-        let _ = stdout_reader.join();
-        let _ = stderr_reader.join();
-        return;
+    if lifecycle.acknowledge_start() {
+        if let Some(sender) = startup_tx {
+            if sender.send(Ok(())).is_err() {
+                lifecycle.request_cancel();
+            }
+        } else {
+            // A consumer callback must not unwind past an owned child.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wake.notify(MediaProcessEvent::Started);
+            }));
+        }
     }
-    drop(startup_tx);
 
     run_owned_child(&mut child, &lifecycle);
 
@@ -797,6 +889,179 @@ mod tests {
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
+    fn asynchronous_launch_acknowledges_only_after_the_held_launcher_returns() {
+        let (entered_tx, entered_rx) = sync_channel(1);
+        let (release_tx, release_rx) = sync_channel(1);
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let process = MediaProcess::launch(
+            shell_command(long_running_script()),
+            MediaProcessWake::new(move |event| {
+                let _ = event_tx.send(event);
+            }),
+            None,
+            move |command| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(TEST_TIMEOUT)
+                    .map_err(io::Error::other)?;
+                super::spawn_child(command)
+            },
+        )
+        .unwrap();
+        entered_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+        assert_eq!(process.state(), MediaProcessState::Starting);
+        assert!(event_rx.try_recv().is_err());
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            event_rx.recv_timeout(TEST_TIMEOUT).unwrap(),
+            MediaProcessEvent::Started
+        );
+        assert_eq!(process.state(), MediaProcessState::Running);
+        assert!(process.cancel());
+        assert_eq!(
+            event_rx.recv_timeout(TEST_TIMEOUT).unwrap(),
+            MediaProcessEvent::Terminal
+        );
+        assert_eq!(process.state(), MediaProcessState::Cancelled);
+        assert!(!process.cancel());
+    }
+
+    #[test]
+    fn cancellation_during_startup_settles_after_the_launcher_and_child_are_released() {
+        for create_before_hold in [false, true] {
+            let (entered_tx, entered_rx) = sync_channel(1);
+            let (release_tx, release_rx) = sync_channel(1);
+            let (event_tx, event_rx) = std::sync::mpsc::channel();
+            let process = MediaProcess::launch(
+                shell_command(long_running_script()),
+                MediaProcessWake::new(move |event| {
+                    let _ = event_tx.send(event);
+                }),
+                None,
+                move |command| {
+                    let mut child = if create_before_hold {
+                        Some(super::spawn_child(command)?)
+                    } else {
+                        None
+                    };
+                    entered_tx.send(()).unwrap();
+                    if let Err(error) = release_rx.recv_timeout(TEST_TIMEOUT) {
+                        if let Some(child) = child.as_mut() {
+                            super::stop_owned_child(child);
+                        }
+                        return Err(io::Error::other(error));
+                    }
+                    match child {
+                        Some(child) => Ok(child),
+                        None => super::spawn_child(command),
+                    }
+                },
+            )
+            .unwrap();
+            entered_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+            assert_eq!(process.state(), MediaProcessState::Starting);
+            assert!(process.cancel());
+            assert!(!process.cancel());
+            assert!(!process.state().is_terminal());
+            assert!(event_rx.try_recv().is_err());
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                event_rx.recv_timeout(TEST_TIMEOUT).unwrap(),
+                MediaProcessEvent::Terminal
+            );
+            assert_eq!(process.state(), MediaProcessState::Cancelled);
+            assert!(event_rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn asynchronous_startup_failures_publish_typed_terminal_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing-executable");
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let process = MediaProcess::launch_with_wake(
+            MediaProcessCommand::new(missing),
+            MediaProcessWake::new(move |event| {
+                let _ = event_tx.send(event);
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            event_rx.recv_timeout(TEST_TIMEOUT).unwrap(),
+            MediaProcessEvent::Terminal
+        );
+        assert_eq!(
+            process.state(),
+            MediaProcessState::Failed(MediaProcessFailure::Start(
+                MediaProcessStartError::ProcessLaunchFailed(io::ErrorKind::NotFound)
+            ))
+        );
+
+        // A child without the required pipes must be reaped before startup fails.
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let process = MediaProcess::launch(
+            shell_command(long_running_script()),
+            MediaProcessWake::new(move |event| {
+                let _ = event_tx.send(event);
+            }),
+            None,
+            |command| {
+                super::background_command(command.program())
+                    .args(command.arguments())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            event_rx.recv_timeout(TEST_TIMEOUT).unwrap(),
+            MediaProcessEvent::Terminal
+        );
+        assert_eq!(
+            process.state(),
+            MediaProcessState::Failed(MediaProcessFailure::Start(
+                MediaProcessStartError::StreamReaderLaunchFailed(io::ErrorKind::InvalidInput)
+            ))
+        );
+        assert!(!process.cancel());
+    }
+
+    #[test]
+    fn retiring_a_held_startup_keeps_cleanup_owned_by_the_worker() {
+        let (entered_tx, entered_rx) = sync_channel(1);
+        let (release_tx, release_rx) = sync_channel(1);
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let process = MediaProcess::launch(
+            shell_command(long_running_script()),
+            MediaProcessWake::new(move |event| {
+                let _ = event_tx.send(event);
+            }),
+            None,
+            move |command| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(TEST_TIMEOUT)
+                    .map_err(io::Error::other)?;
+                super::spawn_child(command)
+            },
+        )
+        .unwrap();
+        entered_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+        let lifecycle = Arc::clone(&process.lifecycle);
+        drop(process);
+        assert_eq!(lifecycle.state(), MediaProcessState::Starting);
+        assert!(event_rx.try_recv().is_err());
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            event_rx.recv_timeout(TEST_TIMEOUT).unwrap(),
+            MediaProcessEvent::Terminal
+        );
+        assert_eq!(lifecycle.state(), MediaProcessState::Cancelled);
+    }
+
+    #[test]
     fn successful_process_completes_and_exposes_stdout_and_progress() {
         let process = MediaProcess::start(
             shell_command(progress_script(false)).progress_source(ProcessProgressSource::Stdout),
@@ -999,6 +1264,7 @@ mod tests {
     fn reader_failure_cannot_report_successful_process_completion() {
         let (terminal_tx, terminal_rx) = std::sync::mpsc::channel();
         let wake = MediaProcessWake::new(move |event| match event {
+            MediaProcessEvent::Started => unreachable!("synchronous start has no startup wake"),
             MediaProcessEvent::Progress => panic!("simulated stream reader failure"),
             MediaProcessEvent::Terminal => {
                 let _ = terminal_tx.send(());

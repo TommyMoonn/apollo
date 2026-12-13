@@ -298,7 +298,7 @@ impl CopyFrameExtraction {
         wake: MediaProcessWake,
     ) -> Result<Self, MediaProcessStartError> {
         Self::start_with_launcher(tools, request, move |command| {
-            MediaProcess::start_with_wake(command, wake)
+            MediaProcess::launch_with_wake(command, wake)
         })
     }
 
@@ -310,7 +310,7 @@ impl CopyFrameExtraction {
 
     pub fn poll(&mut self) -> Option<CopyFrameCompletion> {
         let state = self.process.as_ref()?.state();
-        if state == MediaProcessState::Running {
+        if !state.is_terminal() {
             return None;
         }
         let process = self
@@ -319,12 +319,17 @@ impl CopyFrameExtraction {
             .expect("copy-frame process exists while terminal output is settled");
         let result = match state {
             MediaProcessState::Completed => Ok(process.captured_stdout_bytes()),
+            MediaProcessState::Failed(MediaProcessFailure::Start(error)) => {
+                Err(CopyFrameError::Start(error))
+            }
             MediaProcessState::Failed(reason) => Err(CopyFrameError::Process {
                 reason,
                 diagnostic: process.diagnostic_stderr(),
             }),
             MediaProcessState::Cancelled => Err(CopyFrameError::Cancelled),
-            MediaProcessState::Running => unreachable!("running copy-frame work returned above"),
+            MediaProcessState::Starting | MediaProcessState::Running => {
+                unreachable!("running copy-frame work returned above")
+            }
         };
         Some(CopyFrameCompletion {
             request: self.request.clone(),

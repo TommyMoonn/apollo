@@ -25,6 +25,7 @@ pub enum MediaExecutionFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaExecutionState {
     Idle,
+    Starting { output: PathBuf },
     Running { output: PathBuf },
     Completed { output: PathBuf },
     Failed(MediaExecutionFailure),
@@ -33,7 +34,7 @@ pub enum MediaExecutionState {
 
 impl MediaExecutionState {
     pub fn is_running(&self) -> bool {
-        matches!(self, Self::Running { .. })
+        matches!(self, Self::Starting { .. } | Self::Running { .. })
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -100,7 +101,14 @@ impl MediaExecution {
         };
         let process_state = operation.process.state();
         operation.refresh_progress();
-        if process_state == MediaProcessState::Running {
+        if !process_state.is_terminal() {
+            if process_state == MediaProcessState::Running
+                && let MediaExecutionState::Starting { output } = &self.state
+            {
+                self.state = MediaExecutionState::Running {
+                    output: output.clone(),
+                };
+            }
             return &self.state;
         }
 
@@ -130,8 +138,18 @@ impl MediaExecution {
 
         let (output, command, duration) = operation.into_parts();
         let process = launcher(command).map_err(MediaExecutionStartError::Process)?;
-        self.state = MediaExecutionState::Running {
-            output: output.final_path().to_path_buf(),
+        let destination = output.final_path().to_path_buf();
+        self.state = if matches!(
+            process.state(),
+            MediaProcessState::Starting | MediaProcessState::Failed(MediaProcessFailure::Start(_))
+        ) {
+            MediaExecutionState::Starting {
+                output: destination,
+            }
+        } else {
+            MediaExecutionState::Running {
+                output: destination,
+            }
         };
         self.operation = Some(RunningMediaOperation {
             process: Box::new(process),
@@ -161,7 +179,7 @@ fn terminal_state(
         (MediaProcessState::Cancelled, MediaOutputDisposition::Discarded) => {
             MediaExecutionState::Cancelled
         }
-        (MediaProcessState::Running, _) => {
+        (MediaProcessState::Starting | MediaProcessState::Running, _) => {
             unreachable!("running media output cannot be settled")
         }
         (MediaProcessState::Completed, MediaOutputDisposition::Discarded)
@@ -191,7 +209,7 @@ impl RunningMediaOperation {
 
 impl Drop for RunningMediaOperation {
     fn drop(&mut self) {
-        if self.process.state() == MediaProcessState::Running {
+        if !self.process.state().is_terminal() {
             self.process.stop_and_wait();
         }
         // MediaOutput drops only after the child has stopped writing.
@@ -417,24 +435,33 @@ mod tests {
             for (name, prepared) in operations {
                 let (mut output, command, duration) = prepared.into_parts();
                 let (tx, rx) = mpsc::channel();
-                let process = MediaProcess::start_with_wake(
+                let launched_at = std::time::Instant::now();
+                let process = MediaProcess::launch_with_wake(
                     command,
                     MediaProcessWake::new(move |event| {
-                        let _ = tx.send(event);
+                        let _ = tx.send((event, launched_at.elapsed()));
                     }),
                 )
                 .unwrap();
+                let accepted = launched_at.elapsed();
                 // Deliberately do not consume reports while the child runs.
-                assert_eq!(
-                    rx.recv_timeout(Duration::from_secs(60)).unwrap(),
-                    MediaProcessEvent::Progress,
-                    "{name}"
-                );
-                assert_eq!(
-                    rx.recv_timeout(Duration::from_secs(60)).unwrap(),
-                    MediaProcessEvent::Terminal,
-                    "{name}"
-                );
+                // A fast pipe reader can publish progress before the startup wake.
+                let mut started = None;
+                let mut saw_progress = false;
+                loop {
+                    let (event, elapsed) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+                    match event {
+                        MediaProcessEvent::Started => {
+                            assert!(started.replace(elapsed).is_none(), "{name}")
+                        }
+                        MediaProcessEvent::Progress => {
+                            assert!(!saw_progress, "{name}");
+                            saw_progress = true;
+                        }
+                        MediaProcessEvent::Terminal => break,
+                    }
+                }
+                assert!(started.is_some() && saw_progress, "{name}");
                 assert_eq!(
                     process.state(),
                     MediaProcessState::Completed,
@@ -462,8 +489,9 @@ mod tests {
                 );
                 assert!(fs::metadata(published).unwrap().len() > 0);
                 println!(
-                    "{seconds}s {name}: {:?}, duration={duration:?}, one unread report wake",
-                    report.processed
+                    "{seconds}s {name}: {:?}, duration={duration:?}, one unread report wake; acceptance={accepted:?}, startup={:?}",
+                    report.processed,
+                    started.unwrap()
                 );
             }
             assert_eq!(fs::read(input).unwrap(), original);

@@ -10,6 +10,7 @@ const MIN_PROGRESS_WAKE_INTERVAL: Duration = Duration::from_millis(34);
 
 enum WakeEvent {
     Begin(u64),
+    Started(u64),
     Progress(u64),
     Terminal(u64),
 }
@@ -46,6 +47,7 @@ impl MediaProgressWakeOwner {
         let sender = self.sender.clone();
         MediaProcessWake::new(move |event| {
             let event = match event {
+                MediaProcessEvent::Started => WakeEvent::Started(operation_id),
                 MediaProcessEvent::Progress => WakeEvent::Progress(operation_id),
                 MediaProcessEvent::Terminal => WakeEvent::Terminal(operation_id),
             };
@@ -81,6 +83,7 @@ impl WakeSchedule {
                 };
                 false
             }
+            WakeEvent::Started(id) if self.active_operation == Some(id) => true,
             WakeEvent::Progress(id) if self.active_operation == Some(id) => {
                 let due = self.last_progress_wake.is_none_or(|last| {
                     now.saturating_duration_since(last) >= MIN_PROGRESS_WAKE_INTERVAL
@@ -93,7 +96,7 @@ impl WakeSchedule {
                 self.progress_pending = false;
                 true
             }
-            WakeEvent::Progress(_) | WakeEvent::Terminal(_) => false,
+            WakeEvent::Started(_) | WakeEvent::Progress(_) | WakeEvent::Terminal(_) => false,
         }
     }
 

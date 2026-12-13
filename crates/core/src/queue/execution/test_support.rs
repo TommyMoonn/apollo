@@ -153,7 +153,7 @@ impl ProcessControl for FakeProcessControl {
 
     fn cancel(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        if *state != MediaProcessState::Running {
+        if state.is_terminal() {
             return false;
         }
         if !self.defer_cancellation {

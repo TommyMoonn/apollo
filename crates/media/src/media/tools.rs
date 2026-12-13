@@ -384,12 +384,14 @@ fn run_media_tool_query(
 
     loop {
         match process.state() {
-            MediaProcessState::Running if started.elapsed() < timeout => {
+            MediaProcessState::Starting | MediaProcessState::Running
+                if started.elapsed() < timeout =>
+            {
                 thread::sleep(MEDIA_TOOL_QUERY_POLL_INTERVAL);
             }
-            MediaProcessState::Running => {
+            MediaProcessState::Starting | MediaProcessState::Running => {
                 let _ = process.cancel();
-                while matches!(process.state(), MediaProcessState::Running) {
+                while !process.state().is_terminal() {
                     thread::sleep(MEDIA_TOOL_QUERY_POLL_INTERVAL);
                 }
                 return Err(MediaToolQueryError::TimedOut);

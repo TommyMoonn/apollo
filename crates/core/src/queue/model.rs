@@ -239,6 +239,7 @@ impl std::error::Error for QueueJobFailure {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueJobState {
     Waiting,
+    Starting { output: std::path::PathBuf },
     Running { output: std::path::PathBuf },
     Completed { output: std::path::PathBuf },
     Failed(QueueJobFailure),
@@ -247,7 +248,10 @@ pub enum QueueJobState {
 
 impl QueueJobState {
     pub fn is_pending(&self) -> bool {
-        matches!(self, Self::Waiting | Self::Running { .. })
+        matches!(
+            self,
+            Self::Waiting | Self::Starting { .. } | Self::Running { .. }
+        )
     }
 
     pub fn is_terminal(&self) -> bool {

@@ -189,7 +189,9 @@ fn settle_queued(
         let job = &queue.jobs()[0];
         assert_eq!(job.id(), job_id);
         match job.state() {
-            QueueJobState::Waiting | QueueJobState::Running { .. } => {}
+            QueueJobState::Waiting
+            | QueueJobState::Starting { .. }
+            | QueueJobState::Running { .. } => {}
             state => {
                 assert_eq!(
                     state,

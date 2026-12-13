@@ -287,7 +287,7 @@ impl MediaOutput {
         if self.state != OutputState::Pending {
             return Err(MediaOutputError::AlreadySettled);
         }
-        if *process_state == MediaProcessState::Running {
+        if !process_state.is_terminal() {
             return Err(MediaOutputError::ProcessStillRunning);
         }
 
@@ -312,7 +312,9 @@ impl MediaOutput {
                 self.state = OutputState::Settled;
                 Ok(MediaOutputDisposition::Discarded)
             }
-            MediaProcessState::Running => unreachable!("running state rejected before settlement"),
+            MediaProcessState::Starting | MediaProcessState::Running => {
+                unreachable!("active state rejected before settlement")
+            }
         }
     }
 

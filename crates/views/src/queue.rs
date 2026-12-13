@@ -34,7 +34,7 @@ impl Section {
     }
     fn of_state(state: &QueueJobState) -> Self {
         match state {
-            QueueJobState::Running { .. } => Self::Processing,
+            QueueJobState::Starting { .. } | QueueJobState::Running { .. } => Self::Processing,
             QueueJobState::Waiting => Self::Waiting,
             QueueJobState::Completed { .. }
             | QueueJobState::Failed(_)
@@ -69,7 +69,9 @@ fn destination(job: &QueuedJob) -> &Path {
 #[cfg(any(windows, test))]
 fn destination_for<'a>(state: &'a QueueJobState, requested: &'a Path) -> &'a Path {
     match state {
-        QueueJobState::Running { output } | QueueJobState::Completed { output } => output,
+        QueueJobState::Starting { output }
+        | QueueJobState::Running { output }
+        | QueueJobState::Completed { output } => output,
         _ => requested,
     }
 }
@@ -82,7 +84,10 @@ fn status(job: &QueuedJob, cancelling: bool) -> &'static str {
 #[cfg(any(windows, test))]
 fn status_for(state: &QueueJobState, cancelling: bool) -> &'static str {
     match state {
-        QueueJobState::Running { .. } if cancelling => "Cancelling",
+        QueueJobState::Starting { .. } | QueueJobState::Running { .. } if cancelling => {
+            "Cancelling"
+        }
+        QueueJobState::Starting { .. } => "Starting",
         QueueJobState::Running { .. } => "Processing",
         QueueJobState::Waiting => "Waiting",
         QueueJobState::Completed { .. } => "Completed",
@@ -397,9 +402,11 @@ enum ActiveFeedback {
 
 #[cfg(any(windows, test))]
 impl ActiveFeedback {
-    fn new(fraction: Option<f32>, cancelling: bool) -> Self {
+    fn new(fraction: Option<f32>, cancelling: bool, starting: bool) -> Self {
         if cancelling {
             Self::Busy("Cancelling job")
+        } else if starting {
+            Self::Busy("Starting")
         } else if let Some(fraction) = unsettled_fraction(fraction) {
             Self::Determinate(fraction)
         } else {
@@ -851,6 +858,7 @@ mod view {
                                 let feedback = ActiveFeedback::new(
                                     progress.and_then(|progress| progress.fraction),
                                     cancelling,
+                                    matches!(job.state(), QueueJobState::Starting { .. }),
                                 );
                                 let actions = match section {
                                     Section::Processing => div()
@@ -1651,22 +1659,30 @@ mod tests {
     #[test]
     fn active_feedback_distinguishes_processing_and_cancellation() {
         assert_eq!(
-            ActiveFeedback::new(None, false).busy_label(),
+            ActiveFeedback::new(None, false, false).busy_label(),
             Some("Processing")
         );
-        let determinate = ActiveFeedback::new(Some(0.5), false);
+        assert_eq!(
+            ActiveFeedback::new(Some(0.5), false, true).busy_label(),
+            Some("Starting")
+        );
+        assert_eq!(
+            ActiveFeedback::new(None, true, true).busy_label(),
+            Some("Cancelling job")
+        );
+        let determinate = ActiveFeedback::new(Some(0.5), false, false);
         assert_eq!(determinate, ActiveFeedback::Determinate(0.5));
         assert_eq!(determinate.busy_label(), None);
         assert_eq!(
-            ActiveFeedback::new(Some(1.), false),
+            ActiveFeedback::new(Some(1.), false, false),
             ActiveFeedback::Determinate(0.99)
         );
         assert_eq!(
-            ActiveFeedback::new(Some(0.5), true).busy_label(),
+            ActiveFeedback::new(Some(0.5), true, false).busy_label(),
             Some("Cancelling job")
         );
         assert_eq!(
-            ActiveFeedback::new(Some(1.), true).busy_label(),
+            ActiveFeedback::new(Some(1.), true, false).busy_label(),
             Some("Cancelling job")
         );
     }

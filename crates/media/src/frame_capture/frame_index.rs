@@ -774,9 +774,25 @@ pub struct FrameIndexQuery {
     process: Option<Box<dyn FrameIndexProcessControl>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FrameIndexQueryOwner {
     active: Option<FrameIndexQuery>,
+    retired: bool,
+    pending: Option<(MediaTools, FrameIndexRequest, MediaProcessWake)>,
+}
+
+impl fmt::Debug for FrameIndexQueryOwner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FrameIndexQueryOwner")
+            .field("active", &self.active)
+            .field("retired", &self.retired)
+            .field(
+                "pending",
+                &self.pending.as_ref().map(|(_, request, _)| request),
+            )
+            .finish()
+    }
 }
 
 impl FrameIndexQueryOwner {
@@ -787,41 +803,74 @@ impl FrameIndexQueryOwner {
         wake: MediaProcessWake,
     ) -> Result<(), FrameIndexError> {
         self.cancel();
-        self.active = Some(
-            FrameIndexQuery::start_with_wake(tools, request, wake)
-                .map_err(FrameIndexError::Start)?,
-        );
+        if self.active.is_some() {
+            // The cancelled launcher might still be inside OS process creation.
+            // Retain that owner and replace only the newest deferred request.
+            self.pending = Some((tools.clone(), request, wake));
+        } else {
+            self.active = Some(
+                FrameIndexQuery::start_with_wake(tools, request, wake)
+                    .map_err(FrameIndexError::Start)?,
+            );
+        }
         Ok(())
     }
 
     pub fn poll(&mut self) -> Option<FrameIndexCompletion> {
+        if self.retired {
+            if !self.active.as_ref()?.is_terminal() {
+                return None;
+            }
+            self.active = None;
+            self.retired = false;
+            let (tools, request, wake) = self.pending.take()?;
+            match FrameIndexQuery::start_with_wake(&tools, request.clone(), wake) {
+                Ok(query) => self.active = Some(query),
+                Err(error) => {
+                    return Some(FrameIndexCompletion {
+                        request,
+                        result: Err(FrameIndexError::Start(error)),
+                    });
+                }
+            }
+        }
         let completion = self.active.as_mut()?.poll()?;
         self.active = None;
         Some(completion)
     }
 
-    /// Request cancellation but retain the process until its terminal notification.
-    pub fn request_cancel(&self) {
-        if let Some(active) = &self.active {
-            active.cancel();
-        }
+    /// Retire queued and active requests, but retain the process until settlement.
+    pub fn request_cancel(&mut self) {
+        self.cancel();
     }
 
     pub fn poll_shutdown(&mut self) -> bool {
-        self.poll();
+        self.cancel();
         self.active.is_none()
     }
 
     pub fn cancel(&mut self) -> bool {
-        let Some(active) = self.active.take() else {
-            return false;
+        let pending = self.pending.take().is_some();
+        let Some(active) = &self.active else {
+            return pending;
         };
-        active.cancel()
+        let cancelled = active.cancel();
+        if active.is_terminal() {
+            self.active = None;
+            self.retired = false;
+        } else {
+            self.retired = true;
+        }
+        cancelled || pending
     }
 
     #[cfg(test)]
     fn replace_for_test(&mut self, query: FrameIndexQuery) {
         self.cancel();
+        assert!(
+            self.active.is_none(),
+            "test replacement requires settled cancellation"
+        );
         self.active = Some(query);
     }
 }
@@ -853,7 +902,7 @@ impl FrameIndexQuery {
         wake: MediaProcessWake,
     ) -> Result<Self, MediaProcessStartError> {
         Self::start_with_launcher(tools, request, move |command| {
-            MediaProcess::start_with_wake(command, wake)
+            MediaProcess::launch_with_wake(command, wake)
         })
     }
 
@@ -863,9 +912,15 @@ impl FrameIndexQuery {
             .is_some_and(|process| process.cancel())
     }
 
+    fn is_terminal(&self) -> bool {
+        self.process
+            .as_ref()
+            .is_none_or(|process| process.state().is_terminal())
+    }
+
     pub fn poll(&mut self) -> Option<FrameIndexCompletion> {
         let state = self.process.as_ref()?.state();
-        if state == MediaProcessState::Running {
+        if !state.is_terminal() {
             return None;
         }
         let process = self
@@ -874,12 +929,17 @@ impl FrameIndexQuery {
             .expect("frame timing process exists while terminal output is settled");
         let result = match state {
             MediaProcessState::Completed => Ok(process.captured_stdout_bytes()),
+            MediaProcessState::Failed(MediaProcessFailure::Start(error)) => {
+                Err(FrameIndexError::Start(error))
+            }
             MediaProcessState::Failed(reason) => Err(FrameIndexError::Process {
                 reason,
                 diagnostic: process.diagnostic_stderr(),
             }),
             MediaProcessState::Cancelled => Err(FrameIndexError::Cancelled),
-            MediaProcessState::Running => unreachable!("running query was returned above"),
+            MediaProcessState::Starting | MediaProcessState::Running => {
+                unreachable!("running query was returned above")
+            }
         };
         Some(FrameIndexCompletion {
             request: self.request.clone(),
@@ -1452,6 +1512,68 @@ mod tests {
     }
 
     #[test]
+    fn query_owner_coalesces_replacements_until_cancelled_startup_settles() {
+        let (directory, media, identity) = source("held-startup");
+        let mut navigator = FrameNavigator::default();
+        let first = navigator
+            .schedule(&identity, &media, requested(1000))
+            .unwrap()
+            .unwrap();
+        let second = navigator
+            .schedule(&identity, &media, requested(2000))
+            .unwrap()
+            .unwrap();
+        let third = navigator
+            .schedule(&identity, &media, requested(3000))
+            .unwrap()
+            .unwrap();
+        let tools = MediaTools::new(
+            directory.join("missing-ffmpeg"),
+            directory.join("missing-ffprobe"),
+        );
+        let mut held = FakeProcess::running();
+        held.defer_cancellation = true;
+        *held.state.lock().unwrap() = MediaProcessState::Starting;
+        let mut owner = FrameIndexQueryOwner::default();
+        owner.replace_for_test(
+            FrameIndexQuery::start_with_launcher(&tools, first.clone(), |_| Ok(held.clone()))
+                .unwrap(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = MediaProcessWake::new(move |event| {
+            let _ = tx.send(event);
+        });
+
+        owner.start(&tools, second, wake.clone()).unwrap();
+        owner.start(&tools, third.clone(), wake).unwrap();
+        assert!(owner.poll().is_none());
+        assert_eq!(owner.active.as_ref().unwrap().request, first);
+        assert!(rx.try_recv().is_err());
+        *held.state.lock().unwrap() = MediaProcessState::Cancelled;
+        let completion = owner.poll();
+        let completion = match completion {
+            Some(completion) => completion,
+            None => {
+                assert_eq!(
+                    rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+                    crate::media::process::MediaProcessEvent::Terminal
+                );
+                owner.poll().unwrap()
+            }
+        };
+        assert_eq!(completion.request, third);
+        assert!(matches!(
+            completion.result,
+            Err(FrameIndexError::Start(
+                MediaProcessStartError::ProcessLaunchFailed(std::io::ErrorKind::NotFound)
+            ))
+        ));
+        assert!(owner.poll().is_none());
+        assert!(owner.poll_shutdown());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn active_query_is_cancellable_through_the_media_process_owner() {
         let (directory, media, identity) = source("cancel");
         let request = FrameNavigator::default()
@@ -1536,6 +1658,7 @@ mod tests {
         state: Arc<Mutex<MediaProcessState>>,
         diagnostic: String,
         stdout: Vec<u8>,
+        defer_cancellation: bool,
     }
 
     impl FakeProcess {
@@ -1544,6 +1667,7 @@ mod tests {
                 state: Arc::new(Mutex::new(MediaProcessState::Running)),
                 diagnostic: String::new(),
                 stdout: Vec::new(),
+                defer_cancellation: false,
             }
         }
 
@@ -1552,6 +1676,7 @@ mod tests {
                 state: Arc::new(Mutex::new(MediaProcessState::Completed)),
                 diagnostic: String::new(),
                 stdout,
+                defer_cancellation: false,
             }
         }
 
@@ -1560,6 +1685,7 @@ mod tests {
                 state: Arc::new(Mutex::new(MediaProcessState::Failed(reason))),
                 diagnostic: diagnostic.to_owned(),
                 stdout: Vec::new(),
+                defer_cancellation: false,
             }
         }
     }
@@ -1571,10 +1697,12 @@ mod tests {
 
         fn cancel(&self) -> bool {
             let mut state = self.state.lock().unwrap();
-            if *state != MediaProcessState::Running {
+            if state.is_terminal() {
                 return false;
             }
-            *state = MediaProcessState::Cancelled;
+            if !self.defer_cancellation {
+                *state = MediaProcessState::Cancelled;
+            }
             true
         }
 

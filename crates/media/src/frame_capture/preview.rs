@@ -211,20 +211,13 @@ impl fmt::Debug for PreviewExtraction {
 }
 
 impl PreviewExtraction {
-    pub fn start(
-        tools: &MediaTools,
-        request: PreviewRequest,
-    ) -> Result<Self, MediaProcessStartError> {
-        Self::start_with_launcher(tools, request, MediaProcess::start)
-    }
-
     pub fn start_with_wake(
         tools: &MediaTools,
         request: PreviewRequest,
         wake: MediaProcessWake,
     ) -> Result<Self, MediaProcessStartError> {
         Self::start_with_launcher(tools, request, move |command| {
-            MediaProcess::start_with_wake(command, wake)
+            MediaProcess::launch_with_wake(command, wake)
         })
     }
 
@@ -240,7 +233,7 @@ impl PreviewExtraction {
 
     pub fn poll(&mut self) -> Option<PreviewCompletion> {
         let state = self.process.as_ref()?.state();
-        if state == MediaProcessState::Running {
+        if !state.is_terminal() {
             return None;
         }
 
@@ -250,12 +243,17 @@ impl PreviewExtraction {
             .expect("preview process exists while terminal output is settled");
         let result = match state {
             MediaProcessState::Completed => Ok(process.captured_stdout_bytes()),
+            MediaProcessState::Failed(MediaProcessFailure::Start(error)) => {
+                Err(PreviewExtractionError::Start(error))
+            }
             MediaProcessState::Failed(reason) => Err(PreviewExtractionError::Process {
                 reason,
                 diagnostic: process.diagnostic_stderr(),
             }),
             MediaProcessState::Cancelled => Err(PreviewExtractionError::Cancelled),
-            MediaProcessState::Running => unreachable!("running preview was returned above"),
+            MediaProcessState::Starting | MediaProcessState::Running => {
+                unreachable!("running preview was returned above")
+            }
         };
         Some(PreviewCompletion {
             request: self.request.clone(),
