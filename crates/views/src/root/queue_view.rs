@@ -1034,68 +1034,88 @@ impl ApolloRoot {
                 palette,
                 window,
             ),
-            queue::body(
-                scheduler,
-                queue::BodyState {
-                    pending_entries: &pending_entries,
-                    cancelled_entries: &cancelled_entries,
-                    active_cancel,
-                    clear_finished: has_finished.then_some(clear),
-                    action_error: self.core.queue_action_error().map(String::as_str),
-                    expanded: self.queue_ui.expanded_failure,
-                    drag: &self.queue_ui.drag,
-                    reorder_enabled: self.can_navigate(),
-                    row_error: self
-                        .queue_ui
-                        .finished_error
-                        .as_ref()
-                        .map(|(id, error)| (*id, error.as_str())),
-                },
-                palette,
-                window,
-                |id, action| {
-                    if !self.can_navigate() {
-                        return (ActionState::Disabled, None);
-                    }
-                    let state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                            root.dispatch_waiting_action(id, action, window, cx);
-                        })));
-                    (
-                        state,
-                        self.queue_ui.waiting_focus.get(&(id, action)).cloned(),
-                    )
-                },
-                |id, action| {
-                    if !self.can_navigate() {
-                        return (ActionState::Disabled, None);
-                    }
-                    let state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                            root.dispatch_pending_action(id, action, window, cx);
-                        })));
-                    (
-                        state,
-                        self.queue_ui
-                            .pending_entry_focus
-                            .get(&(id, action))
-                            .cloned(),
-                    )
-                },
-                |id, action| {
-                    if !self.can_navigate() {
-                        return (ActionState::Disabled, None);
-                    }
-                    let state =
-                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
-                            root.dispatch_finished_action(id, action, window, cx);
-                        })));
-                    (
-                        state,
-                        self.queue_ui.finished_focus.get(&(id, action)).cloned(),
-                    )
-                },
-            ),
+            {
+                let body = queue::body(
+                    scheduler,
+                    queue::BodyState {
+                        pending_entries: &pending_entries,
+                        cancelled_entries: &cancelled_entries,
+                        active_cancel,
+                        clear_finished: has_finished.then_some(clear),
+                        action_error: self.core.queue_action_error().map(String::as_str),
+                        expanded: self.queue_ui.expanded_failure,
+                        drag: &self.queue_ui.drag,
+                        reorder_enabled: self.can_navigate(),
+                        row_error: self
+                            .queue_ui
+                            .finished_error
+                            .as_ref()
+                            .map(|(id, error)| (*id, error.as_str())),
+                    },
+                    palette,
+                    window,
+                    |id, action| {
+                        if !self.can_navigate() {
+                            return (ActionState::Disabled, None);
+                        }
+                        let state = ActionState::Enabled(Box::new(cx.listener(
+                            move |root, _, window, cx| {
+                                root.dispatch_waiting_action(id, action, window, cx);
+                            },
+                        )));
+                        (
+                            state,
+                            self.queue_ui.waiting_focus.get(&(id, action)).cloned(),
+                        )
+                    },
+                    |id, action| {
+                        if !self.can_navigate() {
+                            return (ActionState::Disabled, None);
+                        }
+                        let state = ActionState::Enabled(Box::new(cx.listener(
+                            move |root, _, window, cx| {
+                                root.dispatch_pending_action(id, action, window, cx);
+                            },
+                        )));
+                        (
+                            state,
+                            self.queue_ui
+                                .pending_entry_focus
+                                .get(&(id, action))
+                                .cloned(),
+                        )
+                    },
+                    |id, action| {
+                        if !self.can_navigate() {
+                            return (ActionState::Disabled, None);
+                        }
+                        let state = ActionState::Enabled(Box::new(cx.listener(
+                            move |root, _, window, cx| {
+                                root.dispatch_finished_action(id, action, window, cx);
+                            },
+                        )));
+                        (
+                            state,
+                            self.queue_ui.finished_focus.get(&(id, action)).cloned(),
+                        )
+                    },
+                );
+                if matches!(
+                    self.core.discovery().state(),
+                    app_core::app::discovery::MediaToolsState::Unavailable(_)
+                ) {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_auto()
+                        .flex_shrink_0()
+                        .w_full()
+                        .child(self.discovery_view(palette, window, cx))
+                        .child(body)
+                } else {
+                    body
+                }
+            },
             div(),
         )
     }

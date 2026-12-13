@@ -573,10 +573,10 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         owner: Some(owner),
         active_entries: vec![pending[0]],
         pending: VecDeque::from([(deferred_path.clone(), pending[1])]),
-        tools: MediaTools::new(
+        tools: Some(MediaTools::new(
             directory.path().join("ffmpeg"),
             directory.path().join("ffprobe"),
-        ),
+        )),
         wake: Arc::new(|| {}),
     });
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();

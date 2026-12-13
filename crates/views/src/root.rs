@@ -309,7 +309,15 @@ impl Render for ApolloRoot {
                 if self.core.source_workspace_is_inspecting() {
                     (
                         header,
-                        components::centered_spinner("source-inspection", "Checking file", palette),
+                        if self.core.discovery().ready().is_none() {
+                            self.discovery_view(palette, window, cx)
+                        } else {
+                            components::centered_spinner(
+                                "source-inspection",
+                                "Checking file",
+                                palette,
+                            )
+                        },
                         div(),
                     )
                 } else if let Some(error) = self.core.source_workspace_error() {

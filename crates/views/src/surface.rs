@@ -56,7 +56,7 @@ impl SurfaceKey {
 pub(super) fn landing_content(state: &MediaToolsState) -> LandingContent {
     match state {
         MediaToolsState::Unavailable(_) => LandingContent::ToolsUnavailable,
-        MediaToolsState::Ready(_) => LandingContent::Ready,
+        MediaToolsState::Discovering | MediaToolsState::Ready(_) => LandingContent::Ready,
     }
 }
 
@@ -70,6 +70,10 @@ mod tests {
         assert_eq!(
             landing_content(core.discovery().state()),
             LandingContent::ToolsUnavailable
+        );
+        assert_eq!(
+            landing_content(&MediaToolsState::Discovering),
+            LandingContent::Ready
         );
         assert_eq!(
             landing_content(&MediaToolsState::Ready(

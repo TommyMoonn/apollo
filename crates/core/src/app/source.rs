@@ -222,8 +222,15 @@ impl super::Application {
 
     /// One admission gate for native selection and external file drops.
     pub fn can_accept_source_paths(&self) -> bool {
+        self.source_intake_route_allowed()
+            && !matches!(
+                self.discovery.state(),
+                super::discovery::MediaToolsState::Unavailable(_)
+            )
+    }
+
+    fn source_intake_route_allowed(&self) -> bool {
         !self.is_closing()
-            && self.discovery.ready().is_some()
             && matches!(
                 self.navigation(),
                 super::NavigationState::NoSource
@@ -239,7 +246,12 @@ impl super::Application {
         paths: Vec<std::path::PathBuf>,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) {
-        if !origin.is_current(self) || !self.can_accept_source_paths() {
+        // A picker opened during discovery can return after a missing-tool result.
+        // Retain that selection for retry instead of silently discarding it.
+        if !origin.is_current(self)
+            || !origin.source_intake_allowed
+            || !self.source_intake_route_allowed()
+        {
             return;
         }
         self.queue_action_error = None;

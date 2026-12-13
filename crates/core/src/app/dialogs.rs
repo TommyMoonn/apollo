@@ -91,6 +91,7 @@ pub struct FileDialogCompletion {
 /// Input dialogs must not replace a source or append to a different queue context after navigation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InputDialogOrigin {
+    pub(super) source_intake_allowed: bool,
     navigation_revision: u64,
     source_entry: Option<super::queue::entries::QueueEntryId>,
 }
@@ -98,6 +99,7 @@ pub struct InputDialogOrigin {
 impl InputDialogOrigin {
     pub fn capture(app: &Application) -> Self {
         Self {
+            source_intake_allowed: app.can_accept_source_paths(),
             navigation_revision: app.navigation_revision(),
             source_entry: app.source_entry,
         }

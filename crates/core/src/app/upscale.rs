@@ -174,7 +174,8 @@ mod tests {
                 )
             },
         ));
-        assert!(!app.discovery.poll());
+        notifications.recv_timeout(timeout).unwrap();
+        assert!(app.discovery.poll());
         assert!(app.discovery.is_pending());
 
         let cpu = EncoderQuality::Cpu(CpuQuality::new(22).unwrap());

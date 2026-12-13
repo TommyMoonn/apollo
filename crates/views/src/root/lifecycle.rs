@@ -195,15 +195,16 @@ impl ApolloRoot {
     ) -> gpui::Div {
         match self.core.discovery().state() {
             MediaToolsState::Ready(_) => div(),
+            MediaToolsState::Discovering => {
+                components::centered_spinner("discover-tools", "Discovering media tools", palette)
+            }
             MediaToolsState::Unavailable(error) => {
                 let mut retry = Button::new("retry-tools", "Retry", Tone::Standard);
                 if self.lifecycle.exit == ExitState::Open && !self.core.discovery().is_pending() {
                     retry.state =
                         ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
                             if root.retry_discovery() {
-                                if root.core.discovery().ready().is_some() {
-                                    window.focus(&root.focus, cx);
-                                }
+                                window.focus(&root.focus, cx);
                                 cx.notify();
                             }
                         })));

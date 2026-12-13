@@ -290,12 +290,15 @@ struct QueueInspectionSession {
     owner: Option<BatchInspectionOwner>,
     active_entries: Vec<entries::QueueEntryId>,
     pending: VecDeque<(PathBuf, entries::QueueEntryId)>,
-    tools: MediaTools,
+    tools: Option<MediaTools>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl QueueInspectionSession {
     fn start_next(&mut self, entries: &mut entries::QueueEntries) -> bool {
+        let Some(tools) = &self.tools else {
+            return false;
+        };
         let mut changed = false;
         while self.owner.is_none() && !self.pending.is_empty() {
             let count = self
@@ -306,7 +309,7 @@ impl QueueInspectionSession {
             let paths = batch.iter().map(|(path, _)| path.clone()).collect();
             self.active_entries = batch.iter().map(|(_, id)| *id).collect();
             let wake = self.wake.clone();
-            match BatchInspectionOwner::spawn(self.tools.clone(), paths, move || wake()) {
+            match BatchInspectionOwner::spawn(tools.clone(), paths, move || wake()) {
                 Ok(owner) => self.owner = Some(owner),
                 Err(error) => {
                     for id in self.active_entries.drain(..) {
@@ -456,6 +459,14 @@ impl QueueWorkflow {
             .filter_map(|(id, readiness)| {
                 let path = self.entries.path(*id)?;
                 let status = match readiness {
+                    entries::EntryReadiness::Inspecting
+                        if self
+                            .inspection
+                            .as_ref()
+                            .is_some_and(|session| session.tools.is_none()) =>
+                    {
+                        "Waiting for media tools".to_owned()
+                    }
                     entries::EntryReadiness::Inspecting => "Inspecting".to_owned(),
                     entries::EntryReadiness::Checking => "Checking".to_owned(),
                     entries::EntryReadiness::Ready => "Ready".to_owned(),
@@ -526,15 +537,6 @@ impl QueueWorkflow {
             return Ok(ids);
         }
         if self.inspection.is_none() {
-            let Some(tools) = tools else {
-                for id in &created_ids {
-                    self.entries.settle(
-                        *id,
-                        Err("Media tools are unavailable. Retry tool discovery, then add the file again.".to_owned()),
-                    );
-                }
-                return Ok(ids);
-            };
             self.inspection = Some(QueueInspectionSession {
                 owner: None,
                 active_entries: Vec::new(),
@@ -552,10 +554,13 @@ impl QueueWorkflow {
         Ok(ids)
     }
 
-    pub(crate) fn poll_inspection(&mut self) -> bool {
+    pub(crate) fn poll_inspection(&mut self, tools: Option<&MediaTools>) -> bool {
         let Some(session) = self.inspection.as_mut() else {
             return false;
         };
+        if session.tools.is_none() {
+            session.tools = tools.cloned();
+        }
         let mut changed = false;
         if let Some(owner) = session.owner.as_mut() {
             for BatchInspectionResult { index, result } in owner.poll() {
@@ -755,7 +760,16 @@ impl Application {
             return Err("Finish the current frame operation before starting.");
         }
         if self.discovery.ready().is_none() {
-            return Err("Media tools are unavailable.");
+            return Err(
+                if matches!(
+                    self.discovery.state(),
+                    super::discovery::MediaToolsState::Discovering
+                ) {
+                    "Discovering media tools."
+                } else {
+                    "Media tools are unavailable."
+                },
+            );
         }
         if self.queue.scheduler().pending_count() == 0 && self.queue.pending_entry_count() == 0 {
             return Err("Add files before starting processing.");

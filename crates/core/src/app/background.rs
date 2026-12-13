@@ -21,7 +21,7 @@ impl Application {
         debug_assert!(!self.is_closing());
         let discovery_finished = self.discovery.poll();
         let queue_changed = self.poll_media_queue(wake);
-        let queue_inspection_changed = self.queue.poll_inspection();
+        let queue_inspection_changed = self.queue.poll_inspection(self.discovery.ready());
         let pending_source_changed = self.settle_pending_source_entry();
         let readiness_changed = self.queue.entries.poll_readiness();
         discovery_finished
@@ -90,15 +90,144 @@ mod tests {
         let timeout = Duration::from_secs(10);
         assert!(start(&mut app, false));
         assert!(app.discovery.ready().is_none());
+        notification.recv_timeout(timeout).unwrap();
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert!(app.poll_background(|| panic!("idle queue must not launch")));
         assert!(!app.discovery.is_pending());
         assert!(!app.poll_background(|| panic!("idle queue must not launch")));
         assert!(start(&mut app, true));
-        assert!(app.discovery.ready().is_some());
+        assert!(app.discovery.ready().is_none());
         notification.recv_timeout(timeout).unwrap();
         assert_eq!(receiver.try_recv(), Ok(()));
         assert!(app.poll_background(|| panic!("idle queue must not launch")));
         assert!(app.discovery.ready().is_some());
+        notification.recv_timeout(timeout).unwrap();
+        assert_eq!(receiver.try_recv(), Ok(()));
+        assert!(app.poll_background(|| panic!("idle queue must not launch")));
         assert!(!app.discovery.is_pending());
         assert!(!app.poll_background(|| panic!("idle queue must not launch")));
+    }
+
+    #[test]
+    fn intake_waits_for_base_tools_and_survives_retry_without_starting_queue() {
+        use crate::app::{dialogs::InputDialogOrigin, discovery::MediaToolsState};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mkv");
+        std::fs::write(&path, b"fixture").unwrap();
+        let mut app = Application::default();
+        let (wake, notified) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let notify = move || {
+            let _ = wake.send(());
+        };
+        assert!(app.discovery.start_with(
+            notify.clone(),
+            move || {
+                gate.recv_timeout(timeout).unwrap();
+                Err(MediaToolsError::MissingFfprobe)
+            },
+            |_| unreachable!()
+        ));
+        assert!(app.can_accept_source_paths());
+        let origin = InputDialogOrigin::capture(&app);
+        app.accept_source_paths(origin, vec![path.clone()], notify.clone());
+        assert_eq!(app.source_workspace_path(), Some(path.as_path()));
+        assert!(app.source_workspace_is_inspecting());
+        assert!(app.start_blocker().is_some());
+        assert!(!app.poll_background(|| panic!("no processing before explicit Start")));
+        assert!(matches!(
+            notified.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        release.send(()).unwrap();
+        notified.recv_timeout(timeout).unwrap();
+        assert!(app.poll_background(|| panic!("no processing before explicit Start")));
+        assert!(matches!(
+            app.discovery.state(),
+            MediaToolsState::Unavailable(_)
+        ));
+        assert!(app.source_workspace_is_inspecting());
+        // A nonexistent executable produces an inspection error only after retry
+        // publishes the base pair. No text executable is ever launched on Windows.
+        let missing = dir.path().join("missing-ffprobe.exe");
+        assert!(app.discovery.start_with(
+            notify,
+            move || { Ok(MediaTools::new("missing-ffmpeg", missing)) },
+            |_| Default::default()
+        ));
+        while app.source_workspace_is_inspecting() || app.discovery.is_pending() {
+            notified.recv_timeout(timeout).unwrap();
+            app.poll_background(|| panic!("no processing before explicit Start"));
+        }
+        assert!(app.source_workspace_error().is_some());
+        assert!(!app.queue().scheduler().is_started());
+        assert_eq!(app.queue().scheduler().pending_count(), 0);
+    }
+
+    #[test]
+    fn close_retires_held_intake_and_base_discovery() {
+        use crate::app::dialogs::InputDialogOrigin;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mkv");
+        std::fs::write(&path, b"fixture").unwrap();
+        let mut app = Application::default();
+        let (wake, notified) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        let notify = move || {
+            let _ = wake.send(());
+        };
+        assert!(app.discovery.start_with(
+            notify.clone(),
+            move || {
+                gate.recv_timeout(timeout).unwrap();
+                Ok(MediaTools::new("missing-ffmpeg", "missing-ffprobe"))
+            },
+            |_| unreachable!()
+        ));
+        let origin = InputDialogOrigin::capture(&app);
+        app.accept_source_paths(origin, vec![path], notify);
+        assert!(app.has_unfinished_work());
+        assert!(app.begin_shutdown());
+        assert!(app.poll_shutdown(|| panic!("closing must not start processing")));
+        release.send(()).unwrap();
+        notified.recv_timeout(timeout).unwrap();
+        assert!(app.poll_shutdown(|| panic!("retired discovery must not start processing")));
+        assert!(app.discovery.ready().is_none());
+        assert_eq!(app.unfinished_work_count(), 0);
+    }
+
+    #[test]
+    fn picker_opened_during_discovery_retains_selection_after_missing_tool() {
+        use crate::app::dialogs::{
+            DialogOutcome, DialogTarget, FileDialogCompletion, InputDialogOrigin,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.mkv");
+        std::fs::write(&path, b"fixture").unwrap();
+        let mut app = Application::default();
+        let (wake, notified) = mpsc::channel();
+        assert!(app.discovery.start_with(
+            move || {
+                let _ = wake.send(());
+            },
+            || Err(MediaToolsError::MissingBoth),
+            |_| unreachable!()
+        ));
+        let origin = InputDialogOrigin::capture(&app);
+        notified.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(app.poll_background(|| panic!("no processing")));
+        assert!(!app.can_accept_source_paths());
+        app.settle_native_dialog(
+            origin,
+            FileDialogCompletion {
+                target: DialogTarget::SourceInput,
+                outcome: DialogOutcome::SelectedMany(vec![path.clone()]),
+            },
+            || panic!("no inspection before tools"),
+        );
+        assert_eq!(app.source_workspace_path(), Some(path.as_path()));
+        assert!(app.source_workspace_is_inspecting());
     }
 }

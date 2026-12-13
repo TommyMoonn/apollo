@@ -57,6 +57,7 @@ impl Application {
         self.pending_source_entry = None;
         self.frame_work.begin_shutdown();
         self.queue.cancel_inspection();
+        self.discovery.begin_shutdown();
         true
     }
 
@@ -67,7 +68,7 @@ impl Application {
         debug_assert!(self.is_closing());
         self.poll_media_queue(wake);
         self.discovery.poll();
-        self.queue.poll_inspection();
+        self.queue.poll_inspection(None);
         self.queue.entries.poll_readiness();
         let frame_settled = self.frame_work.poll_shutdown();
         !self.queue.scheduler().is_running()
@@ -140,8 +141,8 @@ impl Application {
     pub fn discovery(&self) -> &discovery::MediaToolsDiscovery {
         &self.discovery
     }
-    pub fn start_discovery(&mut self, wake: impl Fn() + Send + 'static) -> bool {
-        self.discovery.start(wake)
+    pub fn start_discovery(&mut self, wake: impl Fn() + Send + Sync + 'static) -> bool {
+        !self.is_closing() && self.discovery.start(wake)
     }
     pub fn source_error(&self) -> Option<&::media::media::error::MediaError> {
         self.source_error.as_ref()
