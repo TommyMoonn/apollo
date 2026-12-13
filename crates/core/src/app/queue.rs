@@ -2,7 +2,7 @@
 
 pub mod entries;
 use super::{Application, Operation, editor::OperationEditorState};
-use ::media::media::batch::{BatchInspectionOwner, BatchInspectionResult};
+use ::media::media::batch::{BatchInspectionResult, InspectionPool, MAX_BATCH_INSPECTIONS};
 
 #[cfg(test)]
 use crate::queue::QueuedOperation;
@@ -12,7 +12,13 @@ use crate::queue::{
 #[cfg(test)]
 use ::media::media::{intake::SourceIdentity, model::MediaFile};
 use ::media::media::{process::MediaProcessWake, tools::MediaTools};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
@@ -286,42 +292,102 @@ pub struct QueueWorkflow {
     admission: entries::admission::AdmissionWorker,
 }
 
+struct ActiveInspection {
+    id: entries::QueueEntryId,
+    cancellation: Arc<AtomicBool>,
+}
+
 struct QueueInspectionSession {
-    owner: Option<BatchInspectionOwner>,
-    active_entries: Vec<entries::QueueEntryId>,
+    pool: Option<InspectionPool>,
+    active: [Option<ActiveInspection>; MAX_BATCH_INSPECTIONS],
     pending: VecDeque<(PathBuf, entries::QueueEntryId)>,
     tools: Option<MediaTools>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    // At most one priority bypass between FIFO dispatches, even if selection
+    // changes repeatedly while a long inspection occupies the other slot.
+    owe_fifo: bool,
 }
 
 impl QueueInspectionSession {
-    fn retire_entry(&mut self, id: entries::QueueEntryId) {
-        self.pending.retain(|(_, pending)| *pending != id);
-        if let Some(owner) = &self.owner
-            && let Some(index) = self.active_entries.iter().position(|entry| *entry == id)
-        {
-            owner.cancel_index(index);
+    fn new(tools: Option<MediaTools>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            pool: None,
+            active: Default::default(),
+            pending: VecDeque::new(),
+            tools,
+            wake,
+            owe_fifo: false,
         }
     }
 
-    fn start_next(&mut self, entries: &mut entries::QueueEntries) -> bool {
+    fn retire_entry(&mut self, id: entries::QueueEntryId) {
+        self.pending.retain(|(_, pending)| *pending != id);
+        for active in self
+            .active
+            .iter()
+            .flatten()
+            .filter(|active| active.id == id)
+        {
+            active.cancellation.store(true, Ordering::Release);
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.pending.clear();
+        for active in self.active.iter().flatten() {
+            active.cancellation.store(true, Ordering::Release);
+        }
+        if let Some(pool) = &mut self.pool {
+            pool.finish();
+        }
+    }
+
+    fn start_next(
+        &mut self,
+        entries: &mut entries::QueueEntries,
+        selected: Option<entries::QueueEntryId>,
+    ) -> bool {
         let Some(tools) = &self.tools else {
             return false;
         };
-        let mut changed = false;
-        while self.owner.is_none() && !self.pending.is_empty() {
-            let count = self
-                .pending
-                .len()
-                .min(::media::media::batch::MAX_BATCH_INSPECTIONS);
-            let batch: Vec<_> = self.pending.drain(..count).collect();
-            let paths = batch.iter().map(|(path, _)| path.clone()).collect();
-            self.active_entries = batch.iter().map(|(_, id)| *id).collect();
+        if self.pending.is_empty() {
+            return false;
+        }
+        if self.pool.is_none() {
             let wake = self.wake.clone();
-            match BatchInspectionOwner::spawn(tools.clone(), paths, move || wake()) {
-                Ok(owner) => self.owner = Some(owner),
-                Err(error) => {
-                    for id in self.active_entries.drain(..) {
+            match InspectionPool::spawn(tools.clone(), move || wake()) {
+                Ok(pool) => self.pool = Some(pool),
+                Err(error) => return self.fail_pending(entries, &error.to_string()),
+            }
+        }
+        let pool = self.pool.as_ref().expect("inspection pool initialized");
+        if pool.is_finishing() {
+            return false;
+        }
+        let mut changed = false;
+        for (index, slot) in self.active.iter_mut().enumerate() {
+            if slot.is_some() {
+                continue;
+            }
+            while !self.pending.is_empty() {
+                let priority = if self.owe_fifo {
+                    0
+                } else {
+                    selected
+                        .and_then(|id| self.pending.iter().position(|(_, pending)| *pending == id))
+                        .unwrap_or(0)
+                };
+                let (path, id) = self.pending.remove(priority).expect("pending entry exists");
+                if !entries.is_inspecting(id) {
+                    continue;
+                }
+                self.owe_fifo = priority != 0;
+                match pool.submit(index, path) {
+                    Ok(cancellation) => {
+                        *slot = Some(ActiveInspection { id, cancellation });
+                        break;
+                    }
+                    Err(error) => {
                         changed |= entries.settle(
                             id,
                             Err(format!("Media inspection worker could not start: {error}")),
@@ -331,6 +397,63 @@ impl QueueInspectionSession {
             }
         }
         changed
+    }
+
+    fn fail_pending(&mut self, entries: &mut entries::QueueEntries, reason: &str) -> bool {
+        let mut changed = false;
+        for (_, id) in self.pending.drain(..) {
+            changed |= entries.settle(
+                id,
+                Err(format!("Media inspection worker could not start: {reason}")),
+            );
+        }
+        changed
+    }
+
+    fn poll(
+        &mut self,
+        entries: &mut entries::QueueEntries,
+        selected: Option<entries::QueueEntryId>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(pool) = &mut self.pool {
+            for BatchInspectionResult { index, result } in pool.poll() {
+                if let Some(active) = self.active[index].take()
+                    && !active.cancellation.load(Ordering::Acquire)
+                {
+                    changed |= entries.settle(active.id, result);
+                }
+            }
+            if pool.is_complete() {
+                let unexpected = !pool.is_finishing();
+                self.pool = None;
+                for active in self.active.iter_mut().filter_map(Option::take) {
+                    if !active.cancellation.load(Ordering::Acquire) {
+                        changed |= entries.settle(
+                            active.id,
+                            Err("Media inspection worker stopped unexpectedly.".into()),
+                        );
+                    }
+                }
+                if unexpected {
+                    changed |= self.fail_pending(entries, "worker stopped unexpectedly");
+                }
+            }
+        }
+        changed |= self.start_next(entries, selected);
+        if self.pending.is_empty()
+            && self.active.iter().all(Option::is_none)
+            && let Some(pool) = &mut self.pool
+        {
+            pool.finish();
+        }
+        changed
+    }
+}
+
+impl Drop for QueueInspectionSession {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -546,44 +669,29 @@ impl QueueWorkflow {
             return Ok(ids);
         }
         if self.inspection.is_none() {
-            self.inspection = Some(QueueInspectionSession {
-                owner: None,
-                active_entries: Vec::new(),
-                pending: VecDeque::new(),
-                tools,
-                wake: Arc::new(wake),
-            });
+            self.inspection = Some(QueueInspectionSession::new(tools, Arc::new(wake)));
         }
         let session = self
             .inspection
             .as_mut()
             .expect("inspection session was initialized");
         session.pending.extend(accepted);
-        session.start_next(&mut self.entries);
         Ok(ids)
     }
 
-    pub(crate) fn poll_inspection(&mut self, tools: Option<&MediaTools>) -> bool {
+    pub(crate) fn poll_inspection(
+        &mut self,
+        tools: Option<&MediaTools>,
+        selected: Option<entries::QueueEntryId>,
+    ) -> bool {
         let Some(session) = self.inspection.as_mut() else {
             return false;
         };
         if session.tools.is_none() {
             session.tools = tools.cloned();
         }
-        let mut changed = false;
-        if let Some(owner) = session.owner.as_mut() {
-            for BatchInspectionResult { index, result } in owner.poll() {
-                if let Some(id) = session.active_entries.get(index) {
-                    changed |= self.entries.settle(*id, result);
-                }
-            }
-            if owner.is_complete() {
-                session.owner = None;
-                session.active_entries.clear();
-            }
-        }
-        changed |= session.start_next(&mut self.entries);
-        if session.owner.is_none() && session.pending.is_empty() {
+        let changed = session.poll(&mut self.entries, selected);
+        if session.pool.is_none() && session.pending.is_empty() {
             self.inspection = None;
         }
         changed
@@ -591,10 +699,7 @@ impl QueueWorkflow {
 
     pub(crate) fn cancel_inspection(&mut self) {
         if let Some(session) = self.inspection.as_mut() {
-            session.pending.clear();
-            if let Some(owner) = session.owner.as_ref() {
-                owner.request_cancel();
-            }
+            session.cancel();
         }
     }
 

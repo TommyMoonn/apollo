@@ -128,6 +128,19 @@ impl super::Application {
         self.source_entry_return
     }
 
+    pub(crate) fn inspection_priority(&self) -> Option<super::queue::entries::QueueEntryId> {
+        if matches!(
+            self.navigation(),
+            super::NavigationState::SourceWorkspace { .. }
+        ) {
+            self.pending_source_entry
+                .map(|pending| pending.id)
+                .or(self.source_entry)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn settle_pending_source_entry(&mut self) -> bool {
         use super::{NavigationState, SettingsOrigin, ShellOrigin};
 
@@ -294,6 +307,7 @@ impl super::Application {
             self.source_error = None;
             self.pending_source_entry = None;
             self.show_queue(origin);
+            self.queue.poll_inspection(self.discovery.ready(), None);
             return;
         }
 
@@ -346,6 +360,8 @@ impl super::Application {
             self.pending_source_entry = None;
             self.show_workspace(operation);
         }
+        let selected = self.inspection_priority();
+        self.queue.poll_inspection(self.discovery.ready(), selected);
     }
 }
 

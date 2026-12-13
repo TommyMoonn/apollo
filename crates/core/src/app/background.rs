@@ -21,7 +21,8 @@ impl Application {
         debug_assert!(!self.is_closing());
         let discovery_finished = self.discovery.poll();
         let queue_changed = self.poll_media_queue(wake);
-        let queue_inspection_changed = self.queue.poll_inspection(self.discovery.ready());
+        let selected = self.inspection_priority();
+        let queue_inspection_changed = self.queue.poll_inspection(self.discovery.ready(), selected);
         let pending_source_changed = self.settle_pending_source_entry();
         let readiness_changed = self.queue.entries.poll_readiness();
         discovery_finished

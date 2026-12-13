@@ -542,8 +542,7 @@ fn removing_active_inspection_requests_cancellation_before_releasing_ownership()
     let (observed, cancellation) = mpsc::channel();
     let (wake, notified) = mpsc::channel();
     let timeout = Duration::from_secs(10);
-    let owner = BatchInspectionOwner::spawn_with(
-        vec![path],
+    let pool = InspectionPool::spawn_with(
         move || {
             let _ = wake.send(());
         },
@@ -557,26 +556,28 @@ fn removing_active_inspection_requests_cancellation_before_releasing_ownership()
         },
     )
     .unwrap();
-    app.queue.inspection = Some(QueueInspectionSession {
-        owner: Some(owner),
-        active_entries: vec![id],
-        pending: VecDeque::new(),
-        tools: None,
-        wake: Arc::new(|| {}),
+    let mut session = QueueInspectionSession::new(None, Arc::new(|| {}));
+    let token = pool.submit(0, path).unwrap();
+    session.active[0] = Some(ActiveInspection {
+        id,
+        cancellation: token,
     });
+    session.pool = Some(pool);
+    app.queue.inspection = Some(session);
     running.recv_timeout(timeout).unwrap();
     assert!(
         app.queue
             .confirm_removal(QueueRemoval::One(WaitingTarget::Pending(id)))
     );
-    app.queue.poll_inspection(None);
+    app.queue.poll_inspection(None, None);
     assert!(app.queue.is_inspecting());
     assert!(!app.queue.entry_exists(id));
     release.send(()).unwrap();
     assert!(cancellation.recv_timeout(timeout).unwrap());
-    notified.recv_timeout(timeout).unwrap();
-    app.queue.poll_inspection(None);
-    assert!(!app.queue.is_inspecting());
+    while app.queue.is_inspecting() {
+        notified.recv_timeout(timeout).unwrap();
+        app.queue.poll_inspection(None, None);
+    }
     assert!(!app.queue.entry_exists(id));
 }
 
@@ -614,8 +615,7 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
     let (release_tx, release_rx) = mpsc::channel();
     let release_rx = Mutex::new(release_rx);
     let (wake_tx, wake_rx) = mpsc::channel();
-    let owner = BatchInspectionOwner::spawn_with(
-        vec![active_path.clone()],
+    let pool = InspectionPool::spawn_with(
         move || {
             let _ = wake_tx.send(());
         },
@@ -638,16 +638,23 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         },
     )
     .unwrap();
-    app.queue.inspection = Some(QueueInspectionSession {
-        owner: Some(owner),
-        active_entries: vec![pending[0]],
-        pending: VecDeque::from([(deferred_path.clone(), pending[1])]),
-        tools: Some(MediaTools::new(
+    let mut session = QueueInspectionSession::new(
+        Some(MediaTools::new(
             directory.path().join("ffmpeg"),
             directory.path().join("ffprobe"),
         )),
-        wake: Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let cancellation = pool.submit(0, active_path.clone()).unwrap();
+    session.active[0] = Some(ActiveInspection {
+        id: pending[0],
+        cancellation,
     });
+    session
+        .pending
+        .push_back((deferred_path.clone(), pending[1]));
+    session.pool = Some(pool);
+    app.queue.inspection = Some(session);
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(app.unfinished_work_count(), 3);
     assert!(app.has_unfinished_work());
@@ -661,8 +668,12 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
     assert!(!app.poll_shutdown(Default::default));
     release_tx.send(()).unwrap();
     assert!(cancelled_rx.recv_timeout(Duration::from_secs(10)).unwrap());
-    wake_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(app.poll_shutdown(Default::default));
+    loop {
+        wake_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if app.poll_shutdown(Default::default) {
+            break;
+        }
+    }
     assert!(!app.queue.is_inspecting());
     assert!(app.queue.scheduler().jobs().is_empty());
     assert_eq!(std::fs::read(active_path).unwrap(), b"source fixture");
@@ -1011,4 +1022,151 @@ fn start_rejects_a_destination_removed_after_advisory_readiness() {
     assert_eq!(app.queue.pending_entry_count(), 2);
     assert!(!removed.exists());
     assert!(!root.join("first-output.mkv").exists());
+}
+
+#[test]
+fn inspection_replenishes_vacant_slots_with_bounded_selection_priority() {
+    use ::media::media::batch::BatchInspectedMedia;
+    use std::{collections::HashSet, sync::atomic::AtomicUsize, time::Duration};
+    let timeout = Duration::from_secs(10);
+    let directory = tempfile::tempdir().unwrap();
+    let mut workflow = QueueWorkflow::default();
+    let paths: Vec<_> = (0..7)
+        .map(|index| {
+            let path = directory.path().join(format!("{index}.mkv"));
+            std::fs::write(&path, b"fixture").unwrap();
+            path
+        })
+        .collect();
+    let ids: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            workflow
+                .entries
+                .import(
+                    path.clone(),
+                    entries::EntrySeed {
+                        session_id: index as u64,
+                        operation: Operation::Remux,
+                        defaults: Default::default(),
+                        output_directory: None,
+                    },
+                )
+                .unwrap()
+        })
+        .collect();
+    let (started, running) = mpsc::channel();
+    let (permits, gates): (Vec<_>, Vec<_>) = (0..paths.len())
+        .map(|_| {
+            let (tx, rx) = mpsc::channel();
+            (tx, Mutex::new(rx))
+        })
+        .unzip();
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let worker_active = active.clone();
+    let worker_peak = peak.clone();
+    let (wake, notified) = mpsc::channel();
+    let (cancelled, cancellation_observed) = mpsc::channel();
+    let pool = InspectionPool::spawn_with(
+        move || {
+            let _ = wake.send(());
+        },
+        move |path, cancellation| {
+            let index: usize = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+            let current = worker_active.fetch_add(1, Ordering::AcqRel) + 1;
+            worker_peak.fetch_max(current, Ordering::AcqRel);
+            started.send(index).unwrap();
+            gates[index].lock().unwrap().recv_timeout(timeout).unwrap();
+            worker_active.fetch_sub(1, Ordering::AcqRel);
+            if index == 0 {
+                cancelled
+                    .send(cancellation.load(Ordering::Acquire))
+                    .unwrap();
+                return Err("cancelled after cleanup".into());
+            }
+            if index == 1 {
+                return Err("probe failed".into());
+            }
+            assert!(!cancellation.load(Ordering::Acquire));
+            let mut media = crate::test_fixtures::remux::media();
+            media.path = path.to_owned();
+            Ok(BatchInspectedMedia {
+                source_identity: SourceIdentity::read(path).unwrap(),
+                media,
+            })
+        },
+    )
+    .unwrap();
+    let mut session =
+        QueueInspectionSession::new(Some(MediaTools::new("ffmpeg", "ffprobe")), Arc::new(|| {}));
+    session.pool = Some(pool);
+    session
+        .pending
+        .extend(paths.iter().cloned().zip(ids.iter().copied()));
+    workflow.inspection = Some(session);
+    workflow.poll_inspection(None, None);
+    assert_eq!(
+        HashSet::from([
+            running.recv_timeout(timeout).unwrap(),
+            running.recv_timeout(timeout).unwrap()
+        ]),
+        HashSet::from([0, 1])
+    );
+    // B fails while A stays held. Selected E should start immediately.
+    permits[1].send(()).unwrap();
+    notified.recv_timeout(timeout).unwrap();
+    workflow.poll_inspection(None, Some(ids[4]));
+    assert_eq!(running.recv_timeout(timeout).unwrap(), 4);
+    assert_eq!(workflow.entry_error(ids[1]), Some("probe failed"));
+    assert!(workflow.entry_is_inspecting(ids[0]));
+    // Remove a queued entry; it must never start.
+    assert!(workflow.confirm_removal(QueueRemoval::One(WaitingTarget::Pending(ids[3]))));
+    // A second priority request cannot starve the oldest eligible entry.
+    permits[4].send(()).unwrap();
+    notified.recv_timeout(timeout).unwrap();
+    workflow.poll_inspection(None, Some(ids[6]));
+    assert_eq!(running.recv_timeout(timeout).unwrap(), 2);
+    permits[2].send(()).unwrap();
+    notified.recv_timeout(timeout).unwrap();
+    workflow.poll_inspection(None, Some(ids[6]));
+    assert_eq!(running.recv_timeout(timeout).unwrap(), 6);
+    permits[6].send(()).unwrap();
+    notified.recv_timeout(timeout).unwrap();
+    workflow.poll_inspection(None, None);
+    assert_eq!(running.recv_timeout(timeout).unwrap(), 5);
+    assert!(workflow.entry_is_inspecting(ids[0]));
+    assert_eq!(
+        workflow.pending_entry_ids().collect::<Vec<_>>(),
+        vec![ids[0], ids[1], ids[2], ids[4], ids[5], ids[6]]
+    );
+    // Cancellation cannot retire A's owner before its cleanup. The other
+    // slot can still finish normally while A is held.
+    assert!(workflow.confirm_removal(QueueRemoval::One(WaitingTarget::Pending(ids[0]))));
+    permits[5].send(()).unwrap();
+    notified.recv_timeout(timeout).unwrap();
+    workflow.poll_inspection(None, None);
+    assert!(workflow.entry_editor(ids[5]).is_some());
+    assert!(workflow.is_inspecting());
+    permits[0].send(()).unwrap();
+    assert!(cancellation_observed.recv_timeout(timeout).unwrap());
+    while workflow.is_inspecting() {
+        notified.recv_timeout(timeout).unwrap();
+        workflow.poll_inspection(None, None);
+    }
+    assert!(running.try_recv().is_err());
+    assert_eq!(peak.load(Ordering::Acquire), MAX_BATCH_INSPECTIONS);
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    assert!(!workflow.entry_exists(ids[0]));
+    assert_eq!(
+        workflow.pending_entry_ids().collect::<Vec<_>>(),
+        vec![ids[1], ids[2], ids[4], ids[5], ids[6]]
+    );
+    for index in [2, 4, 5, 6] {
+        assert_eq!(
+            workflow.entry_editor(ids[index]).unwrap().media.path,
+            paths[index]
+        );
+    }
 }

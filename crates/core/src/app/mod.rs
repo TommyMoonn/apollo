@@ -68,7 +68,7 @@ impl Application {
         debug_assert!(self.is_closing());
         self.poll_media_queue(wake);
         self.discovery.poll();
-        self.queue.poll_inspection(None);
+        self.queue.poll_inspection(None, None);
         self.queue.entries.poll_readiness();
         let frame_settled = self.frame_work.poll_shutdown();
         !self.queue.scheduler().is_running()
