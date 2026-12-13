@@ -720,6 +720,9 @@ impl super::Application {
             return None;
         }
         if text.is_some() || scrub.is_some() {
+            if let Some(id) = self.source_entry {
+                self.queue.entries.revise_pending_draft(id);
+            }
             if self.frame_work.playback.active()
                 && let Some((media, editor, work)) = self.frame_parts_mut()
             {
@@ -886,6 +889,9 @@ impl super::Application {
             })
         {
             return false;
+        }
+        if let Some(id) = self.source_entry {
+            self.queue.entries.revise_pending_draft(id);
         }
         self.clear_frame_action_feedback();
         let Some((media, editor, work)) = self.frame_parts_mut() else {
@@ -1228,6 +1234,9 @@ impl super::Application {
         let Some(tools) = self.discovery.ready().cloned() else {
             return false;
         };
+        if let Some(id) = self.source_entry {
+            self.queue.entries.revise_pending_draft(id);
+        }
         self.clear_frame_action_feedback();
         let Some((media, editor, work)) = self.frame_parts_mut() else {
             return false;

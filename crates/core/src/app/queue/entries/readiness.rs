@@ -260,6 +260,7 @@ impl QueueEntries {
             && matches!(entry.state, EntryState::Draft { admitted: None, .. })
         {
             entry.readiness_check = None;
+            self.revise_admission();
         }
     }
 }

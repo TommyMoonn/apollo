@@ -111,6 +111,33 @@ fn add_start_entry(
     id
 }
 
+const ADMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn admission_wake() -> (MediaProcessWake, mpsc::Receiver<()>) {
+    let (sender, receiver) = mpsc::channel();
+    let wake = MediaProcessWake::new(move |event| {
+        assert_eq!(event, MediaProcessEvent::Terminal);
+        let _ = sender.send(());
+    });
+    (wake, receiver)
+}
+
+fn request_start(app: &mut Application) -> mpsc::Receiver<()> {
+    let (wake, completed) = admission_wake();
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, || wake.clone()),
+        QueueEffect::Handled(true)
+    ));
+    assert!(app.admission_active());
+    completed
+}
+
+fn settle_start(app: &mut Application, completed: mpsc::Receiver<()>) {
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(MediaProcessWake::default));
+    assert!(!app.admission_active());
+}
+
 #[test]
 fn start_uses_the_entire_intended_set_from_either_route() {
     for from_workspace in [true, false] {
@@ -131,10 +158,8 @@ fn start_uses_the_entire_intended_set_from_either_route() {
         assert!(app.start_blocker().is_none());
         assert!(!app.poll_media_queue(|| panic!("unexpected launch")));
         assert!(app.queue.scheduler().jobs().is_empty());
-        assert!(matches!(
-            app.queue_action(QueueAction::Start, MediaProcessWake::default),
-            QueueEffect::Handled(true)
-        ));
+        let completed = request_start(&mut app);
+        settle_start(&mut app, completed);
         assert_eq!(app.queue.pending_entry_count(), 0);
         assert!(app.queue.entry_editor_mut(first).is_none());
         assert!(app.queue.entry_editor_mut(second).is_none());
@@ -183,10 +208,8 @@ fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
         .remux
         .set_custom_output_path(directory.path().join("second-output.mkv"));
     assert!(app.start_blocker().is_none());
-    assert!(matches!(
-        app.queue_action(QueueAction::Start, MediaProcessWake::default),
-        QueueEffect::Handled(true)
-    ));
+    let completed = request_start(&mut app);
+    settle_start(&mut app, completed);
     assert_eq!(app.queue.scheduler().jobs()[0].id(), JobId::new(1));
 }
 
@@ -245,10 +268,8 @@ fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pen
     app.queue.entries.settle_readiness_for_test();
     assert!(!app.poll_media_queue(|| panic!("inspection must not start processing")));
     assert!(app.start_blocker().is_none());
-    assert!(matches!(
-        app.queue_action(QueueAction::Start, MediaProcessWake::default),
-        QueueEffect::Handled(true)
-    ));
+    let completed = request_start(&mut app);
+    settle_start(&mut app, completed);
     let jobs = app.queue.scheduler().jobs();
     assert_eq!(jobs.len(), 2);
     assert_eq!(jobs[0].id(), waiting);
@@ -430,10 +451,8 @@ fn idle_waiting_edit_reuses_entry_and_start_admits_updated_draft() {
         .remux
         .set_custom_output_path(output.clone());
     app.queue.entries.settle_readiness_for_test();
-    assert!(matches!(
-        app.queue_action(QueueAction::Start, MediaProcessWake::default),
-        QueueEffect::Handled(true)
-    ));
+    let completed = request_start(&mut app);
+    settle_start(&mut app, completed);
     assert_eq!(app.queue.pending_entry_count(), 0);
     let readmitted = &app.queue.scheduler().jobs()[0];
     assert_ne!(readmitted.id(), job);
@@ -568,4 +587,348 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
     assert!(app.queue.scheduler().jobs().is_empty());
     assert_eq!(std::fs::read(active_path).unwrap(), b"source fixture");
     assert_eq!(std::fs::read(deferred_path).unwrap(), b"source fixture");
+}
+
+/// Hold the real validation boundary independently of the foreground. No sleep,
+/// real storage delay, or FFmpeg process is needed to exercise the race.
+fn hold_admission(
+    app: &mut Application,
+    validate_first: bool,
+) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let snapshot =
+        entries::admission::Snapshot::capture(&app.queue, app.discovery.upscale_capabilities())
+            .unwrap();
+    let (wake, completed) = admission_wake();
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    app.queue
+        .admission
+        .start_with(snapshot, wake, move |snapshot, cancelled| {
+            let validated = validate_first.then(|| snapshot.validate(cancelled));
+            started.send(()).unwrap();
+            held.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+            validated.unwrap_or_else(|| snapshot.validate(cancelled))
+        })
+        .unwrap();
+    running.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    (release, completed)
+}
+
+#[test]
+fn held_admission_blocks_double_start_but_allows_navigation_and_commits_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let first = add_start_entry(&mut app, directory.path(), "first", 1);
+    add_start_entry(&mut app, directory.path(), "second", 2);
+    app.source_entry = Some(first);
+    app.show_workspace(Operation::Remux);
+    let (release, completed) = hold_admission(&mut app, false);
+    assert!(app.start_blocker().is_some());
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, || panic!("duplicate Start")),
+        QueueEffect::Handled(false)
+    ));
+    assert!(app.enter_queue());
+    assert!(app.open_queue_entry(first));
+    assert!(app.enter_queue());
+    assert!(!app.poll_media_queue(|| panic!("cannot launch before validation")));
+    assert!(app.queue.scheduler().jobs().is_empty());
+    assert_eq!(app.queue.pending_entry_count(), 2);
+    release.send(()).unwrap();
+    settle_start(&mut app, completed);
+    assert_eq!(
+        app.queue
+            .scheduler()
+            .jobs()
+            .iter()
+            .map(QueuedJob::id)
+            .collect::<Vec<_>>(),
+        [JobId::new(1), JobId::new(2)]
+    );
+    assert_eq!(app.queue.pending_entry_count(), 0);
+    assert!(!app.poll_media_queue(|| panic!("cannot launch twice")));
+}
+
+#[test]
+fn held_admission_rejects_edited_removed_reordered_and_restored_drafts() {
+    for mutation in [
+        "edit",
+        "restore",
+        "remove",
+        "reorder",
+        "reorder back",
+        "add",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = start_test_app(directory.path());
+        let first = add_start_entry(&mut app, directory.path(), "first", 1);
+        let second = add_start_entry(&mut app, directory.path(), "second", 2);
+        app.show_queue(super::super::ShellOrigin::NoSource);
+        let (release, completed) = hold_admission(&mut app, true);
+        match mutation {
+            "edit" | "restore" => {
+                app.queue
+                    .entry_editor_mut(first)
+                    .unwrap()
+                    .remux
+                    .set_custom_output_path(directory.path().join("changed.mkv"));
+                if mutation == "restore" {
+                    app.queue
+                        .entry_editor_mut(first)
+                        .unwrap()
+                        .remux
+                        .set_custom_output_path(directory.path().join("first-output.mkv"));
+                }
+            }
+            "remove" => assert!(
+                app.confirm_queue_removal(QueueRemoval::One(WaitingTarget::Pending(second)))
+            ),
+            "reorder" | "reorder back" => {
+                assert!(app.move_pending_entry(second, true));
+                if mutation == "reorder back" {
+                    assert!(app.move_pending_entry(second, false));
+                }
+            }
+            "add" => {
+                add_start_entry(&mut app, directory.path(), "third", 3);
+            }
+            _ => unreachable!(),
+        }
+        release.send(()).unwrap();
+        completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+        assert!(
+            app.poll_media_queue(|| panic!("stale result must not launch")),
+            "{mutation}"
+        );
+        assert!(!app.admission_active());
+        assert!(app.queue.scheduler().jobs().is_empty(), "{mutation}");
+        assert!(app.queue_action_error().unwrap().contains("changed"));
+        assert!(app.queue.entry_is_editable(first));
+        let completed = request_start(&mut app);
+        settle_start(&mut app, completed);
+        assert_eq!(app.queue.scheduler().jobs()[0].id(), JobId::new(1));
+    }
+}
+
+#[test]
+fn start_validation_failure_on_last_entry_preserves_every_draft_and_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let first = add_start_entry(&mut app, directory.path(), "first", 1);
+    let second = add_start_entry(&mut app, directory.path(), "second", 2);
+    // Advisory checks are already settled. The authoritative worker must catch
+    // the replacement despite the existing ready projection.
+    let path = directory.path().join("second.mkv");
+    std::fs::write(&path, b"replacement with different length").unwrap();
+    assert!(app.start_blocker().is_none());
+    let completed = request_start(&mut app);
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("failed set must not launch")));
+    assert!(app.queue_action_error().unwrap().contains("second.mkv"));
+    assert!(app.queue.scheduler().jobs().is_empty());
+    assert!(app.queue.entry_is_editable(first) && app.queue.entry_is_editable(second));
+    assert!(!directory.path().join("first-output.mkv").exists());
+    assert!(app.queue.entries.remove_pending(second));
+    let completed = request_start(&mut app);
+    settle_start(&mut app, completed);
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), JobId::new(1));
+}
+
+#[test]
+fn retained_waiting_request_is_validated_and_order_revision_is_checked() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    add_start_entry(&mut app, directory.path(), "waiting-a", 1);
+    add_start_entry(&mut app, directory.path(), "waiting-b", 2);
+    let retained = app
+        .queue
+        .admit_pending(app.discovery.upscale_capabilities())
+        .unwrap();
+    let waiting = app.queue.scheduler().jobs().to_vec();
+    add_start_entry(&mut app, directory.path(), "pending", 3);
+    let (release, completed) = hold_admission(&mut app, true);
+    assert!(
+        app.queue
+            .scheduler
+            .move_waiting(retained[1].1, WaitingJobMove::Earlier)
+            .unwrap()
+    );
+    assert!(
+        app.queue
+            .scheduler
+            .move_waiting(retained[1].1, WaitingJobMove::Later)
+            .unwrap()
+    );
+    release.send(()).unwrap();
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("retired order must not launch")));
+    assert_eq!(app.queue.scheduler().jobs(), waiting);
+    std::fs::remove_file(directory.path().join("waiting-b.mkv")).unwrap();
+    assert!(app.start_blocker().is_none());
+    let completed = request_start(&mut app);
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("missing waiting source must block whole set")));
+    assert!(app.queue_action_error().unwrap().contains("waiting-b.mkv"));
+    assert_eq!(app.queue.scheduler().jobs(), waiting);
+    assert_eq!(app.queue.pending_entry_count(), 1);
+}
+
+#[test]
+fn cancel_start_retires_even_a_successful_result_and_waits_for_worker() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    let entry = add_start_entry(&mut app, directory.path(), "pending", 1);
+    let (release, completed) = hold_admission(&mut app, true);
+    assert!(matches!(
+        app.queue_action(QueueAction::CancelAdmission, || panic!(
+            "cancel must not launch"
+        )),
+        QueueEffect::Handled(true)
+    ));
+    assert!(app.admission_active() && app.admission_retired());
+    assert!(app.queue.entry_is_editable(entry));
+    assert!(matches!(
+        app.queue_action(QueueAction::Start, || panic!(
+            "retired worker still owns slot"
+        )),
+        QueueEffect::Handled(false)
+    ));
+    release.send(()).unwrap();
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("retired success must not launch")));
+    assert!(!app.admission_active());
+    assert!(app.queue.scheduler().jobs().is_empty());
+    let completed = request_start(&mut app);
+    settle_start(&mut app, completed);
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), JobId::new(1));
+}
+
+#[test]
+fn cancel_queue_and_shutdown_retire_admission_before_any_launch() {
+    for shutdown in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = start_test_app(directory.path());
+        let entry = add_start_entry(&mut app, directory.path(), "pending", 1);
+        let (release, completed) = hold_admission(&mut app, true);
+        if shutdown {
+            assert!(app.begin_shutdown());
+            assert!(!app.poll_shutdown(|| panic!("closing cannot launch")));
+        } else {
+            assert!(app.confirm_queue_action(app.queue.cancellation_targets()));
+        }
+        release.send(()).unwrap();
+        completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+        if shutdown {
+            assert!(app.poll_shutdown(|| panic!("closing cannot launch")));
+        } else {
+            assert!(app.poll_media_queue(|| panic!("cancelled queue cannot launch")));
+        }
+        assert!(!app.admission_active());
+        assert!(app.queue.scheduler().jobs().is_empty());
+        assert_eq!(app.queue.pending_entry_count(), 0);
+        assert_eq!(
+            app.queue.entries.cancelled_ids().collect::<Vec<_>>(),
+            [entry]
+        );
+    }
+}
+
+#[test]
+fn admission_worker_failure_releases_slot_without_admitting_anything() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    add_start_entry(&mut app, directory.path(), "pending", 1);
+    let snapshot =
+        entries::admission::Snapshot::capture(&app.queue, app.discovery.upscale_capabilities())
+            .unwrap();
+    let (wake, completed) = admission_wake();
+    app.queue
+        .admission
+        .start_with(snapshot, wake, |_, _| panic!("controlled worker failure"))
+        .unwrap();
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("failed worker must not launch")));
+    assert!(!app.admission_active());
+    assert!(
+        app.queue_action_error()
+            .unwrap()
+            .contains("stopped unexpectedly")
+    );
+    assert_eq!(app.queue.pending_entry_count(), 1);
+    assert!(app.queue.scheduler().jobs().is_empty());
+    let completed = request_start(&mut app);
+    settle_start(&mut app, completed);
+    assert_eq!(app.queue.scheduler().jobs()[0].id(), JobId::new(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn start_rechecks_destination_aliases_after_advisory_readiness() {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut app = start_test_app(root);
+    let first = add_start_entry(&mut app, root, "first", 1);
+    let second = add_start_entry(&mut app, root, "second", 2);
+    let left = root.join("left");
+    let right = root.join("right");
+    let alias = root.join("alias");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::create_dir(&right).unwrap();
+    symlink(&right, &alias).unwrap();
+    for (entry, output) in [
+        (first, left.join("output.mkv")),
+        (second, alias.join("output.mkv")),
+    ] {
+        app.queue
+            .entry_editor_mut(entry)
+            .unwrap()
+            .remux
+            .set_custom_output_path(output);
+    }
+    app.queue.entries.settle_readiness_for_test();
+    assert!(app.start_blocker().is_none());
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&left, &alias).unwrap();
+    assert!(app.start_blocker().is_none());
+    let completed = request_start(&mut app);
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("aliased destinations must block launch")));
+    assert!(app.queue_action_error().unwrap().contains("second.mkv"));
+    assert!(
+        app.queue_action_error()
+            .unwrap()
+            .contains("Another pending entry")
+    );
+    assert!(app.queue.scheduler().jobs().is_empty());
+    assert_eq!(app.queue.pending_entry_count(), 2);
+    assert_eq!(std::fs::read_dir(&left).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&right).unwrap().count(), 0);
+}
+
+#[test]
+fn start_rejects_a_destination_removed_after_advisory_readiness() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut app = start_test_app(root);
+    add_start_entry(&mut app, root, "first", 1);
+    let second = add_start_entry(&mut app, root, "second", 2);
+    let removed = root.join("output-parent");
+    std::fs::create_dir(&removed).unwrap();
+    app.queue
+        .entry_editor_mut(second)
+        .unwrap()
+        .remux
+        .set_custom_output_path(removed.join("output.mkv"));
+    app.queue.entries.settle_readiness_for_test();
+    std::fs::remove_dir(&removed).unwrap();
+    assert!(app.start_blocker().is_none());
+    let completed = request_start(&mut app);
+    completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+    assert!(app.poll_media_queue(|| panic!("missing destination must block launch")));
+    assert!(app.queue_action_error().unwrap().contains("second.mkv"));
+    assert!(app.queue.scheduler().jobs().is_empty());
+    assert_eq!(app.queue.pending_entry_count(), 2);
+    assert!(!removed.exists());
+    assert!(!root.join("first-output.mkv").exists());
 }

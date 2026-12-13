@@ -106,6 +106,7 @@ pub(crate) enum SchedulerStatus {
     Idle,
     Running,
     CheckingEncoders,
+    CheckingAdmission,
     StartUnavailable,
     Finishing,
     Cancelling,
@@ -118,6 +119,7 @@ impl SchedulerStatus {
             Self::Idle => "Idle",
             Self::Running => "Running",
             Self::CheckingEncoders => "Checking encoders",
+            Self::CheckingAdmission => "Checking queue",
             Self::StartUnavailable => "Start unavailable",
             Self::Finishing => "Finishing current job",
             Self::Cancelling => "Cancelling",
@@ -129,7 +131,10 @@ impl SchedulerStatus {
             Self::Idle => palette.faint(),
             Self::Running => palette.status_positive,
             Self::StartUnavailable => palette.status_negative,
-            Self::CheckingEncoders | Self::Finishing | Self::Cancelling => palette.status_pending,
+            Self::CheckingEncoders
+            | Self::CheckingAdmission
+            | Self::Finishing
+            | Self::Cancelling => palette.status_pending,
         }
     }
 }
@@ -156,7 +161,22 @@ impl Controls {
         } else {
             None
         };
-        Self::new(queue, pending, blocker)
+        let mut controls = Self::new(queue, pending, blocker);
+        if app.admission_active() {
+            controls.primary_label = if app.admission_retired() {
+                "Cancelling"
+            } else {
+                "Cancel start"
+            };
+            controls.primary = (!app.admission_retired()).then_some(QueueAction::CancelAdmission);
+            controls.status = if app.admission_retired() {
+                SchedulerStatus::Cancelling
+            } else {
+                SchedulerStatus::CheckingAdmission
+            };
+            controls.start_blocker = None;
+        }
+        controls
     }
 
     pub(crate) fn new(queue: &MediaQueue, pending: usize, start_blocker: Option<String>) -> Self {
@@ -237,7 +257,9 @@ impl Controls {
 
     pub(crate) fn allows(&self, action: QueueAction, expected_job: Option<JobId>) -> bool {
         match action {
-            QueueAction::Start | QueueAction::StopAfterCurrent => self.primary == Some(action),
+            QueueAction::Start | QueueAction::StopAfterCurrent | QueueAction::CancelAdmission => {
+                self.primary == Some(action)
+            }
             QueueAction::CancelCurrent => expected_job.is_some() && self.cancel_job == expected_job,
             QueueAction::CancelQueue => self.cancel_queue,
             _ => false,
@@ -677,7 +699,10 @@ mod view {
                     .gap(ui_px(M.action_gap))
                     .child(add)
                     .when(
-                        queue.pending_count() > 0 || pending_entries > 0,
+                        queue.pending_count() > 0
+                            || pending_entries > 0
+                            || controls.status == SchedulerStatus::CheckingAdmission
+                            || controls.status == SchedulerStatus::Cancelling,
                         |actions| actions.child(scheduler_actions),
                     ),
                 palette,

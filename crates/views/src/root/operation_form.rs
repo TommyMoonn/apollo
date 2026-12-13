@@ -398,7 +398,12 @@ impl ApolloRoot {
         {
             let blocker = self.core.start_blocker();
             let mut start = Button::new("start-processing", self.core.start_label(), Tone::Primary);
-            start.alternate_labels = &["Start processing", "Start queue"];
+            start.alternate_labels = &[
+                "Start processing",
+                "Start queue",
+                "Checking queue",
+                "Cancelling",
+            ];
             if ready && blocker.is_none() {
                 start.state = ActionState::Enabled(self.shortcut_click(
                     Command::Start,

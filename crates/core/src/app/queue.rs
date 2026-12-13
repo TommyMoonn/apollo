@@ -242,6 +242,7 @@ pub enum QueueAction {
     AddFiles,
     Start,
     CancelCurrent,
+    CancelAdmission,
     StopAfterCurrent,
     CancelQueue,
     MoveEarlier(JobId),
@@ -282,6 +283,7 @@ pub struct QueueWorkflow {
     sender: mpsc::Sender<QueueExecutionEvent>,
     receiver: mpsc::Receiver<QueueExecutionEvent>,
     inspection: Option<QueueInspectionSession>,
+    admission: entries::admission::AdmissionWorker,
 }
 
 struct QueueInspectionSession {
@@ -336,6 +338,7 @@ impl Default for QueueWorkflow {
             sender,
             receiver,
             inspection: None,
+            admission: Default::default(),
         }
     }
 }
@@ -378,7 +381,8 @@ impl QueueWorkflow {
                 {
                     return false;
                 }
-                let mut changed = self.scheduler.cancel_jobs(&jobs);
+                let mut changed = self.admission.retire();
+                changed |= self.scheduler.cancel_jobs(&jobs);
                 for id in pending {
                     if self.entries.cancel_pending(id) {
                         changed = true;
@@ -710,13 +714,30 @@ pub fn start_label(unfinished: usize) -> &'static str {
 
 impl Application {
     /// Label the entire intended start set, not only the current workspace.
+    pub fn admission_active(&self) -> bool {
+        self.queue.admission.active()
+    }
+
+    pub fn admission_retired(&self) -> bool {
+        self.queue.admission.retired()
+    }
+
     pub fn start_label(&self) -> &'static str {
-        start_label(self.unfinished_work_count())
+        if self.admission_retired() {
+            "Cancelling"
+        } else if self.admission_active() {
+            "Checking queue"
+        } else {
+            start_label(self.unfinished_work_count())
+        }
     }
 
     fn start_gate(&self) -> Result<(), &'static str> {
         if self.is_closing() {
             return Err("Starting is not available in the current view.");
+        }
+        if self.admission_active() {
+            return Err("Queue validation is still settling.");
         }
         if !self.queue.scheduler().can_edit() {
             return Err("Wait for the current run to finish before starting again.");
@@ -740,7 +761,43 @@ impl Application {
         })
     }
 
-    pub(crate) fn poll_media_queue(&mut self, wake: impl FnMut() -> MediaProcessWake) -> bool {
+    fn poll_admission(&mut self, mut wake: impl FnMut() -> MediaProcessWake) -> bool {
+        use entries::admission::Settlement;
+        let Some(settlement) = self.queue.admission.poll() else {
+            return false;
+        };
+        let Settlement::Validated(snapshot, result) = settlement else {
+            return true;
+        };
+        if self.is_closing() {
+            return true;
+        }
+        // Compare before reporting errors too: obsolete failures must not replace current feedback.
+        if self.start_gate().is_err()
+            || !snapshot.matches_current(&self.queue, self.discovery.upscale_capabilities())
+        {
+            self.queue_action_error = Some(
+                "The queue changed during validation. Check the current entries and start again."
+                    .into(),
+            );
+            return true;
+        }
+        if let Err(error) = result.and_then(|()| snapshot.commit(&mut self.queue)) {
+            self.queue_action_error = Some(self.queue.admission_error_message(&error));
+            return true;
+        }
+        self.queue_action_error = None;
+        let tools = self.discovery.ready().expect("start gate checked tools");
+        self.queue.start(
+            tools,
+            self.discovery.settled_capabilities().is_some(),
+            &mut wake,
+        );
+        true
+    }
+
+    pub(crate) fn poll_media_queue(&mut self, mut wake: impl FnMut() -> MediaProcessWake) -> bool {
+        let admission_changed = self.poll_admission(&mut wake);
         let before = self.queue.scheduler();
         let pending = before.pending_count();
         let active = before.active_job();
@@ -753,7 +810,8 @@ impl Application {
         );
         let after = self.queue.scheduler();
         let jobs_changed = pending != after.pending_count() || active != after.active_job();
-        jobs_changed
+        admission_changed
+            || jobs_changed
             || run_state != after.run_state()
             || progress.as_ref() != after.active_progress()
     }
@@ -769,10 +827,13 @@ impl Application {
     pub fn queue_action(
         &mut self,
         action: QueueAction,
-        wake: impl FnMut() -> MediaProcessWake,
+        mut wake: impl FnMut() -> MediaProcessWake,
     ) -> QueueEffect {
         use QueueEffect::*;
         if self.is_closing() {
+            return Handled(false);
+        }
+        if action == QueueAction::Start && self.admission_active() {
             return Handled(false);
         }
         if action != QueueAction::None {
@@ -786,21 +847,25 @@ impl Application {
                     self.queue_action_error = Some(reason);
                     return Handled(false);
                 }
-                let Some(tools) = self.discovery.ready() else {
-                    return Handled(false);
+                let snapshot = match entries::admission::Snapshot::capture(
+                    &self.queue,
+                    self.discovery.upscale_capabilities(),
+                ) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        self.queue_action_error = Some(self.queue.admission_error_message(&error));
+                        return Handled(false);
+                    }
                 };
-                if let Err(error) = self
-                    .queue
-                    .admit_pending(self.discovery.upscale_capabilities())
-                {
-                    self.queue_action_error = Some(self.queue.admission_error_message(&error));
-                    return Handled(false);
+                match self.queue.admission.start(snapshot, wake()) {
+                    Ok(()) => Handled(true),
+                    Err(error) => {
+                        self.queue_action_error = Some(format!(
+                            "Queue validation could not start: {error}. Try again."
+                        ));
+                        Handled(false)
+                    }
                 }
-                Handled(self.queue.start(
-                    tools,
-                    self.discovery.settled_capabilities().is_some(),
-                    wake,
-                ))
             }
             QueueAction::CancelCurrent => Handled(
                 self.queue
@@ -808,6 +873,7 @@ impl Application {
                     .active_job()
                     .is_some_and(|id| self.confirm_queue_action(QueueConfirmation::CancelJob(id))),
             ),
+            QueueAction::CancelAdmission => Handled(self.queue.admission.retire()),
             QueueAction::StopAfterCurrent => Handled(self.queue.scheduler.stop_after_current()),
             QueueAction::CancelQueue => {
                 Handled(self.confirm_queue_action(self.queue.cancellation_targets()))

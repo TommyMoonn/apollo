@@ -909,11 +909,15 @@ impl ApolloRoot {
             "Start queue",
             "Stop queue",
             "Stop after current",
+            "Cancel start",
+            "Cancelling",
         ];
         if let Some(action) = controls.primary.filter(|_| self.can_navigate()) {
             let command = match action {
                 QueueAction::Start => Command::Start,
-                QueueAction::StopAfterCurrent => Command::StopAfterCurrent,
+                QueueAction::StopAfterCurrent | QueueAction::CancelAdmission => {
+                    Command::StopAfterCurrent
+                }
                 _ => unreachable!("queue primary action"),
             };
             primary.state =

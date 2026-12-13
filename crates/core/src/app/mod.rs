@@ -75,6 +75,7 @@ impl Application {
             && !self.queue_is_inspecting()
             && !self.discovery.is_pending()
             && !self.queue.entries.readiness_active()
+            && !self.admission_active()
     }
 
     fn queue_is_inspecting(&self) -> bool {

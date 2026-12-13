@@ -5,14 +5,12 @@ use crate::{
     settings::operations::OperationDefaults,
 };
 use ::media::{
-    media::{
-        batch::BatchInspectedMedia, intake::SourceIdentity, model::MediaFile,
-        output::require_vacant_destination,
-    },
+    media::{batch::BatchInspectedMedia, intake::SourceIdentity, model::MediaFile},
     upscale::draft::UpscaleEncoderCapabilities,
 };
 use std::path::PathBuf;
 
+pub(super) mod admission;
 mod readiness;
 use readiness::{ReadinessCheck, ReadinessWorker};
 
@@ -77,6 +75,8 @@ pub(crate) enum EntryReadiness {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EntryAdmissionError {
     QueueBusy,
+    WorkerStopped,
+    Retired,
     Entry(QueueEntryId, EntryReadiness),
     Waiting(JobId, String),
     Batch {
@@ -90,9 +90,17 @@ pub(crate) struct QueueEntries {
     entries: Vec<QueueEntry>,
     next_id: u64,
     readiness_worker: ReadinessWorker,
+    admission_revision: u64,
 }
 
 impl QueueEntries {
+    fn revise_admission(&mut self) {
+        self.admission_revision = self
+            .admission_revision
+            .checked_add(1)
+            .expect("entry revision exhausted");
+    }
+
     pub(crate) fn import(
         &mut self,
         path: PathBuf,
@@ -104,6 +112,7 @@ impl QueueEntries {
             .next_id
             .checked_add(1)
             .ok_or("Queue entry identifiers are exhausted.")?;
+        self.revise_admission();
         self.entries.push(QueueEntry {
             id,
             path,
@@ -156,6 +165,7 @@ impl QueueEntries {
                 admitted: None,
             },
         };
+        self.revise_admission();
         self.entries.push(entry);
         Ok(id)
     }
@@ -281,7 +291,16 @@ impl QueueEntries {
         }
     }
 
+    /// Explicit edits retire an in-flight snapshot even if a later edit restores
+    /// identical settings. Transient preview/render mutations use editor_any_mut.
+    pub(in crate::app) fn revise_pending_draft(&mut self, id: QueueEntryId) {
+        if self.is_editable(id) {
+            self.revise_admission();
+        }
+    }
+
     pub(crate) fn editor_mut(&mut self, id: QueueEntryId) -> Option<&mut OperationEditorState> {
+        self.revise_pending_draft(id);
         match &mut self.entries.iter_mut().find(|entry| entry.id == id)?.state {
             EntryState::Draft {
                 editor,
@@ -314,6 +333,7 @@ impl QueueEntries {
         }
         *admitted = None;
         self.entry_mut(id)?.readiness_check = None;
+        self.revise_admission();
         Some(id)
     }
 
@@ -352,6 +372,7 @@ impl QueueEntries {
         };
         entry.state = EntryState::Cancelled { operation };
         entry.readiness_check = None;
+        self.revise_admission();
         true
     }
 
@@ -372,6 +393,7 @@ impl QueueEntries {
             return false;
         };
         self.entries.remove(index);
+        self.revise_admission();
         true
     }
 
@@ -432,6 +454,7 @@ impl QueueEntries {
             return false;
         };
         self.entries.swap(index, target);
+        self.revise_admission();
         true
     }
 
@@ -497,82 +520,6 @@ impl QueueEntries {
     fn entry_mut(&mut self, id: QueueEntryId) -> Option<&mut QueueEntry> {
         self.entries.iter_mut().find(|entry| entry.id == id)
     }
-
-    fn validate_admission<'a>(
-        &'a self,
-        scheduler: &MediaQueue,
-        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Result<Vec<AdmissionCandidate<'a>>, EntryAdmissionError> {
-        validate_waiting_jobs(scheduler, capabilities)?;
-
-        let candidates = self
-            .entries
-            .iter()
-            .filter(|entry| entry.is_pending())
-            .map(|entry| {
-                let (media, operation) = entry
-                    .request(capabilities)
-                    .map_err(|reason| EntryAdmissionError::Entry(entry.id, reason))?;
-                Ok((entry.id, &entry.identity, media, operation))
-            })
-            .collect::<Result<Vec<_>, EntryAdmissionError>>()?;
-        let requests = candidates
-            .iter()
-            .map(|(_, identity, media, operation)| (*identity, *media, operation))
-            .collect::<Vec<_>>();
-        if let Some(error) = scheduler
-            .batch_admission_errors(&requests)
-            .into_iter()
-            .next()
-        {
-            return Err(EntryAdmissionError::Batch {
-                entry: batch_error_index(&error).map(|index| candidates[index].0),
-                error: Box::new(error),
-            });
-        }
-        Ok(candidates)
-    }
-
-    fn admit(
-        &mut self,
-        scheduler: &mut MediaQueue,
-        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Result<Vec<(QueueEntryId, JobId)>, EntryAdmissionError> {
-        let candidates = self.validate_admission(scheduler, capabilities)?;
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-        let requests = candidates
-            .iter()
-            .map(|(_, identity, media, operation)| (*identity, *media, operation))
-            .collect::<Vec<_>>();
-        let jobs =
-            scheduler
-                .enqueue_batch(&requests)
-                .map_err(|error| EntryAdmissionError::Batch {
-                    entry: batch_error_index(&error).map(|index| candidates[index].0),
-                    error: Box::new(error),
-                })?;
-        let admitted = candidates
-            .iter()
-            .map(|(id, ..)| *id)
-            .zip(jobs)
-            .collect::<Vec<_>>();
-        // IDs are assigned only after the scheduler commits the entire set. No
-        // fallible operation follows admission and drafts can no longer be edited.
-        for (entry, (_, job)) in self
-            .entries
-            .iter_mut()
-            .filter(|entry| entry.is_pending())
-            .zip(&admitted)
-        {
-            let EntryState::Draft { admitted, .. } = &mut entry.state else {
-                unreachable!("admitted entries have validated drafts");
-            };
-            *admitted = Some(*job);
-        }
-        Ok(admitted)
-    }
 }
 
 fn validate_waiting_readiness(
@@ -600,50 +547,6 @@ fn validate_waiting_readiness(
     }
     Ok(())
 }
-
-pub(super) fn validate_waiting_jobs(
-    scheduler: &MediaQueue,
-    capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-) -> Result<(), EntryAdmissionError> {
-    if !scheduler.can_edit() {
-        return Err(EntryAdmissionError::QueueBusy);
-    }
-    // Retained waiting requests are part of the next Start. Validate them without
-    // changing their immutable execution snapshots.
-    for job in scheduler.waiting_jobs() {
-        let validate = || -> Result<(), String> {
-            let mut operation = job.operation().clone();
-            // Every intended waiting request must be ready at explicit Start.
-            // Refresh a copy; launch still resolves the encoder policy independently.
-            if operation.requires_encoder_capabilities() {
-                let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities else {
-                    return Err(
-                        "Waiting for encoder capabilities before starting this job.".to_owned()
-                    );
-                };
-                operation
-                    .refresh_encoder_capabilities(Some(caps))
-                    .map_err(|error| error.to_string())?;
-            }
-            MediaQueue::validate_admission(job.source_identity(), job.media(), &operation)
-                .map_err(|error| error.to_string())?;
-            if job.collision_policy() == ::media::media::output::OutputCollisionPolicy::Exact {
-                require_vacant_destination(operation.output())
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        };
-        validate().map_err(|reason| EntryAdmissionError::Waiting(job.id(), reason))?;
-    }
-    Ok(())
-}
-
-type AdmissionCandidate<'a> = (
-    QueueEntryId,
-    &'a SourceIdentity,
-    &'a MediaFile,
-    QueuedOperation,
-);
 
 impl QueueEntry {
     fn admitted_job(&self) -> Option<JobId> {
@@ -754,6 +657,10 @@ impl QueueWorkflow {
                 .unwrap_or_else(|| "Queue entry".to_owned())
         };
         match error {
+            EntryAdmissionError::Retired => "Queue validation was cancelled.".into(),
+            EntryAdmissionError::WorkerStopped => {
+                "Queue validation stopped unexpectedly. Try Start again.".into()
+            }
             EntryAdmissionError::QueueBusy => {
                 "Wait for the current run to finish before starting again.".to_owned()
             }
@@ -793,13 +700,15 @@ impl QueueWorkflow {
         }
     }
 
-    /// The unified Start path calls this immediately before the scheduler Start.
-    /// Admission by itself never launches a process or changes the run state.
+    /// Synchronous fixture convenience only; production Start uses the worker.
+    #[cfg(test)]
     pub(crate) fn admit_pending(
         &mut self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
     ) -> Result<Vec<(QueueEntryId, JobId)>, EntryAdmissionError> {
-        self.entries.admit(&mut self.scheduler, capabilities)
+        let snapshot = admission::Snapshot::capture(self, capabilities)?;
+        snapshot.validate(&std::sync::atomic::AtomicBool::new(false))?;
+        snapshot.commit(self)
     }
 }
 

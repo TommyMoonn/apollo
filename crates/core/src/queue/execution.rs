@@ -19,6 +19,7 @@ use super::model::{
 pub struct MediaQueue {
     jobs: Vec<QueuedJob>,
     next_job_id: Option<u64>,
+    admission_revision: u64,
     run_state: QueueRunState,
     active_job: Option<JobId>,
     cancellation_pending: bool,
@@ -45,6 +46,7 @@ impl MediaQueue {
         Self {
             jobs: Vec::new(),
             next_job_id: Some(1),
+            admission_revision: 0,
             run_state: QueueRunState::Stopped,
             active_job: None,
             cancellation_pending: false,
@@ -52,6 +54,17 @@ impl MediaQueue {
             #[cfg(test)]
             launched_output: None,
         }
+    }
+
+    pub(crate) fn admission_revision(&self) -> u64 {
+        self.admission_revision
+    }
+
+    fn revise_admission(&mut self) {
+        self.admission_revision = self
+            .admission_revision
+            .checked_add(1)
+            .expect("queue revision exhausted");
     }
 
     pub fn jobs(&self) -> &[QueuedJob] {
@@ -125,6 +138,7 @@ impl MediaQueue {
             QueuedJob::new(id, source_identity, media, operation).with_collision_policy(policy),
         );
         self.next_job_id = raw_id.checked_add(1);
+        self.revise_admission();
         Ok(id)
     }
 
@@ -133,19 +147,22 @@ impl MediaQueue {
         &mut self,
         items: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
     ) -> Result<Vec<JobId>, BatchEnqueueError> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        let raw_start = self.next_job_id.ok_or(BatchEnqueueError::JobIdExhausted)?;
-        let offset =
-            u64::try_from(items.len() - 1).map_err(|_| BatchEnqueueError::JobIdExhausted)?;
-        let raw_last = raw_start
-            .checked_add(offset)
-            .ok_or(BatchEnqueueError::JobIdExhausted)?;
+        self.batch_id_range(items.len())?;
         if let Some(error) = self.batch_admission_errors(items).into_iter().next() {
             return Err(error);
         }
+        self.append_prevalidated_batch(items)
+    }
 
+    /// Only the admission owner may call this after validating the same snapshot and
+    /// checking its revisions. All fallible ID arithmetic precedes insertion.
+    pub(crate) fn append_prevalidated_batch(
+        &mut self,
+        items: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
+    ) -> Result<Vec<JobId>, BatchEnqueueError> {
+        let Some((raw_start, raw_last)) = self.batch_id_range(items.len())? else {
+            return Ok(Vec::new());
+        };
         let mut ids = Vec::with_capacity(items.len());
         for (raw_id, &(identity, media, operation)) in (raw_start..=raw_last).zip(items) {
             let id = JobId::new(raw_id);
@@ -158,11 +175,24 @@ impl MediaQueue {
             ids.push(id);
         }
         self.next_job_id = raw_last.checked_add(1);
+        self.revise_admission();
         Ok(ids)
     }
 
+    fn batch_id_range(&self, count: usize) -> Result<Option<(u64, u64)>, BatchEnqueueError> {
+        if count == 0 {
+            return Ok(None);
+        }
+        let first = self.next_job_id.ok_or(BatchEnqueueError::JobIdExhausted)?;
+        let offset = u64::try_from(count - 1).map_err(|_| BatchEnqueueError::JobIdExhausted)?;
+        let last = first
+            .checked_add(offset)
+            .ok_or(BatchEnqueueError::JobIdExhausted)?;
+        Ok(Some((first, last)))
+    }
+
     /// Project request readiness without touching the filesystem. This is advisory UI state;
-    /// `batch_admission_errors` remains the authoritative filesystem-backed Start check.
+    /// The admission worker revalidates this projection against the filesystem.
     pub(crate) fn batch_readiness_errors(
         &self,
         items: &[(&MediaFile, &QueuedOperation, Option<std::path::PathBuf>)],
@@ -233,7 +263,7 @@ impl MediaQueue {
     }
 
     /// Check all included candidates using the same rules as atomic submission.
-    pub(crate) fn batch_admission_errors(
+    fn batch_admission_errors(
         &self,
         items: &[(&SourceIdentity, &MediaFile, &QueuedOperation)],
     ) -> Vec<BatchEnqueueError> {
@@ -244,37 +274,44 @@ impl MediaQueue {
             .collect();
         let mut destinations = Vec::new();
         let mut errors = Vec::new();
-        for (index, (identity, media, operation)) in items.iter().enumerate() {
-            let result = Self::validate_admission(identity, media, operation)
-                .and_then(|()| {
-                    normalized_output_destination(operation.output())
-                        .map_err(QueueEnqueueError::Output)
-                })
-                .and_then(|destination| {
-                    if let Some((id, _)) = reserved
-                        .iter()
-                        .find(|(_, path)| same_destination(&destination, path))
-                    {
-                        Err(QueueEnqueueError::DestinationReserved(*id))
-                    } else {
-                        Ok(destination)
-                    }
-                });
-            match result {
-                Ok(destination) => {
-                    if destinations
-                        .iter()
-                        .any(|other: &std::path::PathBuf| same_destination(&destination, other))
-                    {
-                        errors.push(BatchEnqueueError::DuplicateDestination { index });
-                    } else {
-                        destinations.push(destination);
-                    }
-                }
-                Err(error) => errors.push(BatchEnqueueError::Item { index, error }),
+        for (index, &item) in items.iter().enumerate() {
+            match Self::validate_batch_item(index, item, &reserved, &destinations) {
+                Ok(destination) => destinations.push(destination),
+                Err(error) => errors.push(error),
             }
         }
         errors
+    }
+
+    /// Resolve and validate each candidate once. Both direct batch submission and
+    /// asynchronous Start use the same reservation and alias rules.
+    pub(crate) fn validate_batch_item(
+        index: usize,
+        (identity, media, operation): (&SourceIdentity, &MediaFile, &QueuedOperation),
+        reserved: &[(JobId, std::path::PathBuf)],
+        destinations: &[std::path::PathBuf],
+    ) -> Result<std::path::PathBuf, BatchEnqueueError> {
+        let destination = Self::validate_admission(identity, media, operation)
+            .and_then(|()| {
+                normalized_output_destination(operation.output()).map_err(QueueEnqueueError::Output)
+            })
+            .map_err(|error| BatchEnqueueError::Item { index, error })?;
+        if let Some((id, _)) = reserved
+            .iter()
+            .find(|(_, path)| same_destination(&destination, path))
+        {
+            return Err(BatchEnqueueError::Item {
+                index,
+                error: QueueEnqueueError::DestinationReserved(*id),
+            });
+        }
+        if destinations
+            .iter()
+            .any(|other| same_destination(&destination, other))
+        {
+            return Err(BatchEnqueueError::DuplicateDestination { index });
+        }
+        Ok(destination)
     }
 
     pub(crate) fn next_job_ready(&self, capabilities_ready: bool) -> bool {
@@ -361,6 +398,9 @@ impl MediaQueue {
                 changed = true;
             }
         }
+        if changed {
+            self.revise_admission();
+        }
         let active_targeted = self.active_job.is_some_and(|id| targets.contains(&id));
         if changed || active_targeted {
             changed |= self.run_state != QueueRunState::Stopped;
@@ -394,6 +434,7 @@ impl MediaQueue {
             require_vacant_destination(operation.output()).map_err(QueueMutationError::Output)?;
         }
         self.jobs[index].replace_operation(operation);
+        self.revise_admission();
         Ok(())
     }
 
@@ -482,6 +523,7 @@ impl MediaQueue {
             return Ok(false);
         };
         self.jobs.swap(index, adjacent);
+        self.revise_admission();
         Ok(true)
     }
 
@@ -494,6 +536,7 @@ impl MediaQueue {
             return false;
         };
         self.jobs.remove(index);
+        self.revise_admission();
         if self.active_job.is_none() && self.waiting_jobs().next().is_none() {
             self.run_state = QueueRunState::Stopped;
         }
@@ -751,7 +794,7 @@ fn projected_destination(path: &std::path::Path) -> std::path::PathBuf {
     normalized
 }
 
-fn same_destination(left: &std::path::Path, right: &std::path::Path) -> bool {
+pub(crate) fn same_destination(left: &std::path::Path, right: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
