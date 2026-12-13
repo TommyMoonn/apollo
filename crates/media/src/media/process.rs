@@ -29,6 +29,7 @@ pub const DEFAULT_DIAGNOSTIC_STDERR_LIMIT_BYTES: usize = 64 * 1024;
 pub enum MediaProcessEvent {
     Started,
     Progress,
+    Exited,
     Terminal,
 }
 
@@ -1264,7 +1265,9 @@ mod tests {
     fn reader_failure_cannot_report_successful_process_completion() {
         let (terminal_tx, terminal_rx) = std::sync::mpsc::channel();
         let wake = MediaProcessWake::new(move |event| match event {
-            MediaProcessEvent::Started => unreachable!("synchronous start has no startup wake"),
+            MediaProcessEvent::Started | MediaProcessEvent::Exited => {
+                unreachable!("raw synchronous process has no startup or settlement wake")
+            }
             MediaProcessEvent::Progress => panic!("simulated stream reader failure"),
             MediaProcessEvent::Terminal => {
                 let _ = terminal_tx.send(());

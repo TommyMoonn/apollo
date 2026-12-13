@@ -271,6 +271,8 @@ impl MediaError {
             | MediaOutputError::TemporaryDirectoryCreationFailed { .. }
             | MediaOutputError::PublishFailed { .. }
             | MediaOutputError::CleanupFailed { .. } => MediaErrorKind::OutputNotWritable,
+            MediaOutputError::SettlementWorkerLaunch(_)
+            | MediaOutputError::SettlementWorkerStopped => MediaErrorKind::PreparationFailed,
             MediaOutputError::InvalidOutputPath(_)
             | MediaOutputError::DestinationOccupied(_)
             | MediaOutputError::OutputParentNotDirectory(_)

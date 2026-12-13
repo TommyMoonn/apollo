@@ -192,7 +192,8 @@ fn settle_queued(
             QueueJobState::Waiting
             | QueueJobState::Preparing
             | QueueJobState::Starting { .. }
-            | QueueJobState::Running { .. } => {}
+            | QueueJobState::Running { .. }
+            | QueueJobState::Finalizing { .. } => {}
             state => {
                 assert_eq!(
                     state,

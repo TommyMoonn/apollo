@@ -86,7 +86,7 @@ impl Preparation {
                 }
                 published.store(true, Ordering::Release);
                 // A handoff is not a process terminal event. Keep the existing
-                // progress generation alive until actual child settlement.
+                // progress generation alive until actual output settlement.
                 wake.notify(if launched {
                     MediaProcessEvent::Started
                 } else {
@@ -138,16 +138,18 @@ pub(super) fn prepare_and_launch<P: ProcessControl + 'static>(
     job: &QueuedJob,
     tools: &MediaTools,
     decision: &AtomicU8,
-    launcher: impl FnOnce(MediaProcessCommand) -> Result<P, MediaProcessStartError>,
+    wake: MediaProcessWake,
+    launcher: impl FnOnce(MediaProcessCommand, MediaProcessWake) -> Result<P, MediaProcessStartError>,
 ) -> Outcome {
-    prepare_and_launch_with(job, tools, decision, launcher, || {})
+    prepare_and_launch_with(job, tools, decision, wake, launcher, || {})
 }
 
 fn prepare_and_launch_with<P: ProcessControl + 'static>(
     job: &QueuedJob,
     tools: &MediaTools,
     decision: &AtomicU8,
-    launcher: impl FnOnce(MediaProcessCommand) -> Result<P, MediaProcessStartError>,
+    wake: MediaProcessWake,
+    launcher: impl FnOnce(MediaProcessCommand, MediaProcessWake) -> Result<P, MediaProcessStartError>,
     prepared_hook: impl FnOnce(),
 ) -> Outcome {
     let cancelled = || decision.load(Ordering::Acquire) == CANCELLED;
@@ -196,15 +198,21 @@ fn prepare_and_launch_with<P: ProcessControl + 'static>(
     #[cfg(test)]
     let mut temporary = None;
     execution
-        .start_prepared_with_launcher(prepared, |command| {
+        .start_prepared_with_launcher(prepared, wake, |command, process_wake| {
             #[cfg(test)]
             {
                 temporary = command.arguments().last().map(std::path::PathBuf::from);
             }
-            launcher(command)
+            launcher(command, process_wake)
         })
         .map_err(|error| match error {
             MediaExecutionStartError::Process(error) => QueueJobFailure::ProcessStart(error),
+            MediaExecutionStartError::Output(reason) => {
+                QueueJobFailure::Execution(MediaExecutionFailure::Output {
+                    reason,
+                    diagnostic: String::new(),
+                })
+            }
             MediaExecutionStartError::AlreadyRunning => unreachable!("new execution"),
         })?;
     if cancelled() {
@@ -267,12 +275,13 @@ mod tests {
                 let hold = hold.take();
                 let tools = tools.clone();
                 let launched = launch_tx.clone();
-                Preparation::start(wake.clone(), move |decision, _process_wake| {
+                Preparation::start(wake.clone(), move |decision, process_wake| {
                     prepare_and_launch_with(
                         &job,
                         &tools,
                         decision,
-                        |_| {
+                        process_wake,
+                        |_, _| {
                             launched.send(job.id()).unwrap();
                             Ok(FakeProcessControl::running())
                         },
@@ -329,6 +338,8 @@ mod tests {
                 queue.poll_with_preparation(Some(&tools), true, &mut prepare);
                 assert!(queue.cancel_queue());
                 queue.poll_with_preparation(Some(&tools), true, &mut prepare);
+                completed.recv_timeout(TIMEOUT).unwrap();
+                queue.poll_with_preparation(Some(&tools), true, &mut prepare);
                 assert_eq!(queue.jobs()[1].state(), &QueueJobState::Cancelled);
             }
         }
@@ -359,12 +370,13 @@ mod tests {
             let (held, release) = hold.take().expect("only the current job may prepare");
             let tools = tools.clone();
             let process = process.clone();
-            Preparation::start(wake.clone(), move |decision, _process_wake| {
+            Preparation::start(wake.clone(), move |decision, process_wake| {
                 prepare_and_launch_with(
                     &job,
                     &tools,
                     decision,
-                    |command| {
+                    process_wake,
+                    |command, _| {
                         fs::write(
                             std::path::PathBuf::from(command.arguments().last().unwrap()),
                             b"complete",
@@ -393,6 +405,9 @@ mod tests {
         ));
         process.set_state(MediaProcessState::Completed);
         queue.poll_with_preparation(Some(&tools), true, &mut prepare);
+        assert!(queue.is_finalizing());
+        completed.recv_timeout(TIMEOUT).unwrap();
+        queue.poll_with_preparation(Some(&tools), true, &mut prepare);
         assert_eq!(
             queue.jobs()[0].state(),
             &QueueJobState::Completed {
@@ -402,6 +417,243 @@ mod tests {
         assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);
         assert_eq!(queue.run_state(), QueueRunState::Stopped);
         assert_eq!(fs::read(output).unwrap(), b"complete");
+    }
+
+    // Hold the child/reader drain at the exact boundary before publication, without
+    // filesystem timing assumptions or sleeping the queue owner.
+    struct HeldDrain {
+        process: FakeProcessControl,
+        held: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl ProcessControl for HeldDrain {
+        fn state(&self) -> MediaProcessState {
+            self.process.state()
+        }
+        fn cancel(&self) -> bool {
+            self.process.cancel()
+        }
+        fn diagnostic_stderr(&self) -> String {
+            "child diagnostic".into()
+        }
+        fn take_progress(&self) -> Option<::media::media::progress::MediaProgress> {
+            self.process.take_progress()
+        }
+        fn stop_and_wait(&mut self) {
+            self.held.send(()).unwrap();
+            self.release.recv_timeout(TIMEOUT).unwrap();
+        }
+    }
+
+    #[test]
+    fn held_finalization_preserves_reservations_and_obeys_advancement_and_shutdown() {
+        use crate::app::Application;
+        use ::media::media::{output::MediaOutputError, process::MediaProcessFailure};
+
+        // Each case holds the same real settlement path and releases it explicitly.
+        for case in [
+            "advance",
+            "stop",
+            "close",
+            "cancel",
+            "child-failure",
+            "cleanup-failure",
+            "publish-failure",
+        ] {
+            let directory = TestDirectory::new(case);
+            let (identity, source) = media(&directory, "source.mkv");
+            let requested = directory.path().join("first.mkv");
+            let selected = directory.path().join("first (1).mkv");
+            fs::write(&requested, b"original").unwrap();
+            let mut app = Application::default();
+            let queue = app.queue.scheduler_mut();
+            let first = queue
+                .enqueue(&identity, &source, remux(&source, requested.clone()))
+                .unwrap();
+            let second = queue
+                .enqueue(
+                    &identity,
+                    &source,
+                    remux(&source, directory.path().join("second.mkv")),
+                )
+                .unwrap();
+            let (held, entered) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let (sender, completed) = mpsc::channel();
+            let wake = MediaProcessWake::new(move |event| {
+                if event == MediaProcessEvent::Terminal {
+                    let _ = sender.send(());
+                }
+            });
+            let first_wake = app.queue.execution_wake_for_test(first, wake.clone());
+            let queue = app.queue.scheduler_mut();
+            let process = FakeProcessControl::running();
+            let mut drain = Some(HeldDrain {
+                process: process.clone(),
+                held,
+                release: resume,
+            });
+            let mut prepare = |job: QueuedJob, tools: &MediaTools| {
+                assert_eq!(job.id(), first, "no next preparation before settlement");
+                Ok(Preparation::ready(|decision| {
+                    prepare_and_launch(&job, tools, decision, first_wake.clone(), |command, _| {
+                        fs::write(
+                            std::path::PathBuf::from(command.arguments().last().unwrap()),
+                            b"finished",
+                        )
+                        .unwrap();
+                        Ok(drain.take().unwrap())
+                    })
+                }))
+            };
+            let tools = tools(&directory);
+            assert!(queue.start_with_preparation(&tools, true, &mut prepare));
+            queue.poll_with_preparation(Some(&tools), true, &mut prepare);
+            let staged = queue.temporary_output_path().unwrap().to_path_buf();
+            process.set_progress(10);
+            if case == "cancel" {
+                assert!(queue.cancel_current());
+            } else if case == "child-failure" {
+                process.set_state(MediaProcessState::Failed(MediaProcessFailure::Exit(Some(
+                    7,
+                ))));
+            } else {
+                process.set_state(MediaProcessState::Completed);
+                // Cancellation loses once the process has claimed its terminal outcome.
+                assert!(!queue.cancel_current());
+            }
+            queue.poll_with_preparation(Some(&tools), true, &mut prepare);
+            entered.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!(queue.active_job(), Some(first));
+            assert_eq!(queue.pending_count(), 2);
+            assert_eq!(
+                queue.jobs()[0].state(),
+                &QueueJobState::Finalizing {
+                    output: selected.clone()
+                }
+            );
+            assert_eq!(queue.active_progress().unwrap().fraction, Some(1.0));
+            assert!(!queue.cancel_current());
+            assert!(!queue.can_edit());
+            assert!(!queue.start_with_preparation(&tools, true, &mut prepare));
+            assert!(
+                matches!(MediaQueue::validate_unreserved_destination(&selected, queue.pending_jobs()), Err(crate::queue::QueueEnqueueError::DestinationReserved(id)) if id == first)
+            );
+            assert!(staged.exists());
+            assert!(!selected.exists());
+            assert!(completed.try_recv().is_err());
+            queue.poll_with_preparation(Some(&tools), true, &mut prepare);
+            assert!(queue.is_finalizing());
+            assert_eq!(queue.jobs()[1].state(), &QueueJobState::Waiting);
+            if case == "cleanup-failure" {
+                fs::remove_file(&staged).unwrap();
+                fs::create_dir(&staged).unwrap();
+                fs::write(staged.join("unrelated"), b"keep").unwrap();
+            } else if case == "publish-failure" {
+                fs::remove_file(&staged).unwrap();
+            } else if case != "cancel" && case != "child-failure" {
+                // Another writer claims the selected numbered destination after preparation.
+                fs::write(&selected, b"late collision").unwrap();
+            }
+            if case == "close" {
+                assert!(app.begin_shutdown());
+                assert!(!app.poll_shutdown(MediaProcessWake::default));
+            } else if case != "advance" {
+                assert!(queue.stop_after_current());
+            }
+            release.send(()).unwrap();
+            completed.recv_timeout(TIMEOUT).unwrap();
+            assert!(completed.try_recv().is_err());
+            if case == "close" {
+                assert!(app.poll_shutdown(MediaProcessWake::default));
+            } else {
+                let mut next = |job: QueuedJob, tools: &MediaTools| {
+                    assert_eq!(case, "advance");
+                    assert_eq!(job.id(), second);
+                    Ok(Preparation::ready(|decision| {
+                        prepare_and_launch(&job, tools, decision, wake.clone(), |_, _| {
+                            Ok(FakeProcessControl::running())
+                        })
+                    }))
+                };
+                app.queue
+                    .scheduler_mut()
+                    .poll_with_preparation(Some(&tools), true, &mut next);
+            }
+            let queue = app.queue.scheduler_mut();
+            let published = directory.path().join("first (2).mkv");
+            match case {
+                "cancel" => assert_eq!(queue.jobs()[0].state(), &QueueJobState::Cancelled),
+                "child-failure" => assert!(
+                    matches!(queue.jobs()[0].state(), QueueJobState::Failed(QueueJobFailure::Execution(MediaExecutionFailure::Process { reason: MediaProcessFailure::Exit(Some(7)), diagnostic })) if diagnostic == "child diagnostic")
+                ),
+                "cleanup-failure" => {
+                    assert!(matches!(
+                        queue.jobs()[0].state(),
+                        QueueJobState::Failed(QueueJobFailure::Execution(
+                            MediaExecutionFailure::Output {
+                                reason: MediaOutputError::TemporaryOutputNotFile(_),
+                                ..
+                            }
+                        ))
+                    ));
+                    assert_eq!(fs::read(staged.join("unrelated")).unwrap(), b"keep");
+                }
+                "publish-failure" => assert!(matches!(
+                    queue.jobs()[0].state(),
+                    QueueJobState::Failed(QueueJobFailure::Execution(
+                        MediaExecutionFailure::Output {
+                            reason: MediaOutputError::TemporaryOutputMissing(_),
+                            ..
+                        }
+                    ))
+                )),
+                _ => {
+                    assert_eq!(
+                        queue.jobs()[0].state(),
+                        &QueueJobState::Completed {
+                            output: published.clone()
+                        }
+                    );
+                    assert_eq!(fs::read(&published).unwrap(), b"finished");
+                    assert_eq!(fs::read(&selected).unwrap(), b"late collision");
+                }
+            }
+            assert_eq!(fs::read(&requested).unwrap(), b"original");
+            if matches!(
+                case,
+                "cancel" | "child-failure" | "cleanup-failure" | "publish-failure"
+            ) {
+                assert!(!published.exists());
+                assert!(!selected.exists());
+            }
+            if case != "cleanup-failure" {
+                assert!(!staged.parent().unwrap().exists());
+            }
+            if case == "advance" {
+                assert_eq!(queue.active_job(), Some(second));
+                assert!(queue.active_progress().is_none());
+                // Settle the next fixture before its temporary directory is removed.
+                let mut no_more = |_: QueuedJob, _: &MediaTools| panic!("unexpected third job");
+                queue.poll_with_preparation(Some(&tools), true, &mut no_more);
+                assert!(queue.cancel_queue());
+                queue.poll_with_preparation(Some(&tools), true, &mut no_more);
+                completed.recv_timeout(TIMEOUT).unwrap();
+                queue.poll_with_preparation(Some(&tools), true, &mut no_more);
+            } else {
+                assert_eq!(queue.active_job(), None);
+                assert_eq!(
+                    queue.jobs()[1].state(),
+                    &if case == "close" {
+                        QueueJobState::Cancelled
+                    } else {
+                        QueueJobState::Waiting
+                    }
+                );
+            }
+            assert_eq!(queue.run_state(), QueueRunState::Stopped);
+        }
     }
 
     #[test]
@@ -422,12 +674,16 @@ mod tests {
             let mut prepare = |job: QueuedJob, tools: &MediaTools| {
                 let (held, release) = hold.take().unwrap();
                 let tools = tools.clone();
-                Preparation::start(wake.clone(), move |decision, _process_wake| {
+                Preparation::start(wake.clone(), move |decision, process_wake| {
                     held.send(()).unwrap();
                     release.recv_timeout(TIMEOUT).unwrap();
-                    prepare_and_launch::<FakeProcessControl>(&job, &tools, decision, |_| {
-                        panic!("rejected job must not launch")
-                    })
+                    prepare_and_launch::<FakeProcessControl>(
+                        &job,
+                        &tools,
+                        decision,
+                        process_wake,
+                        |_, _| panic!("rejected job must not launch"),
+                    )
                 })
             };
             let tools = tools(&directory);
@@ -478,19 +734,25 @@ mod tests {
                 let process = process.clone();
                 let process_tx = process_tx.clone();
                 Preparation::start(owner.begin(), move |decision, process_wake| {
-                    prepare_and_launch(&job, &tools, decision, |command| {
-                        fs::write(
-                            std::path::PathBuf::from(command.arguments().last().unwrap()),
-                            b"complete",
-                        )
-                        .unwrap();
-                        if early {
-                            process.set_state(MediaProcessState::Completed);
-                            process_wake.notify(MediaProcessEvent::Terminal);
-                        }
-                        process_tx.send(process_wake).unwrap();
-                        Ok(process)
-                    })
+                    prepare_and_launch(
+                        &job,
+                        &tools,
+                        decision,
+                        process_wake,
+                        |command, process_wake| {
+                            fs::write(
+                                std::path::PathBuf::from(command.arguments().last().unwrap()),
+                                b"complete",
+                            )
+                            .unwrap();
+                            if early {
+                                process.set_state(MediaProcessState::Completed);
+                                process_wake.notify(MediaProcessEvent::Terminal);
+                            }
+                            process_tx.send(process_wake).unwrap();
+                            Ok(process)
+                        },
+                    )
                 })
             };
             let tools = tools(&directory);
@@ -508,6 +770,9 @@ mod tests {
                 notifications.recv_timeout(TIMEOUT).unwrap();
                 queue.poll_with_preparation(Some(&tools), true, &mut prepare);
             }
+            assert!(queue.is_finalizing());
+            notifications.recv_timeout(TIMEOUT).unwrap();
+            queue.poll_with_preparation(Some(&tools), true, &mut prepare);
             assert_eq!(
                 queue.jobs()[0].state(),
                 &QueueJobState::Completed {

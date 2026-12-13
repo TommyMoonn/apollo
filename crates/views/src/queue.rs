@@ -36,7 +36,8 @@ impl Section {
         match state {
             QueueJobState::Preparing
             | QueueJobState::Starting { .. }
-            | QueueJobState::Running { .. } => Self::Processing,
+            | QueueJobState::Running { .. }
+            | QueueJobState::Finalizing { .. } => Self::Processing,
             QueueJobState::Waiting => Self::Waiting,
             QueueJobState::Completed { .. }
             | QueueJobState::Failed(_)
@@ -73,6 +74,7 @@ fn destination_for<'a>(state: &'a QueueJobState, requested: &'a Path) -> &'a Pat
     match state {
         QueueJobState::Starting { output }
         | QueueJobState::Running { output }
+        | QueueJobState::Finalizing { output }
         | QueueJobState::Completed { output } => output,
         _ => requested,
     }
@@ -89,6 +91,7 @@ fn status_for(state: &QueueJobState, cancelling: bool) -> &'static str {
         QueueJobState::Preparing
         | QueueJobState::Starting { .. }
         | QueueJobState::Running { .. }
+        | QueueJobState::Finalizing { .. }
             if cancelling =>
         {
             "Cancelling"
@@ -96,6 +99,7 @@ fn status_for(state: &QueueJobState, cancelling: bool) -> &'static str {
         QueueJobState::Preparing => "Preparing",
         QueueJobState::Starting { .. } => "Starting",
         QueueJobState::Running { .. } => "Processing",
+        QueueJobState::Finalizing { .. } => "Finalizing",
         QueueJobState::Waiting => "Waiting",
         QueueJobState::Completed { .. } => "Completed",
         QueueJobState::Failed(_) => "Failed",
@@ -192,7 +196,7 @@ impl Controls {
     }
 
     pub(crate) fn new(queue: &MediaQueue, pending: usize, start_blocker: Option<String>) -> Self {
-        Self::project(
+        let mut controls = Self::project(
             queue.run_state(),
             queue.active_job(),
             queue.cancellation_pending(),
@@ -200,7 +204,11 @@ impl Controls {
             queue.pending_count(),
             pending,
             start_blocker,
-        )
+        );
+        if queue.is_finalizing() {
+            controls.cancel_job = None;
+        }
+        controls
     }
 
     fn project(
@@ -404,6 +412,7 @@ pub(crate) fn unsettled_fraction(fraction: Option<f32>) -> Option<f32> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ActiveFeedback {
     Determinate(f32),
+    Finalizing(Option<f32>),
     Busy(&'static str),
 }
 
@@ -416,6 +425,8 @@ impl ActiveFeedback {
             Self::Busy("Preparing")
         } else if matches!(state, QueueJobState::Starting { .. }) {
             Self::Busy("Starting")
+        } else if matches!(state, QueueJobState::Finalizing { .. }) {
+            Self::Finalizing(unsettled_fraction(fraction))
         } else if let Some(fraction) = unsettled_fraction(fraction) {
             Self::Determinate(fraction)
         } else {
@@ -423,10 +434,19 @@ impl ActiveFeedback {
         }
     }
 
+    fn fraction(self) -> Option<f32> {
+        match self {
+            Self::Determinate(fraction) => Some(fraction),
+            Self::Finalizing(fraction) => fraction,
+            Self::Busy(_) => None,
+        }
+    }
+
     fn busy_label(self) -> Option<&'static str> {
         match self {
             Self::Busy(label) => Some(label),
             Self::Determinate(_) => None,
+            Self::Finalizing(_) => Some("Finalizing output"),
         }
     }
 }
@@ -880,8 +900,20 @@ mod view {
                                         .justify_end()
                                         .gap(ui_px(M.related))
                                         .children(feedback.busy_label().map(|label| {
-                                            components::spinner("active-job-status", label, palette)
+                                            if feedback.fraction().is_some() {
+                                                TextRole::Status
+                                                    .apply(div())
+                                                    .id("active-job-status")
+                                                    .flex_shrink_0()
+                                                    .child(label)
+                                            } else {
+                                                components::spinner(
+                                                    "active-job-status",
+                                                    label,
+                                                    palette,
+                                                )
                                                 .flex_shrink_0()
+                                            }
                                         }))
                                         .children(active_cancel.take()),
                                     Section::Waiting => waiting_actions(
@@ -1380,7 +1412,7 @@ mod view {
             .flex_col()
             .w_full()
             .justify_center();
-        if let ActiveFeedback::Determinate(fraction) = feedback {
+        if let Some(fraction) = feedback.fraction() {
             return Some(
                 region
                     .gap(ui_px(M.tight))
@@ -1698,7 +1730,20 @@ mod tests {
             ActiveFeedback::new(Some(1.), false, &running),
             ActiveFeedback::Determinate(0.99)
         );
-        for state in [&preparing, &starting, &running] {
+        let finalizing = QueueJobState::Finalizing {
+            output: std::path::PathBuf::from("result.mkv"),
+        };
+        assert_eq!(status_for(&finalizing, false), "Finalizing");
+        for (reported, displayed) in [
+            (None, None),
+            (Some(0.5), Some(0.5)),
+            (Some(1.0), Some(0.99)),
+        ] {
+            let feedback = ActiveFeedback::new(reported, false, &finalizing);
+            assert_eq!(feedback.busy_label(), Some("Finalizing output"));
+            assert_eq!(feedback.fraction(), displayed);
+        }
+        for state in [&preparing, &starting, &running, &finalizing] {
             assert_eq!(
                 ActiveFeedback::new(Some(1.), true, state).busy_label(),
                 Some("Cancelling job")

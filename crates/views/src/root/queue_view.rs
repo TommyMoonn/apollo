@@ -26,12 +26,15 @@ pub(super) fn queue_progress_state(
     run_state: app_core::queue::QueueRunState,
     active: bool,
     cancelling: bool,
+    finalizing: bool,
     fraction: Option<f32>,
 ) -> ProgressState<'static> {
     if active || cancelling {
         ProgressState::Active {
             label: if cancelling {
                 "Cancelling queue job"
+            } else if finalizing {
+                "Finalizing output"
             } else {
                 "Processing queue"
             },
@@ -657,7 +660,7 @@ impl ApolloRoot {
                     unreachable!()
                 };
                 let message = format!(
-                    "Cancel {} unfinished jobs and stop processing? Finished records, source files and completed files are kept.",
+                    "Cancel {} unfinished jobs and stop processing? Jobs already finalizing will settle normally. Finished records, source files and completed files are kept.",
                     jobs.len() + pending.len()
                 );
                 (target, message, self.queue_ui.queue_cancel_focus.clone())
@@ -725,8 +728,16 @@ impl ApolloRoot {
                     }
                 }
             } else {
-                *self.core.queue_action_error_mut() =
-                    Some("The selected jobs are no longer eligible for this action.".into());
+                let scheduler = self.core.queue().scheduler();
+                let message = if active.is_some()
+                    && scheduler.active_job() == active
+                    && scheduler.is_finalizing()
+                {
+                    "Output is already finalizing and can no longer be cancelled."
+                } else {
+                    "The selected jobs are no longer eligible for this action."
+                };
+                *self.core.queue_action_error_mut() = Some(message.into());
             }
         }
         let survives = if clearing {
@@ -947,6 +958,8 @@ impl ApolloRoot {
             let cancel = cancel.render(palette, window);
             if controls.cancel_job == Some(id) && self.can_navigate() {
                 cancel.track_focus(&self.queue_ui.active_cancel_focus)
+            } else if scheduler.is_finalizing() {
+                components::with_tooltip(cancel, "Output is already finalizing", palette)
             } else {
                 cancel
             }
@@ -1097,23 +1110,23 @@ mod tests {
     fn queue_indicator_follows_active_work_not_pending_count_or_last_progress() {
         let stale = Some(0.5);
         assert_eq!(
-            queue_progress_state(QueueRunState::Stopped, false, false, stale),
+            queue_progress_state(QueueRunState::Stopped, false, false, false, stale),
             ProgressState::Idle
         );
         assert_eq!(
-            queue_progress_state(QueueRunState::Running, false, false, stale),
+            queue_progress_state(QueueRunState::Running, false, false, false, stale),
             ProgressState::Waiting("Waiting to process queue")
         );
         for fraction in [None, Some(0.42)] {
             assert_eq!(
-                queue_progress_state(QueueRunState::Running, true, false, fraction),
+                queue_progress_state(QueueRunState::Running, true, false, false, fraction),
                 ProgressState::Active {
                     label: "Processing queue",
                     fraction
                 }
             );
             assert_eq!(
-                queue_progress_state(QueueRunState::Stopped, true, true, fraction),
+                queue_progress_state(QueueRunState::Stopped, true, true, false, fraction),
                 ProgressState::Active {
                     label: "Cancelling queue job",
                     fraction: None
@@ -1121,14 +1134,21 @@ mod tests {
             );
         }
         assert_eq!(
-            queue_progress_state(QueueRunState::Running, true, false, Some(1.)),
+            queue_progress_state(QueueRunState::Running, true, false, false, Some(1.)),
             ProgressState::Active {
                 label: "Processing queue",
                 fraction: Some(0.99)
             }
         );
         assert_eq!(
-            queue_progress_state(QueueRunState::Stopped, false, false, None),
+            queue_progress_state(QueueRunState::Running, true, false, true, Some(1.)),
+            ProgressState::Active {
+                label: "Finalizing output",
+                fraction: Some(0.99)
+            }
+        );
+        assert_eq!(
+            queue_progress_state(QueueRunState::Stopped, false, false, false, None),
             ProgressState::Idle
         );
     }

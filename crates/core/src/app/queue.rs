@@ -660,6 +660,15 @@ impl QueueWorkflow {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn execution_wake_for_test(
+        &self,
+        id: JobId,
+        wake: MediaProcessWake,
+    ) -> MediaProcessWake {
+        queue_execution_wake(id, self.sender.clone(), wake)
+    }
+
     fn drain_current_events(&self, active: Option<JobId>) -> bool {
         // Drain all notifications, including retired job notifications, before advancing.
         let mut received = false;
@@ -803,6 +812,7 @@ impl Application {
         let active = before.active_job();
         let starting = before.is_starting();
         let preparing = before.is_preparing();
+        let finalizing = before.is_finalizing();
         let run_state = before.run_state();
         let progress = before.active_progress().cloned();
         self.queue.poll(
@@ -816,6 +826,7 @@ impl Application {
             || jobs_changed
             || starting != after.is_starting()
             || preparing != after.is_preparing()
+            || finalizing != after.is_finalizing()
             || run_state != after.run_state()
             || progress.as_ref() != after.active_progress()
     }

@@ -359,6 +359,7 @@ impl Render for ApolloRoot {
             scheduler.run_state(),
             scheduler.is_running(),
             scheduler.cancellation_pending(),
+            scheduler.is_finalizing(),
             scheduler
                 .active_progress()
                 .and_then(|progress| progress.fraction),

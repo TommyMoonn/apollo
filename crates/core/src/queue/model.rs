@@ -250,6 +250,7 @@ pub enum QueueJobState {
     Preparing,
     Starting { output: std::path::PathBuf },
     Running { output: std::path::PathBuf },
+    Finalizing { output: std::path::PathBuf },
     Completed { output: std::path::PathBuf },
     Failed(QueueJobFailure),
     Cancelled,
@@ -259,7 +260,11 @@ impl QueueJobState {
     pub fn is_pending(&self) -> bool {
         matches!(
             self,
-            Self::Waiting | Self::Preparing | Self::Starting { .. } | Self::Running { .. }
+            Self::Waiting
+                | Self::Preparing
+                | Self::Starting { .. }
+                | Self::Running { .. }
+                | Self::Finalizing { .. }
         )
     }
 

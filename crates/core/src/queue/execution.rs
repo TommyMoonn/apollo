@@ -37,6 +37,8 @@ pub struct MediaQueue {
     // Tests write fixture bytes at the actual destination passed to the launcher.
     #[cfg(test)]
     launched_output: Option<std::path::PathBuf>,
+    #[cfg(test)]
+    fixture_settlement: (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>),
 }
 
 impl Default for MediaQueue {
@@ -64,6 +66,8 @@ impl MediaQueue {
             preparation: None,
             #[cfg(test)]
             launched_output: None,
+            #[cfg(test)]
+            fixture_settlement: std::sync::mpsc::channel(),
         }
     }
 
@@ -105,6 +109,13 @@ impl MediaQueue {
 
     pub fn is_starting(&self) -> bool {
         matches!(self.execution.state(), MediaExecutionState::Starting { .. })
+    }
+
+    pub fn is_finalizing(&self) -> bool {
+        matches!(
+            self.execution.state(),
+            MediaExecutionState::Finalizing { .. }
+        )
     }
 
     pub fn active_progress(&self) -> Option<&MediaProgress> {
@@ -502,9 +513,9 @@ impl MediaQueue {
     /// The requested destination and, for an active job, the selected publication name.
     fn job_destinations(job: &QueuedJob) -> impl Iterator<Item = std::path::PathBuf> + '_ {
         let active = match job.state() {
-            QueueJobState::Starting { output } | QueueJobState::Running { output } => {
-                Some(output.as_path())
-            }
+            QueueJobState::Starting { output }
+            | QueueJobState::Running { output }
+            | QueueJobState::Finalizing { output } => Some(output.as_path()),
             _ => None,
         };
         std::iter::once(job.operation().output())
@@ -596,9 +607,13 @@ impl MediaQueue {
         let wake = wake_for_job(job.id());
         let tools = tools.clone();
         Preparation::start(wake, move |decision, process_wake| {
-            prepare_and_launch(&job, &tools, decision, |command| {
-                MediaProcess::launch_with_wake(command, process_wake)
-            })
+            prepare_and_launch(
+                &job,
+                &tools,
+                decision,
+                process_wake,
+                MediaProcess::launch_with_wake,
+            )
         })
     }
 
@@ -649,15 +664,7 @@ impl MediaQueue {
                     // Process notifications may precede handoff. Refresh on this turn in
                     // production so a terminal child cannot lose its only wake.
                     self.execution.poll();
-                    let state = match self.execution.state() {
-                        MediaExecutionState::Starting { output } => QueueJobState::Starting {
-                            output: output.clone(),
-                        },
-                        MediaExecutionState::Running { output } => QueueJobState::Running {
-                            output: output.clone(),
-                        },
-                        terminal => Self::terminal_state(terminal.clone()),
-                    };
+                    let state = Self::execution_job_state(self.execution.state().clone());
                     if !state.is_terminal() {
                         self.job_mut(active_job).set_state(state);
                         return;
@@ -668,23 +675,15 @@ impl MediaQueue {
                 Err(error) => QueueJobState::Failed(error),
             }
         } else {
-            let execution_state = self.execution.poll();
-            if execution_state.is_running() {
-                if let MediaExecutionState::Running { output } = execution_state {
-                    let job = self
-                        .jobs
-                        .iter_mut()
-                        .find(|job| job.id() == active_job)
-                        .expect("active job must be retained");
-                    if matches!(job.state(), QueueJobState::Starting { .. }) {
-                        job.set_state(QueueJobState::Running {
-                            output: output.clone(),
-                        });
-                    }
+            let state = Self::execution_job_state(self.execution.poll().clone());
+            if !state.is_terminal() {
+                let job = self.job_mut(active_job);
+                if job.state() != &state {
+                    job.set_state(state);
                 }
                 return;
             }
-            Self::terminal_state(execution_state.clone())
+            state
         };
         self.job_mut(active_job).set_state(terminal_state);
         self.active_job = None;
@@ -700,8 +699,11 @@ impl MediaQueue {
         }
     }
 
-    fn terminal_state(state: MediaExecutionState) -> QueueJobState {
+    fn execution_job_state(state: MediaExecutionState) -> QueueJobState {
         match state {
+            MediaExecutionState::Starting { output } => QueueJobState::Starting { output },
+            MediaExecutionState::Running { output } => QueueJobState::Running { output },
+            MediaExecutionState::Finalizing { output } => QueueJobState::Finalizing { output },
             MediaExecutionState::Completed { output } => QueueJobState::Completed { output },
             MediaExecutionState::Failed(
                 ::media::media::execution::MediaExecutionFailure::Process {
@@ -760,14 +762,21 @@ impl MediaQueue {
         F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
         P: ProcessControl + 'static,
     {
+        let sender = self.fixture_settlement.0.clone();
         let mut prepare = |job: QueuedJob, tools: &MediaTools| {
             Ok(Preparation::ready(|decision| {
-                prepare_and_launch(&job, tools, decision, |command| launcher(job.id(), command))
+                prepare_and_launch(
+                    &job,
+                    tools,
+                    decision,
+                    Self::fixture_wake(sender.clone()),
+                    |command, _| launcher(job.id(), command),
+                )
             }))
         };
         let started = self.start_with_preparation(tools, capabilities_ready, &mut prepare);
-        while started && self.is_preparing() {
-            self.poll_with_preparation(Some(tools), capabilities_ready, &mut prepare);
+        if started {
+            self.drain_fixture_settlement(Some(tools), capabilities_ready, &mut prepare);
         }
         started
     }
@@ -782,14 +791,46 @@ impl MediaQueue {
         F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
         P: ProcessControl + 'static,
     {
+        let sender = self.fixture_settlement.0.clone();
         let mut prepare = |job: QueuedJob, tools: &MediaTools| {
             Ok(Preparation::ready(|decision| {
-                prepare_and_launch(&job, tools, decision, |command| launcher(job.id(), command))
+                prepare_and_launch(
+                    &job,
+                    tools,
+                    decision,
+                    Self::fixture_wake(sender.clone()),
+                    |command, _| launcher(job.id(), command),
+                )
             }))
         };
         self.poll_with_preparation(tools, capabilities_ready, &mut prepare);
-        while self.is_preparing() {
-            self.poll_with_preparation(tools, capabilities_ready, &mut prepare);
+        self.drain_fixture_settlement(tools, capabilities_ready, &mut prepare);
+    }
+
+    #[cfg(test)]
+    fn fixture_wake(sender: std::sync::mpsc::Sender<()>) -> MediaProcessWake {
+        MediaProcessWake::new(move |event| {
+            if event == ::media::media::process::MediaProcessEvent::Terminal {
+                let _ = sender.send(());
+            }
+        })
+    }
+
+    #[cfg(test)]
+    fn drain_fixture_settlement(
+        &mut self,
+        tools: Option<&MediaTools>,
+        capabilities_ready: bool,
+        prepare: &mut impl FnMut(QueuedJob, &MediaTools) -> std::io::Result<Preparation>,
+    ) {
+        while self.is_preparing() || self.is_finalizing() {
+            if self.is_finalizing() {
+                self.fixture_settlement
+                    .1
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("fixture settlement hung");
+            }
+            self.poll_with_preparation(tools, capabilities_ready, prepare);
         }
     }
 

@@ -1,11 +1,14 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+};
 
 use super::{
     operation::PreparedMediaOperation,
     output::{MediaOutput, MediaOutputDisposition, MediaOutputError},
     process::{
-        MediaProcess, MediaProcessCommand, MediaProcessFailure, MediaProcessStartError,
-        MediaProcessState,
+        MediaProcess, MediaProcessCommand, MediaProcessEvent, MediaProcessFailure,
+        MediaProcessStartError, MediaProcessState, MediaProcessWake,
     },
     progress::{MediaProgress, progress_fraction},
 };
@@ -27,6 +30,7 @@ pub enum MediaExecutionState {
     Idle,
     Starting { output: PathBuf },
     Running { output: PathBuf },
+    Finalizing { output: PathBuf },
     Completed { output: PathBuf },
     Failed(MediaExecutionFailure),
     Cancelled,
@@ -34,7 +38,10 @@ pub enum MediaExecutionState {
 
 impl MediaExecutionState {
     pub fn is_running(&self) -> bool {
-        matches!(self, Self::Starting { .. } | Self::Running { .. })
+        matches!(
+            self,
+            Self::Starting { .. } | Self::Running { .. } | Self::Finalizing { .. }
+        )
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -49,11 +56,14 @@ impl MediaExecutionState {
 pub enum MediaExecutionStartError {
     AlreadyRunning,
     Process(MediaProcessStartError),
+    Output(MediaOutputError),
 }
 
 pub struct MediaExecution {
     state: MediaExecutionState,
     operation: Option<RunningMediaOperation>,
+    settlement: Option<Settlement>,
+    progress: Option<MediaProgress>,
 }
 
 impl Default for MediaExecution {
@@ -67,6 +77,8 @@ impl MediaExecution {
         Self {
             state: MediaExecutionState::Idle,
             operation: None,
+            settlement: None,
+            progress: None,
         }
     }
 
@@ -75,17 +87,15 @@ impl MediaExecution {
     }
 
     pub fn progress(&self) -> Option<&MediaProgress> {
-        self.operation
-            .as_ref()
-            .and_then(|operation| operation.progress.as_ref())
+        self.progress.as_ref()
     }
 
     pub fn reset(&mut self) -> bool {
-        if self.operation.is_some() {
+        if self.operation.is_some() || self.settlement.is_some() {
             return false;
         }
-
         self.state = MediaExecutionState::Idle;
+        self.progress = None;
         true
     }
 
@@ -96,48 +106,87 @@ impl MediaExecution {
     }
 
     pub fn poll(&mut self) -> &MediaExecutionState {
-        let Some(operation) = self.operation.as_mut() else {
-            return &self.state;
-        };
-        let process_state = operation.process.state();
-        operation.refresh_progress();
-        if !process_state.is_terminal() {
-            if process_state == MediaProcessState::Running
+        if let Some(operation) = self.operation.as_mut() {
+            let process_state = operation.process.state();
+            if let Some(mut progress) = operation.process.take_progress() {
+                progress.total = operation.duration;
+                progress.fraction = progress_fraction(progress.processed, operation.duration);
+                self.progress = Some(progress);
+            }
+            if process_state.is_terminal() {
+                let operation = self.operation.take().expect("terminal operation exists");
+                self.state = MediaExecutionState::Finalizing {
+                    output: operation.output.final_path().to_path_buf(),
+                };
+                self.settlement
+                    .as_ref()
+                    .expect("active settlement worker")
+                    .dispatch(SettlementWork::Settle(operation, process_state));
+            } else if process_state == MediaProcessState::Running
                 && let MediaExecutionState::Starting { output } = &self.state
             {
                 self.state = MediaExecutionState::Running {
                     output: output.clone(),
                 };
             }
-            return &self.state;
+        } else if let Some(settlement) = &self.settlement {
+            match settlement.result.try_recv() {
+                Ok(state) => self.state = state,
+                Err(TryRecvError::Empty) => return &self.state,
+                Err(TryRecvError::Disconnected) => self.state = settlement_stopped(),
+            }
+            self.settlement = None;
         }
-
-        let mut operation = self.operation.take().expect("terminal operation exists");
-        self.state = match operation.output.settle(&process_state) {
-            Err(reason) => MediaExecutionState::Failed(MediaExecutionFailure::Output {
-                reason,
-                diagnostic: operation.process.diagnostic_stderr(),
-            }),
-            Ok(disposition) => terminal_state(process_state, disposition, &*operation.process),
-        };
         &self.state
     }
 
     pub fn start_prepared_with_launcher<F, P>(
         &mut self,
         operation: PreparedMediaOperation,
+        wake: MediaProcessWake,
         launcher: F,
     ) -> Result<(), MediaExecutionStartError>
     where
-        F: FnOnce(MediaProcessCommand) -> Result<P, MediaProcessStartError>,
+        F: FnOnce(MediaProcessCommand, MediaProcessWake) -> Result<P, MediaProcessStartError>,
         P: ProcessControl + 'static,
     {
-        if self.operation.is_some() {
+        if self.operation.is_some() || self.settlement.is_some() {
             return Err(MediaExecutionStartError::AlreadyRunning);
         }
 
         let (output, command, duration) = operation.into_parts();
-        let process = launcher(command).map_err(MediaExecutionStartError::Process)?;
+        // Allocate the one-shot worker on the preparation thread, before a child can
+        // start. Dispatch and retirement on the foreground never create or join a thread.
+        let settlement = match Settlement::start(wake.clone()) {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                let mut output = output;
+                output
+                    .settle(&MediaProcessState::Cancelled)
+                    .map_err(MediaExecutionStartError::Output)?;
+                return Err(MediaExecutionStartError::Output(
+                    MediaOutputError::SettlementWorkerLaunch(error.kind()),
+                ));
+            }
+        };
+        let process_wake = MediaProcessWake::new(move |event| {
+            // Child exit is not job completion. Keep the wake generation alive until
+            // output disposition has been published by the settlement worker.
+            wake.notify(match event {
+                MediaProcessEvent::Terminal => MediaProcessEvent::Exited,
+                event => event,
+            });
+        });
+        let process = match launcher(command, process_wake) {
+            Ok(process) => process,
+            Err(error) => {
+                let mut output = output;
+                output
+                    .settle(&MediaProcessState::Cancelled)
+                    .map_err(MediaExecutionStartError::Output)?;
+                return Err(MediaExecutionStartError::Process(error));
+            }
+        };
         let destination = output.final_path().to_path_buf();
         self.state = if matches!(
             process.state(),
@@ -155,8 +204,9 @@ impl MediaExecution {
             process: Box::new(process),
             output,
             duration: duration.filter(|duration| !duration.is_zero()),
-            progress: None,
         });
+        self.settlement = Some(settlement);
+        self.progress = None;
         Ok(())
     }
 }
@@ -194,17 +244,82 @@ struct RunningMediaOperation {
     process: Box<dyn ProcessControl>,
     output: MediaOutput,
     duration: Option<std::time::Duration>,
-    progress: Option<MediaProgress>,
 }
 
-impl RunningMediaOperation {
-    fn refresh_progress(&mut self) {
-        if let Some(mut progress) = self.process.take_progress() {
-            progress.total = self.duration;
-            progress.fraction = progress_fraction(progress.processed, self.duration);
-            self.progress = Some(progress);
+impl Drop for MediaExecution {
+    fn drop(&mut self) {
+        if let Some(operation) = self.operation.take() {
+            // Unexpected retirement still stops the child before discarding staging.
+            operation.process.cancel();
+            self.settlement
+                .as_ref()
+                .expect("active settlement worker")
+                .dispatch(SettlementWork::Abandon(operation));
         }
     }
+}
+
+enum SettlementWork {
+    Settle(RunningMediaOperation, MediaProcessState),
+    Abandon(RunningMediaOperation),
+}
+
+struct Settlement {
+    work: Sender<SettlementWork>,
+    result: Receiver<MediaExecutionState>,
+}
+
+impl Settlement {
+    fn start(wake: MediaProcessWake) -> std::io::Result<Self> {
+        let (work, pending) = mpsc::channel();
+        let (completed, result) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("apollo-settle".into())
+            .spawn(move || {
+                let Ok(work) = pending.recv() else {
+                    return;
+                };
+                let state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (mut operation, process_state) = match work {
+                        SettlementWork::Settle(operation, state) => (operation, state),
+                        SettlementWork::Abandon(operation) => {
+                            (operation, MediaProcessState::Cancelled)
+                        }
+                    };
+                    operation.process.stop_and_wait();
+                    match operation.output.settle(&process_state) {
+                        Err(reason) => MediaExecutionState::Failed(MediaExecutionFailure::Output {
+                            reason,
+                            diagnostic: operation.process.diagnostic_stderr(),
+                        }),
+                        Ok(disposition) => {
+                            terminal_state(process_state, disposition, &*operation.process)
+                        }
+                    }
+                }))
+                .unwrap_or_else(|_| settlement_stopped());
+                // All operation-owned resources have been disposed before result visibility.
+                let _ = completed.send(state);
+                wake.notify(MediaProcessEvent::Terminal);
+            })?;
+        Ok(Self { work, result })
+    }
+
+    fn dispatch(&self, work: SettlementWork) {
+        // The prestarted worker waits for exactly one message and cannot exit before
+        // dispatch while its sender is retained by the execution.
+        assert!(
+            self.work.send(work).is_ok(),
+            "settlement worker must retain its slot"
+        );
+    }
+}
+
+fn settlement_stopped() -> MediaExecutionState {
+    MediaExecutionState::Failed(MediaExecutionFailure::Output {
+        reason: MediaOutputError::SettlementWorkerStopped,
+        diagnostic: String::new(),
+    })
 }
 
 impl Drop for RunningMediaOperation {
@@ -459,6 +574,9 @@ mod tests {
                             saw_progress = true;
                         }
                         MediaProcessEvent::Terminal => break,
+                        MediaProcessEvent::Exited => {
+                            unreachable!("raw process has no settlement wake")
+                        }
                     }
                 }
                 assert!(started.is_some() && saw_progress, "{name}");
@@ -549,7 +667,7 @@ mod tests {
         });
         let mut execution = MediaExecution::new();
         execution
-            .start_prepared_with_launcher(operation, |command| {
+            .start_prepared_with_launcher(operation, wake, |command, wake| {
                 MediaProcess::start_with_wake(command, wake)
             })
             .unwrap();
@@ -558,7 +676,14 @@ mod tests {
             MediaProcessEvent::Progress
         );
         drop(execution);
-        assert_eq!(rx.try_recv().unwrap(), (MediaProcessEvent::Terminal, true));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            (MediaProcessEvent::Exited, true)
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            (MediaProcessEvent::Terminal, false)
+        );
         assert!(!staging.exists());
         assert_eq!(fs::read(&destination).unwrap(), b"existing");
         assert!(!directory.join("result (1).mp4").exists());

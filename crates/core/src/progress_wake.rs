@@ -47,7 +47,9 @@ impl MediaProgressWakeOwner {
         let sender = self.sender.clone();
         MediaProcessWake::new(move |event| {
             let event = match event {
-                MediaProcessEvent::Started => WakeEvent::Started(operation_id),
+                MediaProcessEvent::Started | MediaProcessEvent::Exited => {
+                    WakeEvent::Started(operation_id)
+                }
                 MediaProcessEvent::Progress => WakeEvent::Progress(operation_id),
                 MediaProcessEvent::Terminal => WakeEvent::Terminal(operation_id),
             };

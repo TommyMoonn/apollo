@@ -38,6 +38,8 @@ pub enum MediaOutputError {
     TemporaryOutputNotFile(PathBuf),
     ProcessStillRunning,
     AlreadySettled,
+    SettlementWorkerLaunch(io::ErrorKind),
+    SettlementWorkerStopped,
     PublishFailed {
         from: PathBuf,
         to: PathBuf,
@@ -88,6 +90,12 @@ impl fmt::Display for MediaOutputError {
             }
             Self::ProcessStillRunning => write!(f, "media process is still running"),
             Self::AlreadySettled => write!(f, "media output has already been settled"),
+            Self::SettlementWorkerLaunch(kind) => {
+                write!(f, "could not launch output settlement worker: {kind:?}")
+            }
+            Self::SettlementWorkerStopped => {
+                write!(f, "output settlement worker stopped unexpectedly")
+            }
             Self::PublishFailed { from, to, kind } => write!(
                 f,
                 "temporary output could not be published ({} -> {}): {kind:?}",
