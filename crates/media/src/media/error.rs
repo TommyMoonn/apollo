@@ -40,6 +40,7 @@ pub enum MediaErrorKind {
     FrameTooLargeToCopy,
     MultipleFiles,
     InvalidRequest,
+    PreparationFailed,
     ChildProcessFailed,
     Cancellation,
     UnknownFfmpegFailure,
@@ -80,6 +81,7 @@ impl MediaError {
             MediaErrorKind::FrameTooLargeToCopy => "This frame is too large to copy safely.",
             MediaErrorKind::MultipleFiles => "Drop one file at a time.",
             MediaErrorKind::InvalidRequest => "The requested media operation is not valid.",
+            MediaErrorKind::PreparationFailed => "The job could not be prepared.",
             MediaErrorKind::ChildProcessFailed => "FFmpeg could not complete the media process.",
             MediaErrorKind::Cancellation => "The operation was cancelled.",
             MediaErrorKind::UnknownFfmpegFailure => "FFmpeg failed for an unknown reason.",
@@ -136,6 +138,9 @@ impl MediaError {
             }
             MediaErrorKind::MultipleFiles => None,
             MediaErrorKind::InvalidRequest => Some("Review the current settings and try again."),
+            MediaErrorKind::PreparationFailed => {
+                Some("Show details for the diagnostic, then retry.")
+            }
             MediaErrorKind::ChildProcessFailed | MediaErrorKind::UnknownFfmpegFailure => {
                 Some("Show details for the FFmpeg diagnostic, then retry.")
             }
@@ -157,6 +162,10 @@ impl MediaError {
 
     pub fn missing_stream(diagnostic: impl Into<String>) -> Self {
         Self::with_diagnostic(MediaErrorKind::MissingStream, diagnostic)
+    }
+
+    pub fn preparation_failed(diagnostic: impl Into<String>) -> Self {
+        Self::with_diagnostic(MediaErrorKind::PreparationFailed, diagnostic)
     }
 
     pub fn invalid_request(diagnostic: impl Into<String>) -> Self {

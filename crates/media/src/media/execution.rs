@@ -216,7 +216,7 @@ impl Drop for RunningMediaOperation {
     }
 }
 
-pub trait ProcessControl {
+pub trait ProcessControl: Send {
     fn state(&self) -> MediaProcessState;
     fn cancel(&self) -> bool;
     fn diagnostic_stderr(&self) -> String;

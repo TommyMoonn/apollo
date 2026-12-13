@@ -1,12 +1,12 @@
 use ::media::media::{
-    execution::{MediaExecution, MediaExecutionStartError, MediaExecutionState, ProcessControl},
+    execution::{MediaExecution, MediaExecutionState},
     intake::SourceIdentity,
     model::MediaFile,
     output::{
         OutputCollisionPolicy, normalized_output_destination, preflight_output_destination,
         require_vacant_destination, validate_output_path,
     },
-    process::{MediaProcess, MediaProcessCommand, MediaProcessStartError, MediaProcessWake},
+    process::{MediaProcess, MediaProcessWake},
     progress::MediaProgress,
     tools::{MediaTools, VideoEncoderCapabilities},
 };
@@ -14,6 +14,15 @@ use ::media::media::{
 use super::model::{
     BatchEnqueueError, JobId, QueueEnqueueError, QueueJobFailure, QueueJobState,
     QueueMutationError, QueueRunState, QueuedJob, QueuedOperation, WaitingJobMove,
+};
+
+mod preparation;
+use preparation::{Preparation, prepare_and_launch};
+
+#[cfg(test)]
+use ::media::media::{
+    execution::ProcessControl,
+    process::{MediaProcessCommand, MediaProcessStartError},
 };
 
 pub struct MediaQueue {
@@ -24,6 +33,7 @@ pub struct MediaQueue {
     active_job: Option<JobId>,
     cancellation_pending: bool,
     execution: MediaExecution,
+    preparation: Option<Preparation>,
     // Tests write fixture bytes at the actual destination passed to the launcher.
     #[cfg(test)]
     launched_output: Option<std::path::PathBuf>,
@@ -51,6 +61,7 @@ impl MediaQueue {
             active_job: None,
             cancellation_pending: false,
             execution: MediaExecution::new(),
+            preparation: None,
             #[cfg(test)]
             launched_output: None,
         }
@@ -86,6 +97,10 @@ impl MediaQueue {
 
     pub fn active_job(&self) -> Option<JobId> {
         self.active_job
+    }
+
+    pub fn is_preparing(&self) -> bool {
+        self.preparation.is_some()
     }
 
     pub fn is_starting(&self) -> bool {
@@ -341,9 +356,9 @@ impl MediaQueue {
     where
         F: FnMut(JobId) -> MediaProcessWake,
     {
-        let mut launcher =
-            |job_id, command| MediaProcess::launch_with_wake(command, wake_for_job(job_id));
-        self.start_with_launcher(tools, capabilities_ready, &mut launcher)
+        self.start_with_preparation(tools, capabilities_ready, &mut |job, tools| {
+            Self::prepare_job(job, tools, &mut wake_for_job)
+        })
     }
 
     pub fn poll<F>(
@@ -354,13 +369,18 @@ impl MediaQueue {
     ) where
         F: FnMut(JobId) -> MediaProcessWake,
     {
-        let mut launcher =
-            |job_id, command| MediaProcess::launch_with_wake(command, wake_for_job(job_id));
-        self.poll_with_launcher(tools, capabilities_ready, &mut launcher);
+        self.poll_with_preparation(tools, capabilities_ready, &mut |job, tools| {
+            Self::prepare_job(job, tools, &mut wake_for_job)
+        });
     }
 
     pub fn cancel_current(&mut self) -> bool {
-        if self.cancellation_pending || !self.execution.cancel() {
+        if self.cancellation_pending {
+            return false;
+        }
+        if let Some(preparation) = &self.preparation {
+            preparation.cancel();
+        } else if !self.execution.cancel() {
             return false;
         }
         self.cancellation_pending = true;
@@ -568,63 +588,120 @@ impl MediaQueue {
         previous_len - self.jobs.len()
     }
 
-    fn start_with_launcher<F, P>(
+    fn prepare_job(
+        job: QueuedJob,
+        tools: &MediaTools,
+        wake_for_job: &mut impl FnMut(JobId) -> MediaProcessWake,
+    ) -> std::io::Result<Preparation> {
+        let wake = wake_for_job(job.id());
+        let tools = tools.clone();
+        Preparation::start(wake, move |decision, process_wake| {
+            prepare_and_launch(&job, &tools, decision, |command| {
+                MediaProcess::launch_with_wake(command, process_wake)
+            })
+        })
+    }
+
+    fn start_with_preparation(
         &mut self,
         tools: &MediaTools,
         capabilities_ready: bool,
-        launcher: &mut F,
-    ) -> bool
-    where
-        F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
-        P: ProcessControl + 'static,
-    {
+        prepare: &mut impl FnMut(QueuedJob, &MediaTools) -> std::io::Result<Preparation>,
+    ) -> bool {
         if !self.can_start(capabilities_ready) {
             return false;
         }
-
         self.run_state = QueueRunState::Running;
-        self.advance_with_launcher(tools, capabilities_ready, launcher);
-        // Even if every launch fails, the waiting jobs have changed state.
+        self.advance(tools, capabilities_ready, prepare);
         true
     }
 
-    fn poll_with_launcher<F, P>(
+    fn poll_with_preparation(
         &mut self,
         tools: Option<&MediaTools>,
         capabilities_ready: bool,
-        launcher: &mut F,
-    ) where
-        F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
-        P: ProcessControl + 'static,
-    {
+        prepare: &mut impl FnMut(QueuedJob, &MediaTools) -> std::io::Result<Preparation>,
+    ) {
         if tools.is_none() {
             self.stop_after_current();
         }
         let Some(active_job) = self.active_job else {
             if let (QueueRunState::Running, Some(tools)) = (self.run_state, tools) {
-                self.advance_with_launcher(tools, capabilities_ready, launcher);
+                self.advance(tools, capabilities_ready, prepare);
             }
             return;
         };
-
-        let execution_state = self.execution.poll();
-        if execution_state.is_running() {
-            if let MediaExecutionState::Running { output } = execution_state {
-                let job = self
-                    .jobs
-                    .iter_mut()
-                    .find(|job| job.id() == active_job)
-                    .expect("active job must be retained");
-                if matches!(job.state(), QueueJobState::Starting { .. }) {
-                    job.set_state(QueueJobState::Running {
-                        output: output.clone(),
-                    });
+        let terminal_state = if let Some(preparation) = &self.preparation {
+            let Some(result) = preparation.poll() else {
+                return;
+            };
+            self.preparation = None;
+            match result {
+                Ok(Some(launched)) => {
+                    self.execution = launched.execution;
+                    #[cfg(test)]
+                    {
+                        self.launched_output = launched.temporary;
+                    }
+                    if self.cancellation_pending {
+                        self.execution.cancel();
+                    }
+                    // Process notifications may precede handoff. Refresh on this turn in
+                    // production so a terminal child cannot lose its only wake.
+                    self.execution.poll();
+                    let state = match self.execution.state() {
+                        MediaExecutionState::Starting { output } => QueueJobState::Starting {
+                            output: output.clone(),
+                        },
+                        MediaExecutionState::Running { output } => QueueJobState::Running {
+                            output: output.clone(),
+                        },
+                        terminal => Self::terminal_state(terminal.clone()),
+                    };
+                    if !state.is_terminal() {
+                        self.job_mut(active_job).set_state(state);
+                        return;
+                    }
+                    state
                 }
+                Ok(None) => QueueJobState::Cancelled,
+                Err(error) => QueueJobState::Failed(error),
             }
-            return;
+        } else {
+            let execution_state = self.execution.poll();
+            if execution_state.is_running() {
+                if let MediaExecutionState::Running { output } = execution_state {
+                    let job = self
+                        .jobs
+                        .iter_mut()
+                        .find(|job| job.id() == active_job)
+                        .expect("active job must be retained");
+                    if matches!(job.state(), QueueJobState::Starting { .. }) {
+                        job.set_state(QueueJobState::Running {
+                            output: output.clone(),
+                        });
+                    }
+                }
+                return;
+            }
+            Self::terminal_state(execution_state.clone())
+        };
+        self.job_mut(active_job).set_state(terminal_state);
+        self.active_job = None;
+        self.cancellation_pending = false;
+        assert!(
+            self.execution.reset(),
+            "terminal queue execution must reset before advancing"
+        );
+        if let (QueueRunState::Running, Some(tools)) = (self.run_state, tools) {
+            self.advance(tools, capabilities_ready, prepare);
+        } else {
+            self.run_state = QueueRunState::Stopped;
         }
+    }
 
-        let terminal_state = match execution_state.clone() {
+    fn terminal_state(state: MediaExecutionState) -> QueueJobState {
+        match state {
             MediaExecutionState::Completed { output } => QueueJobState::Completed { output },
             MediaExecutionState::Failed(
                 ::media::media::execution::MediaExecutionFailure::Process {
@@ -636,37 +713,16 @@ impl MediaQueue {
                 QueueJobState::Failed(QueueJobFailure::Execution(error))
             }
             MediaExecutionState::Cancelled => QueueJobState::Cancelled,
-            MediaExecutionState::Idle
-            | MediaExecutionState::Starting { .. }
-            | MediaExecutionState::Running { .. } => {
-                unreachable!("an active queue job must own a non-idle media execution")
-            }
-        };
-        // Preserve the actual settlement outcome even when cancellation races publication.
-        self.job_mut(active_job).set_state(terminal_state);
-        self.active_job = None;
-        self.cancellation_pending = false;
-        assert!(
-            self.execution.reset(),
-            "terminal queue execution must reset before advancing"
-        );
-
-        if let (QueueRunState::Running, Some(tools)) = (self.run_state, tools) {
-            self.advance_with_launcher(tools, capabilities_ready, launcher);
-        } else {
-            self.run_state = QueueRunState::Stopped;
+            _ => unreachable!("active execution must settle before advancement"),
         }
     }
 
-    fn advance_with_launcher<F, P>(
+    fn advance(
         &mut self,
         tools: &MediaTools,
         capabilities_ready: bool,
-        launcher: &mut F,
-    ) where
-        F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
-        P: ProcessControl + 'static,
-    {
+        prepare: &mut impl FnMut(QueuedJob, &MediaTools) -> std::io::Result<Preparation>,
+    ) {
         while let Some(index) = self
             .jobs
             .iter()
@@ -674,70 +730,67 @@ impl MediaQueue {
         {
             let job = &self.jobs[index];
             if !capabilities_ready && job.operation().requires_encoder_capabilities() {
-                // Discovery will wake the application when this FIFO head can launch.
                 return;
             }
             let job_id = job.id();
-            let current_identity = match SourceIdentity::read(job.operation().input()) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.jobs[index].set_state(QueueJobState::Failed(
-                        QueueJobFailure::SourceUnavailable(error),
-                    ));
-                    continue;
-                }
-            };
-            if !job.source_identity().is_reliably_same(&current_identity) {
-                self.jobs[index].set_state(QueueJobState::Failed(QueueJobFailure::SourceChanged));
-                continue;
-            }
-
-            let prepared = match job
-                .operation()
-                .prepare(tools, job.media(), job.collision_policy())
-            {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    self.jobs[index]
-                        .set_state(QueueJobState::Failed(QueueJobFailure::Preparation(error)));
-                    continue;
-                }
-            };
-            match self
-                .execution
-                .start_prepared_with_launcher(prepared, |command| {
-                    #[cfg(test)]
-                    {
-                        self.launched_output =
-                            command.arguments().last().map(std::path::PathBuf::from);
-                    }
-                    launcher(job_id, command)
-                }) {
-                Ok(()) => {
-                    let state = match self.execution.state() {
-                        MediaExecutionState::Starting { output } => QueueJobState::Starting {
-                            output: output.clone(),
-                        },
-                        MediaExecutionState::Running { output } => QueueJobState::Running {
-                            output: output.clone(),
-                        },
-                        _ => unreachable!("accepted launch must own an active execution"),
-                    };
-                    self.jobs[index].set_state(state);
+            match prepare(job.clone(), tools) {
+                Ok(preparation) => {
+                    self.preparation = Some(preparation);
+                    self.jobs[index].set_state(QueueJobState::Preparing);
                     self.active_job = Some(job_id);
                     return;
                 }
-                Err(MediaExecutionStartError::Process(error)) => {
-                    self.jobs[index]
-                        .set_state(QueueJobState::Failed(QueueJobFailure::ProcessStart(error)));
-                }
-                Err(MediaExecutionStartError::AlreadyRunning) => {
-                    unreachable!("queue cannot launch while another media execution is owned")
-                }
+                Err(error) => self.jobs[index].set_state(QueueJobState::Failed(
+                    QueueJobFailure::PreparationWorkerLaunch(error.kind()),
+                )),
             }
         }
-
         self.run_state = QueueRunState::Stopped;
+    }
+
+    // Existing scheduler fixtures supply immediate preparation results to the same scheduler.
+    #[cfg(test)]
+    fn start_with_launcher<F, P>(
+        &mut self,
+        tools: &MediaTools,
+        capabilities_ready: bool,
+        launcher: &mut F,
+    ) -> bool
+    where
+        F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
+        P: ProcessControl + 'static,
+    {
+        let mut prepare = |job: QueuedJob, tools: &MediaTools| {
+            Ok(Preparation::ready(|decision| {
+                prepare_and_launch(&job, tools, decision, |command| launcher(job.id(), command))
+            }))
+        };
+        let started = self.start_with_preparation(tools, capabilities_ready, &mut prepare);
+        while started && self.is_preparing() {
+            self.poll_with_preparation(Some(tools), capabilities_ready, &mut prepare);
+        }
+        started
+    }
+
+    #[cfg(test)]
+    fn poll_with_launcher<F, P>(
+        &mut self,
+        tools: Option<&MediaTools>,
+        capabilities_ready: bool,
+        launcher: &mut F,
+    ) where
+        F: FnMut(JobId, MediaProcessCommand) -> Result<P, MediaProcessStartError>,
+        P: ProcessControl + 'static,
+    {
+        let mut prepare = |job: QueuedJob, tools: &MediaTools| {
+            Ok(Preparation::ready(|decision| {
+                prepare_and_launch(&job, tools, decision, |command| launcher(job.id(), command))
+            }))
+        };
+        self.poll_with_preparation(tools, capabilities_ready, &mut prepare);
+        while self.is_preparing() {
+            self.poll_with_preparation(tools, capabilities_ready, &mut prepare);
+        }
     }
 
     pub fn can_edit(&self) -> bool {

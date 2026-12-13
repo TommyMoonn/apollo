@@ -160,12 +160,15 @@ fn start_uses_the_entire_intended_set_from_either_route() {
         assert!(app.queue.scheduler().jobs().is_empty());
         let completed = request_start(&mut app);
         completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
-        let (wake, terminal) = admission_wake();
+        let (sender, terminal) = mpsc::channel();
+        let wake = MediaProcessWake::new(move |_| {
+            let _ = sender.send(());
+        });
         assert!(app.poll_media_queue(|| wake.clone()));
         assert!(!app.admission_active());
         while app.queue.scheduler().is_running() {
             terminal.recv_timeout(ADMISSION_TIMEOUT).unwrap();
-            assert!(app.poll_media_queue(|| wake.clone()));
+            app.poll_media_queue(|| wake.clone());
         }
         assert_eq!(app.queue.pending_entry_count(), 0);
         assert!(app.queue.entry_editor_mut(first).is_none());

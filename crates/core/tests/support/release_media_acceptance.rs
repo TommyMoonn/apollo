@@ -190,6 +190,7 @@ fn settle_queued(
         assert_eq!(job.id(), job_id);
         match job.state() {
             QueueJobState::Waiting
+            | QueueJobState::Preparing
             | QueueJobState::Starting { .. }
             | QueueJobState::Running { .. } => {}
             state => {
@@ -474,6 +475,12 @@ fn upscale(
                 .enqueue(identity, media, QueuedOperation::Upscale(explicit.clone()))
                 .unwrap();
             assert!(queue.start(tools, true, |_| MediaProcessWake::default()));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while queue.is_running() {
+                queue.poll(Some(tools), true, |_| MediaProcessWake::default());
+                assert!(Instant::now() < deadline, "preparation did not settle");
+                thread::sleep(Duration::from_millis(5));
+            }
             let QueueJobState::Failed(app_core::queue::QueueJobFailure::Preparation(error)) =
                 queue.jobs()[0].state()
             else {

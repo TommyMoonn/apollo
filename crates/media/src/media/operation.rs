@@ -1,8 +1,8 @@
 use std::{ffi::OsString, time::Duration};
 
 use super::{
-    output::MediaOutput,
-    process::{MediaProcessCommand, ProcessProgressSource},
+    output::{MediaOutput, MediaOutputError},
+    process::{MediaProcessCommand, MediaProcessState, ProcessProgressSource},
     tools::MediaTools,
 };
 
@@ -30,6 +30,13 @@ impl PreparedMediaOperation {
             command,
             duration,
         }
+    }
+
+    /// Retire an unlaunched operation and report any staging cleanup failure.
+    pub fn discard(mut self) -> Result<(), MediaOutputError> {
+        self.output
+            .settle(&MediaProcessState::Cancelled)
+            .map(|_| ())
     }
 
     pub(crate) fn into_parts(self) -> (MediaOutput, MediaProcessCommand, Option<Duration>) {

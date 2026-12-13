@@ -218,6 +218,8 @@ pub enum QueueJobFailure {
     SourceUnavailable(MediaIntakeError),
     SourceChanged,
     Preparation(QueuePreparationError),
+    PreparationWorkerLaunch(std::io::ErrorKind),
+    PreparationWorkerStopped,
     ProcessStart(MediaProcessStartError),
     Execution(MediaExecutionFailure),
 }
@@ -228,6 +230,12 @@ impl fmt::Display for QueueJobFailure {
             Self::SourceUnavailable(error) => write!(formatter, "source unavailable: {error}"),
             Self::SourceChanged => write!(formatter, "source changed after it was queued"),
             Self::Preparation(error) => write!(formatter, "operation preparation failed: {error}"),
+            Self::PreparationWorkerLaunch(error) => {
+                write!(formatter, "could not launch preparation worker: {error}")
+            }
+            Self::PreparationWorkerStopped => {
+                write!(formatter, "preparation worker stopped unexpectedly")
+            }
             Self::ProcessStart(error) => write!(formatter, "process launch failed: {error}"),
             Self::Execution(error) => write!(formatter, "media execution failed: {error:?}"),
         }
@@ -239,6 +247,7 @@ impl std::error::Error for QueueJobFailure {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueJobState {
     Waiting,
+    Preparing,
     Starting { output: std::path::PathBuf },
     Running { output: std::path::PathBuf },
     Completed { output: std::path::PathBuf },
@@ -250,7 +259,7 @@ impl QueueJobState {
     pub fn is_pending(&self) -> bool {
         matches!(
             self,
-            Self::Waiting | Self::Starting { .. } | Self::Running { .. }
+            Self::Waiting | Self::Preparing | Self::Starting { .. } | Self::Running { .. }
         )
     }
 

@@ -34,7 +34,9 @@ impl Section {
     }
     fn of_state(state: &QueueJobState) -> Self {
         match state {
-            QueueJobState::Starting { .. } | QueueJobState::Running { .. } => Self::Processing,
+            QueueJobState::Preparing
+            | QueueJobState::Starting { .. }
+            | QueueJobState::Running { .. } => Self::Processing,
             QueueJobState::Waiting => Self::Waiting,
             QueueJobState::Completed { .. }
             | QueueJobState::Failed(_)
@@ -84,9 +86,14 @@ fn status(job: &QueuedJob, cancelling: bool) -> &'static str {
 #[cfg(any(windows, test))]
 fn status_for(state: &QueueJobState, cancelling: bool) -> &'static str {
     match state {
-        QueueJobState::Starting { .. } | QueueJobState::Running { .. } if cancelling => {
+        QueueJobState::Preparing
+        | QueueJobState::Starting { .. }
+        | QueueJobState::Running { .. }
+            if cancelling =>
+        {
             "Cancelling"
         }
+        QueueJobState::Preparing => "Preparing",
         QueueJobState::Starting { .. } => "Starting",
         QueueJobState::Running { .. } => "Processing",
         QueueJobState::Waiting => "Waiting",
@@ -402,10 +409,12 @@ enum ActiveFeedback {
 
 #[cfg(any(windows, test))]
 impl ActiveFeedback {
-    fn new(fraction: Option<f32>, cancelling: bool, starting: bool) -> Self {
+    fn new(fraction: Option<f32>, cancelling: bool, state: &QueueJobState) -> Self {
         if cancelling {
             Self::Busy("Cancelling job")
-        } else if starting {
+        } else if matches!(state, QueueJobState::Preparing) {
+            Self::Busy("Preparing")
+        } else if matches!(state, QueueJobState::Starting { .. }) {
             Self::Busy("Starting")
         } else if let Some(fraction) = unsettled_fraction(fraction) {
             Self::Determinate(fraction)
@@ -445,6 +454,9 @@ fn failure_error_for(failure: &QueueJobFailure, output: &Path) -> MediaError {
         QueueJobFailure::SourceUnavailable(error) => MediaError::from_intake_error(error),
         QueueJobFailure::SourceChanged => MediaError::source_changed(failure.to_string()),
         QueueJobFailure::Preparation(error) => error.user_error(),
+        QueueJobFailure::PreparationWorkerLaunch(_) | QueueJobFailure::PreparationWorkerStopped => {
+            MediaError::preparation_failed(failure.to_string())
+        }
         QueueJobFailure::ProcessStart(error) => MediaError::from_process_start_error(error),
         QueueJobFailure::Execution(error) => {
             let container = match output.extension().and_then(|ext| ext.to_str()) {
@@ -858,7 +870,7 @@ mod view {
                                 let feedback = ActiveFeedback::new(
                                     progress.and_then(|progress| progress.fraction),
                                     cancelling,
-                                    matches!(job.state(), QueueJobState::Starting { .. }),
+                                    job.state(),
                                 );
                                 let actions = match section {
                                     Section::Processing => div()
@@ -1658,33 +1670,40 @@ mod tests {
 
     #[test]
     fn active_feedback_distinguishes_processing_and_cancellation() {
+        let running = QueueJobState::Running {
+            output: std::path::PathBuf::new(),
+        };
+        let starting = QueueJobState::Starting {
+            output: std::path::PathBuf::new(),
+        };
+        let preparing = QueueJobState::Preparing;
+        assert_eq!(Section::of_state(&preparing), Section::Processing);
+        assert_eq!(status_for(&preparing, false), "Preparing");
         assert_eq!(
-            ActiveFeedback::new(None, false, false).busy_label(),
+            ActiveFeedback::new(None, false, &preparing).busy_label(),
+            Some("Preparing")
+        );
+        assert_eq!(
+            ActiveFeedback::new(None, false, &running).busy_label(),
             Some("Processing")
         );
         assert_eq!(
-            ActiveFeedback::new(Some(0.5), false, true).busy_label(),
+            ActiveFeedback::new(Some(0.5), false, &starting).busy_label(),
             Some("Starting")
         );
-        assert_eq!(
-            ActiveFeedback::new(None, true, true).busy_label(),
-            Some("Cancelling job")
-        );
-        let determinate = ActiveFeedback::new(Some(0.5), false, false);
+        let determinate = ActiveFeedback::new(Some(0.5), false, &running);
         assert_eq!(determinate, ActiveFeedback::Determinate(0.5));
         assert_eq!(determinate.busy_label(), None);
         assert_eq!(
-            ActiveFeedback::new(Some(1.), false, false),
+            ActiveFeedback::new(Some(1.), false, &running),
             ActiveFeedback::Determinate(0.99)
         );
-        assert_eq!(
-            ActiveFeedback::new(Some(0.5), true, false).busy_label(),
-            Some("Cancelling job")
-        );
-        assert_eq!(
-            ActiveFeedback::new(Some(1.), true, false).busy_label(),
-            Some("Cancelling job")
-        );
+        for state in [&preparing, &starting, &running] {
+            assert_eq!(
+                ActiveFeedback::new(Some(1.), true, state).busy_label(),
+                Some("Cancelling job")
+            );
+        }
     }
 
     #[test]
