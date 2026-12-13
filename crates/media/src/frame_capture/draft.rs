@@ -33,14 +33,18 @@ impl FrameCaptureDraft {
     }
 
     pub fn seeded(media: &MediaFile, defaults: FrameCaptureDefaults) -> Self {
+        Self::provisional(&media.path, defaults)
+    }
+
+    pub fn provisional(path: &Path, defaults: FrameCaptureDefaults) -> Self {
         Self {
             timestamp_text: FrameTimestamp::ZERO.to_string(),
             position: FrameTimestamp::ZERO.into(),
             step: defaults.step,
             format: defaults.format,
             output_name: OutputNameState::new(
-                &media.path,
-                default_output_stem(&media.path, FrameTimestamp::ZERO),
+                path,
+                default_output_stem(path, FrameTimestamp::ZERO),
             ),
         }
     }
@@ -91,14 +95,29 @@ impl FrameCaptureDraft {
     }
 
     pub fn set_timestamp_text(&mut self, media: &MediaFile, timestamp: String) {
+        self.update_timestamp_text(&media.path, media.duration, timestamp);
+    }
+
+    pub fn set_provisional_timestamp_text(&mut self, path: &Path, timestamp: String) {
+        self.update_timestamp_text(path, None, timestamp);
+    }
+
+    fn update_timestamp_text(
+        &mut self,
+        path: &Path,
+        duration: Option<std::time::Duration>,
+        timestamp: String,
+    ) {
         if self.timestamp_text == timestamp {
             return;
         }
         self.timestamp_text = timestamp;
-        if let Some(timestamp) = self.valid_timestamp(media) {
+        if let Ok(timestamp) = self.timestamp_text.parse::<FrameTimestamp>()
+            && validate_frame_timestamp(timestamp, duration).is_ok()
+        {
             self.position = timestamp.into();
             self.output_name
-                .set_generated_stem(default_output_stem(&media.path, timestamp));
+                .set_generated_stem(default_output_stem(path, timestamp));
         }
     }
 

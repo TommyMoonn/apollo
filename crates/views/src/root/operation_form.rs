@@ -47,10 +47,7 @@ impl ApolloRoot {
             Operation::AudioMix => self.core.audio_mix_context().map(|context| context.0),
             Operation::AudioExtract => self.core.audio_extract_context().map(|context| context.0),
             Operation::VideoUpscale => self.core.upscale_context().map(|context| context.0),
-            Operation::FrameCapture => self
-                .core
-                .frame_context()
-                .map(|(_, editor)| editor.session_id),
+            Operation::FrameCapture => self.core.frame_draft_context().map(|context| context.0),
         }
     }
 
@@ -141,12 +138,12 @@ impl ApolloRoot {
             (None, true)
         };
         let frame_sections = if operation == Operation::FrameCapture {
-            let has_video = self
+            let has_no_video = self
                 .core
                 .frame_context()
-                .is_some_and(|(media, _)| !media.video_streams.is_empty());
+                .is_some_and(|(media, _)| media.video_streams.is_empty());
             let form = self.frame_form(palette, window, cx);
-            if !has_video {
+            if has_no_video {
                 return (form, div());
             }
             Some(form)
@@ -189,8 +186,7 @@ impl ApolloRoot {
             Operation::VideoUpscale => &["mp4"],
         };
         let extension = extensions[format_index];
-        let enabled = self.operation_editing_enabled()
-            && (operation != Operation::FrameCapture || self.core.discovery().ready().is_some());
+        let enabled = self.operation_editing_enabled();
         if self
             .operation_ui
             .output_controls
@@ -302,11 +298,9 @@ impl ApolloRoot {
                             .map(|(id, _, draft)| OutputDraft::Upscale(draft).request(id)),
                         Operation::FrameCapture => root
                             .core
-                            .frame_context()
-                            .filter(|(_, editor)| editor.session_id == session)
-                            .map(|(_, editor)| {
-                                OutputDraft::FrameCapture(&editor.selection).request(session)
-                            }),
+                            .frame_draft_context()
+                            .filter(|context| context.0 == session)
+                            .map(|(id, _, draft)| OutputDraft::FrameCapture(draft).request(id)),
                     };
                     let Some(request) = request else {
                         return;
@@ -361,7 +355,10 @@ impl ApolloRoot {
                 )
             }))
             .children(
-                (self.core.discovery().ready().is_none() && operation != Operation::FrameCapture)
+                self.core
+                    .discovery()
+                    .ready()
+                    .is_none()
                     .then(|| self.discovery_notice(palette, window, cx)),
             )
             .children((!editable_name).then(|| {

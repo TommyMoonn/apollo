@@ -57,6 +57,7 @@ impl super::Application {
             .unwrap_or_else(|| self.settings.initial_operation())
     }
 
+    #[cfg(test)]
     pub(crate) fn source_workspace_editor_mut(
         &mut self,
     ) -> Option<&mut super::editor::OperationEditorState> {
@@ -109,11 +110,8 @@ impl super::Application {
     }
 
     pub fn source_workspace_is_editable(&self) -> bool {
-        self.source_entry.is_some_and(|id| {
-            self.queue.entry_is_editable(id)
-                || (self.queue.entries.can_edit(id)
-                    && self.source_workspace_operation() != super::Operation::FrameCapture)
-        })
+        self.source_entry
+            .is_some_and(|id| self.queue.entries.can_edit(id))
     }
 
     pub fn source_workspace_entry_id(&self) -> Option<super::queue::entries::QueueEntryId> {

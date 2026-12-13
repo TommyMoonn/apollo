@@ -306,9 +306,7 @@ impl Render for ApolloRoot {
                     )
                 };
                 let header = shell::header(identity, Some(selector), palette);
-                if active_operation != Operation::FrameCapture
-                    && self.core.source_workspace_can_select_operation()
-                {
+                if self.core.source_workspace_can_select_operation() {
                     let (body, actions) =
                         self.operation_form(active_operation, palette, window, cx);
                     (header, body, actions)

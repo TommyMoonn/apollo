@@ -38,6 +38,7 @@ pub(super) mod view {
     pub(crate) struct PreviewOverlay<'a> {
         pub dimensions: Option<(u32, u32)>,
         pub busy: Option<&'a str>,
+        pub empty_message: Option<&'a str>,
     }
 
     // Keep recently used atlas entries warm for back-and-forth stepping. Only
@@ -153,11 +154,14 @@ pub(super) mod view {
                     );
                 }
             } else if overlay.busy.is_none() {
-                let message = preview_error(preview).unwrap_or(if selected.is_none() {
-                    "Enter a valid timestamp"
-                } else {
-                    "No preview"
-                });
+                let message = overlay
+                    .empty_message
+                    .or_else(|| preview_error(preview))
+                    .unwrap_or(if selected.is_none() {
+                        "Enter a valid timestamp"
+                    } else {
+                        "No preview"
+                    });
                 region = region.child(components::inline_message(message, palette).text_center());
             }
             let status = overlay

@@ -320,8 +320,8 @@ impl Application {
                     Operation::Remux => self.settle_source_remux_output(session_id, &outcome),
                     Operation::FrameCapture
                         if self
-                            .frame_context()
-                            .is_some_and(|(_, editor)| editor.session_id == session_id) =>
+                            .frame_draft_context()
+                            .is_some_and(|(session, _, _)| session == session_id) =>
                     {
                         match &outcome {
                             DialogOutcome::Selected(path) => {

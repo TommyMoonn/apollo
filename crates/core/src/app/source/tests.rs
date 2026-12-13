@@ -98,14 +98,12 @@ fn unready_queue_entry_never_falls_back_to_a_retained_source_editor() {
                 .map(|(id, media, _)| (id, media.is_none())),
             app.upscale_context()
                 .map(|(id, media, _)| (id, media.is_none())),
+            app.frame_draft_context()
+                .map(|(id, media, _)| (id, media.is_none())),
         ];
         assert_eq!(
             contexts.into_iter().flatten().collect::<Vec<_>>(),
-            if operation == Operation::FrameCapture {
-                vec![]
-            } else {
-                vec![(session, true)]
-            }
+            vec![(session, true)]
         );
         assert!(app.frame_context().is_none());
     }
@@ -127,14 +125,12 @@ fn unready_queue_entry_never_falls_back_to_a_retained_source_editor() {
                 .map(|(id, media, _)| (id, media.is_none())),
             app.upscale_context()
                 .map(|(id, media, _)| (id, media.is_none())),
+            app.frame_draft_context()
+                .map(|(id, media, _)| (id, media.is_none())),
         ];
         assert_eq!(
             contexts.into_iter().flatten().collect::<Vec<_>>(),
-            if operation == Operation::FrameCapture {
-                vec![]
-            } else {
-                vec![(session, true)]
-            }
+            vec![(session, true)]
         );
         assert!(app.frame_context().is_none());
     }
@@ -695,4 +691,221 @@ fn pending_source_switch_keeps_edits_and_rejects_previous_dialog() {
         "second-edit"
     );
     assert!(app.queue.scheduler().jobs().is_empty());
+}
+
+#[test]
+fn provisional_frame_capture_keeps_edits_and_defers_media_work() {
+    use crate::app::{
+        Operation,
+        dialogs::{DialogOutcome, DialogTarget, FileDialogCompletion, InputDialogOrigin},
+        frame_capture::PositionSettle,
+        queue::entries::EntrySeed,
+    };
+    use ::media::{
+        frame_capture::{
+            frame_index::{FrameDirection, FrameStep},
+            model::{FrameCaptureFormat, FrameTimestamp},
+        },
+        media::{batch::BatchInspectedMedia, process::MediaProcessWake},
+    };
+    use std::time::Instant;
+    let fixture = Fixture::new();
+    let path = fixture.file("source.mkv");
+    let custom = fixture.0.join("custom");
+    fs::create_dir(&custom).unwrap();
+    let output = custom.join("chosen.jpg");
+    let preferred = fixture.0.join("preferred");
+    fs::create_dir(&preferred).unwrap();
+    let mut app = ready_application(&fixture);
+    let session = app.session_ids.allocate();
+    let entry = app
+        .queue
+        .entries
+        .import(
+            path.clone(),
+            EntrySeed {
+                session_id: session,
+                operation: Operation::FrameCapture,
+                defaults: app.settings.operations,
+                output_directory: Some(preferred),
+            },
+        )
+        .unwrap();
+    app.source_entry = Some(entry);
+    app.show_workspace(Operation::FrameCapture);
+    let now = Instant::now();
+    assert!(app.source_workspace_is_editable());
+    let text = "00:00:04.125";
+    app.frame_draft_mut(session)
+        .unwrap()
+        .set_format(FrameCaptureFormat::Jpeg);
+    assert_eq!(
+        app.edit_frame_position(
+            session,
+            Some(text.into()),
+            None,
+            PositionSettle::Debounced,
+            now
+        ),
+        None
+    );
+    let (owner, metadata, draft) = app.frame_draft_context().unwrap();
+    assert_eq!(owner, session);
+    assert!(metadata.is_none());
+    assert_eq!(draft.timestamp_text(), text);
+    assert!(
+        draft
+            .output_path()
+            .ends_with("source-frame-00-00-04-125.jpg")
+    );
+    app.settle_native_dialog(
+        InputDialogOrigin::capture(&app),
+        FileDialogCompletion {
+            target: DialogTarget::FrameCaptureOutput {
+                session_id: session,
+            },
+            outcome: DialogOutcome::Selected(output.clone()),
+        },
+        || {},
+    );
+    assert_eq!(app.frame_draft_context().unwrap().2.output_path(), output);
+    assert!(!app.frame_playback_allowed(session));
+    assert!(!app.request_frame_step(
+        session,
+        FrameDirection::Next,
+        FrameStep::One,
+        now,
+        || panic!("uninspected frame step started")
+    ));
+    assert!(!app.start_frame_copy(session, MediaProcessWake::default()));
+    assert_eq!(app.resume_frame_position(now), None);
+    assert!(!app.poll_frame_position(now, || panic!("uninspected preview started")));
+    assert!(app.start_blocker().is_some());
+    assert!(app.select_operation(Operation::Remux));
+    assert!(app.frame_draft_mut(session).is_none());
+    assert!(app.select_operation(Operation::FrameCapture));
+    let origin = InputDialogOrigin::capture(&app);
+    assert!(app.queue.entries.settle(
+        entry,
+        Ok(BatchInspectedMedia {
+            source_identity: SourceIdentity::read(&path).unwrap(),
+            media: media(&path),
+        })
+    ));
+    assert_eq!(app.frame_draft_context().unwrap().2.output_path(), output);
+    let final_output = custom.join("final.jpg");
+    app.settle_native_dialog(
+        origin,
+        FileDialogCompletion {
+            target: DialogTarget::FrameCaptureOutput {
+                session_id: session,
+            },
+            outcome: DialogOutcome::Selected(final_output.clone()),
+        },
+        || {},
+    );
+    let (metadata, editor) = app.frame_context().unwrap();
+    let position = FrameTimestamp::from_milliseconds(4125).into();
+    assert_eq!(editor.session_id, session);
+    assert_eq!(editor.selection.timestamp_text(), text);
+    assert_eq!(editor.selection.format(), FrameCaptureFormat::Jpeg);
+    assert_eq!(editor.selection.output_path(), final_output);
+    assert_eq!(editor.selection.valid_position(metadata), Some(position));
+    assert_eq!(app.resume_frame_position(now), Some(now));
+    let editor = &mut app.source_workspace_editor_any_mut().unwrap().frame_capture;
+    assert_eq!(
+        editor.preview.take_due_request(now).unwrap().position,
+        position
+    );
+    assert!(app.queue.scheduler().jobs().is_empty());
+}
+
+#[test]
+fn provisional_frame_timestamp_is_validated_against_actual_metadata() {
+    use crate::app::{Operation, frame_capture::PositionSettle, queue::entries::EntrySeed};
+    use ::media::media::batch::BatchInspectedMedia;
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new();
+    let now = Instant::now();
+    let mut app = ready_application(&fixture);
+    let mut previous = None;
+    for (index, text, duration, video, allowed) in [
+        (0, "00:00:04.125", Some(Duration::from_secs(4)), true, false),
+        (1, "00:00:", None, true, false),
+        (2, "00:00:04.125", None, false, false),
+        (3, "00:00:04.125", None, true, true),
+    ] {
+        let path = fixture.file(&format!("source-{index}.mkv"));
+        let session = app.session_ids.allocate();
+        let seed = EntrySeed {
+            session_id: session,
+            operation: Operation::FrameCapture,
+            defaults: app.settings.operations,
+            output_directory: app.settings.output_seed(),
+        };
+        let entry = app
+            .queue
+            .entries
+            .import(path.clone(), seed.clone())
+            .unwrap();
+        app.source_entry = Some(entry);
+        app.show_workspace(Operation::FrameCapture);
+        app.edit_frame_position(
+            session,
+            Some(text.into()),
+            None,
+            PositionSettle::Debounced,
+            now,
+        );
+        if let Some(old) = previous {
+            assert!(app.frame_draft_mut(old).is_none());
+            assert_eq!(
+                app.edit_frame_position(
+                    old,
+                    Some("00:00:00.000".into()),
+                    None,
+                    PositionSettle::Immediate,
+                    now
+                ),
+                None
+            );
+        }
+        assert!(
+            app.queue
+                .entries
+                .settle(entry, Err("inspection failed".into()))
+        );
+        assert_eq!(app.frame_draft_context().unwrap().2.timestamp_text(), text);
+        let (retried, _) = app
+            .queue
+            .entries
+            .import_or_reuse(path.clone(), seed)
+            .unwrap();
+        assert_eq!(retried, entry);
+        let mut inspected = media(&path);
+        inspected.duration = duration;
+        if !video {
+            inspected.video_streams.clear();
+        }
+        let result = BatchInspectedMedia {
+            source_identity: SourceIdentity::read(&path).unwrap(),
+            media: inspected,
+        };
+        assert!(app.queue.entries.settle(
+            entry,
+            Ok(BatchInspectedMedia {
+                source_identity: result.source_identity.clone(),
+                media: result.media.clone()
+            })
+        ));
+        let (metadata, editor) = app.frame_context().unwrap();
+        assert_eq!(editor.selection.timestamp_text(), text);
+        assert_eq!(editor.selection.can_capture(metadata), allowed);
+        assert_eq!(app.frame_playback_allowed(session), allowed);
+        assert_eq!(app.resume_frame_position(now).is_some(), allowed);
+        assert!(app.queue.entries.remove_pending(entry));
+        assert!(!app.queue.entries.settle(entry, Ok(result)));
+        assert!(app.frame_draft_context().is_none());
+        previous = Some(session);
+    }
 }

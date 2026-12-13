@@ -769,6 +769,7 @@ impl QueueWorkflow {
         self.entries.editor(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn entry_editor_mut(
         &mut self,
         id: entries::QueueEntryId,
@@ -795,6 +796,7 @@ impl QueueWorkflow {
         self.entries.is_inspecting(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn entry_is_editable(&self, id: entries::QueueEntryId) -> bool {
         self.entries.is_editable(id)
     }

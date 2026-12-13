@@ -4,6 +4,7 @@ use crate::{queue::QueuedOperation, settings::operations::OperationDefaults};
 use ::media::{
     audio_extract::draft::AudioExtractDraft,
     audio_mix::draft::AudioMixDraft,
+    frame_capture::draft::FrameCaptureDraft,
     media::{error::MediaError, intake::SourceIdentity, model::MediaFile},
     remux::draft::RemuxDraft,
     upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities},
@@ -15,6 +16,7 @@ pub(crate) struct ProvisionalDrafts {
     pub(crate) audio_extract: AudioExtractDraft,
     pub(crate) remux: RemuxDraft,
     pub(crate) upscale: UpscaleDraft,
+    pub(crate) frame_capture: FrameCaptureDraft,
     pub(crate) operation_changed: bool,
 }
 
@@ -25,6 +27,7 @@ impl ProvisionalDrafts {
             audio_extract: AudioExtractDraft::provisional(path, defaults.audio_extract),
             remux: RemuxDraft::provisional(path, defaults.remux),
             upscale: UpscaleDraft::provisional(path, defaults.upscale),
+            frame_capture: FrameCaptureDraft::provisional(path, defaults.frame_capture),
             operation_changed: false,
         }
     }
@@ -119,11 +122,10 @@ impl OperationEditorState {
             upscale: drafts.upscale,
             remux: drafts.remux,
             audio_extract: drafts.audio_extract,
-            frame_capture: FrameCaptureEditorState::seeded(
+            frame_capture: FrameCaptureEditorState::from_draft(
                 session_id,
                 source_identity,
-                &media,
-                defaults.frame_capture,
+                drafts.frame_capture,
             ),
             media,
             error: None,

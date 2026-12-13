@@ -74,8 +74,20 @@ impl FrameCaptureEditorState {
         media: &MediaFile,
         defaults: FrameCaptureDefaults,
     ) -> Self {
+        Self::from_draft(
+            session_id,
+            source_identity,
+            FrameCaptureDraft::seeded(media, defaults),
+        )
+    }
+
+    pub(crate) fn from_draft(
+        session_id: u64,
+        source_identity: Option<SourceIdentity>,
+        selection: FrameCaptureDraft,
+    ) -> Self {
         Self {
-            selection: FrameCaptureDraft::seeded(media, defaults),
+            selection,
             session_id,
             source_identity,
             preview: FramePreview::default(),
@@ -694,15 +706,31 @@ impl super::Application {
         self.operation_action_error = None;
     }
 
+    /// Independent fields use the same session before and after inspection.
+    pub fn frame_draft_context(&self) -> Option<(u64, Option<&MediaFile>, &FrameCaptureDraft)> {
+        if self.active_operation() != Some(super::Operation::FrameCapture) {
+            return None;
+        }
+        self.queue.entries.operation_draft(
+            self.source_entry?,
+            |editor| &editor.frame_capture.selection,
+            |drafts| &drafts.frame_capture,
+        )
+    }
+
     pub fn frame_draft_mut(&mut self, session: u64) -> Option<&mut FrameCaptureDraft> {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.frame_context()?.1.session_id != session
-        {
+        if self.is_closing() || self.frame_draft_context()?.0 != session {
             return None;
         }
         self.clear_frame_action_feedback();
-        Some(&mut self.source_workspace_editor_mut()?.frame_capture.selection)
+        self.queue
+            .entries
+            .operation_draft_mut(
+                self.source_entry?,
+                |editor| (&editor.media, &mut editor.frame_capture.selection),
+                |drafts| &mut drafts.frame_capture,
+            )
+            .map(|(_, draft)| draft)
     }
 
     pub fn edit_frame_position(
@@ -713,10 +741,16 @@ impl super::Application {
         settle: PositionSettle,
         now: Instant,
     ) -> Option<Instant> {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.frame_context()?.1.session_id != session
-        {
+        let (current_session, media, _) = self.frame_draft_context()?;
+        if self.is_closing() || current_session != session {
+            return None;
+        }
+        if media.is_none() {
+            if let (Some(text), None) = (text, scrub) {
+                let path = self.source_workspace_path()?.to_path_buf();
+                self.frame_draft_mut(session)?
+                    .set_provisional_timestamp_text(&path, text);
+            }
             return None;
         }
         if text.is_some() || scrub.is_some() {

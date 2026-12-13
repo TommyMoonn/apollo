@@ -58,26 +58,21 @@ pub(super) fn select_format(
 pub(super) fn output_snapshot(
     core: &app_core::app::Application,
 ) -> Option<crate::output::OutputSnapshot> {
-    core.frame_context().map(|(media, editor)| {
+    core.frame_draft_context().map(|(session, media, draft)| {
         use ::media::frame_capture::draft::FrameCaptureReadyError;
-        let feedback = editor
-            .selection
-            .validation(media)
-            .err()
-            .map(|error| match error {
-                FrameCaptureReadyError::Timestamp(error) => error.to_string(),
-                FrameCaptureReadyError::Request(error) => error.to_string(),
-            });
+        let feedback =
+            media
+                .and_then(|media| draft.validation(media).err())
+                .map(|error| match error {
+                    FrameCaptureReadyError::Timestamp(error) => error.to_string(),
+                    FrameCaptureReadyError::Request(error) => error.to_string(),
+                });
         (
-            editor.session_id,
-            usize::from(editor.selection.format() == FRAME_FORMATS[1]),
-            editor.selection.output_directory().to_path_buf(),
-            editor
-                .selection
-                .output_filename_stem()
-                .to_string_lossy()
-                .into_owned(),
-            editor.selection.output_filename_stem().to_str().is_some(),
+            session,
+            usize::from(draft.format() == FRAME_FORMATS[1]),
+            draft.output_directory().to_path_buf(),
+            draft.output_filename_stem().to_string_lossy().into_owned(),
+            draft.output_filename_stem().to_str().is_some(),
             feedback,
         )
     })

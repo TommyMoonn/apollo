@@ -80,8 +80,16 @@ impl ApolloRoot {
     }
 
     pub(super) fn resume_frame_position(&mut self, cx: &mut Context<Self>) {
-        if self.core.frame_context().is_none() {
+        let session = self.core.frame_draft_context().map(|context| context.0);
+        if self
+            .frame_ui
+            .controls
+            .as_ref()
+            .is_some_and(|controls| Some(controls.session) != session)
+        {
             self.frame_ui.controls = None;
+        }
+        if self.core.frame_context().is_none() {
             self.frame_ui.deadline = None;
             return;
         }
@@ -109,10 +117,12 @@ impl ApolloRoot {
             text_input::{Changed, Settled, TextInput},
         };
         use app_core::app::frame_capture::PositionSettle;
-        let Some((media, editor)) = self.core.frame_context() else {
+        let Some((session, media, draft)) = self.core.frame_draft_context() else {
             return div();
         };
-        let Some(video) = media.video_streams.first() else {
+        let editor = self.core.frame_context().map(|(_, editor)| editor);
+        let video = media.and_then(|media| media.video_streams.first());
+        if media.is_some() && video.is_none() {
             return components::centered_state(
                 components::StateIcon::Unavailable,
                 "No video track",
@@ -120,16 +130,15 @@ impl ApolloRoot {
                 None,
                 palette,
             );
-        };
-        let session = editor.session_id;
-        let text = editor.selection.timestamp_text().to_owned();
-        let duration = media.duration;
-        let value = editor
-            .selection
+        }
+        let text = draft.timestamp_text().to_owned();
+        let duration = media.and_then(|media| media.duration);
+        let value = draft
             .displayed_position()
             .display_timestamp()
             .milliseconds();
-        let valid = editor.selection.valid_position(media).is_some();
+        let position = media.and_then(|media| draft.valid_position(media));
+        let valid = position.is_some();
         let feedback = if valid {
             None
         } else {
@@ -142,21 +151,29 @@ impl ApolloRoot {
                     .err()
                     .map(|error| error.to_string())
                     .unwrap_or_else(|| {
-                        "The selected frame is outside the source duration.".to_owned()
+                        if media.is_some() {
+                            "The selected frame is outside the source duration.".to_owned()
+                        } else {
+                            String::new()
+                        }
                     }),
                     Err(error) => error.to_string(),
                 },
             )
-        };
+        }
+        .filter(|message| !message.is_empty());
         let (width, height) = (
-            video.width.unwrap_or(640).max(1),
-            video.height.unwrap_or(360).max(1),
+            video.and_then(|video| video.width).unwrap_or(640).max(1),
+            video.and_then(|video| video.height).unwrap_or(360).max(1),
         );
-        let enabled = self.can_navigate() && !self.core.source_workspace_is_inspecting();
-        let stepping = editor.pending_step.is_some();
+        let enabled = self.can_navigate() && media.is_some();
+        let timestamp_enabled =
+            self.can_navigate() && (media.is_some() || self.core.source_workspace_is_editable());
+        let stepping = editor.is_some_and(|editor| editor.pending_step.is_some());
         let playing = self.core.playback_active();
-        let playback_error = editor.playback_error.clone();
-        let step_error = editor.step_error.as_ref().map(ToString::to_string);
+        let playback_error = editor.and_then(|editor| editor.playback_error.clone());
+        let step_error =
+            editor.and_then(|editor| editor.step_error.as_ref().map(ToString::to_string));
         const STEPS: [FrameStep; 4] = [
             FrameStep::One,
             FrameStep::Two,
@@ -165,7 +182,7 @@ impl ApolloRoot {
         ];
         const STEP_LABELS: [&str; 5] = ["1 frame", "2 frames", "5 frames", "10 frames", "Custom"];
         use components::IconRole;
-        let step = editor.selection.step();
+        let step = draft.step();
         let step_index = STEPS.iter().position(|&choice| choice == step).unwrap_or(4);
         let custom_selected = step_index == 4;
         let custom_text = self
@@ -223,9 +240,13 @@ impl ApolloRoot {
                 Some("Enter a valid custom step")
             } else if !valid {
                 Some("Enter a valid timestamp first")
-            } else if !editor.has_source_identity() {
+            } else if !editor.is_some_and(|editor| editor.has_source_identity()) {
                 Some("Source identity unavailable")
-            } else if !amount.is_some_and(|amount| editor.can_step(media, direction, amount)) {
+            } else if !amount.is_some_and(|amount| {
+                editor
+                    .zip(media)
+                    .is_some_and(|(editor, media)| editor.can_step(media, direction, amount))
+            }) {
                 Some(if stepping {
                     "Too many pending jumps"
                 } else {
@@ -339,8 +360,8 @@ impl ApolloRoot {
                 if root.can_navigate()
                     && root
                         .core
-                        .frame_context()
-                        .is_some_and(|(_, editor)| editor.session_id == session)
+                        .frame_draft_context()
+                        .is_some_and(|context| context.0 == session)
                 {
                     let deadline = root.core.edit_frame_position(
                         session,
@@ -357,8 +378,8 @@ impl ApolloRoot {
                 if root.can_navigate()
                     && root
                         .core
-                        .frame_context()
-                        .is_some_and(|(_, editor)| editor.session_id == session)
+                        .frame_draft_context()
+                        .is_some_and(|context| context.0 == session)
                 {
                     let deadline = root.core.edit_frame_position(
                         session,
@@ -414,7 +435,7 @@ impl ApolloRoot {
             .as_ref()
             .expect("frame controls initialized");
         controls.input.update(cx, |input, _| {
-            input.sync(&text, enabled && !playing, palette)
+            input.sync(&text, timestamp_enabled && !playing, palette)
         });
         controls.step.update(cx, |dropdown, cx| {
             dropdown.sync(step_index, enabled && tools_ready && !stepping, palette, cx)
@@ -433,6 +454,8 @@ impl ApolloRoot {
             && self.frame_position_committed(session, cx)
         {
             "Play from selected frame"
+        } else if media.is_none() {
+            "Play: wait for media inspection"
         } else if stepping {
             "Play: wait for frame navigation"
         } else if !valid {
@@ -487,34 +510,47 @@ impl ApolloRoot {
             .max(1.);
         let preview_size =
             crate::layout::live_preview_size(preview_width, [width as usize, height as usize]);
-        let busy = if self.core.copy_active() {
+        let empty_preview = ::media::frame_capture::preview::FramePreview::default();
+        let preview_state = editor.map_or(&empty_preview, |editor| &editor.preview);
+        let busy = if media.is_none() && self.core.source_workspace_is_inspecting() && tools_ready {
+            Some("Checking file")
+        } else if self.core.copy_active() {
             Some(
-                if editor.copy_status == app_core::app::frame_capture::FrameCopyStatus::Copying {
+                if editor.is_some_and(|editor| {
+                    editor.copy_status == app_core::app::frame_capture::FrameCopyStatus::Copying
+                }) {
                     "Copying frame"
                 } else {
                     "Finishing clipboard work"
                 },
             )
-        } else if editor.preview.retained_image().is_none() && stepping {
+        } else if preview_state.retained_image().is_none() && stepping {
             Some("Seeking frame")
-        } else if editor.preview.retained_image().is_none() && playing {
+        } else if preview_state.retained_image().is_none() && playing {
             Some("Starting playback")
-        } else if crate::frame_preview::loading(&editor.preview) {
+        } else if crate::frame_preview::loading(preview_state) {
             Some("Seeking frame")
         } else {
             None
         };
         let [minimum_width, minimum_height] = crate::layout::FRAME_PREVIEW_MIN_STAGE_SIZE;
         let preview = self.frame_ui.preview.render(
-            &editor.preview,
-            editor.selection.valid_position(media),
+            preview_state,
+            position,
             [
                 preview_size[0].max(minimum_width).min(preview_width),
                 preview_size[1].max(minimum_height),
             ],
             crate::frame_preview::view::PreviewOverlay {
-                dimensions: video.width.zip(video.height),
+                dimensions: video.and_then(|video| video.width.zip(video.height)),
                 busy,
+                empty_message: media.is_none().then_some(
+                    if self.core.source_workspace_error().is_some() {
+                        "Preview unavailable"
+                    } else {
+                        "Preview pending inspection"
+                    },
+                ),
             },
             palette,
         );
@@ -526,7 +562,13 @@ impl ApolloRoot {
                 + ui_px(2. * (M.compact + M.rule)),
         );
         let duration_label = duration.map_or_else(
-            || "Duration unknown".to_owned(),
+            || {
+                if media.is_none() {
+                    "Duration pending".to_owned()
+                } else {
+                    "Duration unknown".to_owned()
+                }
+            },
             |duration| format!("/ {}", format_duration(duration)),
         );
         let time_width = timestamp_width
@@ -619,6 +661,7 @@ impl ApolloRoot {
                         .flex()
                         .flex_col()
                         .gap(ui_px(M.compact))
+                        .children(media.is_none().then(|| div().h(ui_px(M.compact_height))))
                         .children((maximum > 0).then(|| controls.scrubber.clone()))
                         .child(
                             div()
