@@ -22,9 +22,13 @@ impl RemuxDraft {
     }
 
     pub fn seeded(media: &MediaFile, defaults: RemuxDefaults) -> Self {
+        Self::provisional(&media.path, defaults)
+    }
+
+    pub fn provisional(path: &Path, defaults: RemuxDefaults) -> Self {
         Self {
             container: defaults.container,
-            output_name: OutputNameState::new(&media.path, default_output_stem(&media.path)),
+            output_name: OutputNameState::new(path, default_output_stem(path)),
         }
     }
 

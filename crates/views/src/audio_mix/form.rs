@@ -19,6 +19,7 @@ struct MixerTrackControl {
 pub(super) struct MixerControls {
     session: u64,
     tracks: Vec<MixerTrackControl>,
+    tracks_resolved: bool,
     targets: Vec<(
         gpui::Entity<::ui::text_input::TextInput>,
         gpui::Subscription,
@@ -33,14 +34,12 @@ impl ApolloRoot {
         let Some((session, media, draft)) = self.core.audio_mix_context() else {
             return;
         };
-        if self
-            .mixer_controls
-            .as_ref()
-            .is_none_or(|controls| controls.session != session)
-        {
-            let tracks = AudioMixPresentation::new(media)
-                .tracks
+        if self.mixer_controls.as_ref().is_none_or(|controls| {
+            controls.session != session || controls.tracks_resolved != media.is_some()
+        }) {
+            let tracks = media
                 .into_iter()
+                .flat_map(|media| AudioMixPresentation::new(media).tracks)
                 .map(|presentation| {
                     let id = presentation.stream_index;
                     let label = format!("{} (stream {id}) gain", presentation.title);
@@ -75,48 +74,62 @@ impl ApolloRoot {
                     }
                 })
                 .collect();
-            let targets = TARGET_FIELDS
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(index, field)| {
-                    let value = (field.value)(draft.normalization_targets());
-                    let input = cx.new(|cx| {
-                        TextInput::new_number(value, field.label.to_owned(), field.spec, window, cx)
-                    });
-                    let subscription =
-                        cx.subscribe(&input, move |root, _, change: &Changed, cx| {
-                            if !root.can_navigate() {
-                                return;
-                            }
-                            let Some((id, _, draft)) = root.core.audio_mix_context() else {
-                                return;
-                            };
-                            if id != session || !draft.normalization_enabled() {
-                                return;
-                            }
-                            if let Some(value) = field.spec.parse(&change.0) {
-                                let mut values = TARGET_FIELDS
-                                    .map(|field| (field.value)(draft.normalization_targets()));
-                                values[index] = value;
-                                if root.core.edit_audio_mix(
-                                    session,
-                                    MixerAction::Targets(
-                                        ::media::audio_mix::model::LoudnessTargets::from_tenths(
-                                            values[0], values[1], values[2],
-                                        ),
-                                    ),
-                                ) {
-                                    cx.notify();
-                                }
-                            }
+            let previous_targets = self
+                .mixer_controls
+                .take()
+                .filter(|controls| controls.session == session)
+                .map(|controls| controls.targets);
+            let targets = previous_targets.unwrap_or_else(|| {
+                TARGET_FIELDS
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        let value = (field.value)(draft.normalization_targets());
+                        let input = cx.new(|cx| {
+                            TextInput::new_number(
+                                value,
+                                field.label.to_owned(),
+                                field.spec,
+                                window,
+                                cx,
+                            )
                         });
-                    (input, subscription)
-                })
-                .collect();
+                        let subscription =
+                            cx.subscribe(&input, move |root, _, change: &Changed, cx| {
+                                if !root.can_navigate() {
+                                    return;
+                                }
+                                let Some((id, _, draft)) = root.core.audio_mix_context() else {
+                                    return;
+                                };
+                                if id != session || !draft.normalization_enabled() {
+                                    return;
+                                }
+                                if let Some(value) = field.spec.parse(&change.0) {
+                                    let mut values = TARGET_FIELDS
+                                        .map(|field| (field.value)(draft.normalization_targets()));
+                                    values[index] = value;
+                                    if root.core.edit_audio_mix(
+                                        session,
+                                        MixerAction::Targets(
+                                            ::media::audio_mix::model::LoudnessTargets::from_tenths(
+                                                values[0], values[1], values[2],
+                                            ),
+                                        ),
+                                    ) {
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                        (input, subscription)
+                    })
+                    .collect()
+            });
             self.mixer_controls = Some(MixerControls {
                 session,
                 tracks,
+                tracks_resolved: media.is_some(),
                 targets,
             });
         }
@@ -270,7 +283,14 @@ impl ApolloRoot {
             .min_w_0()
             .child(header)
             .when(rows.is_empty(), |body| {
-                body.child(components::inline_message("No audio tracks.", palette))
+                body.child(components::inline_message(
+                    if controls.tracks_resolved {
+                        "No audio tracks."
+                    } else {
+                        "Audio tracks pending inspection."
+                    },
+                    palette,
+                ))
             })
             .children(rows)
             .child(footer)

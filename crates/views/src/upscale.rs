@@ -86,13 +86,12 @@ pub(super) enum EncodingState {
 
 #[cfg(any(windows, test))]
 pub(super) fn encoding_state(
-    media: &MediaFile,
     draft: &UpscaleDraft,
     capabilities: UpscaleEncoderCapabilities<'_>,
 ) -> EncodingState {
-    match draft.request_for_capabilities(media, capabilities) {
+    match draft.encoder_state(Some(capabilities)) {
         None => EncodingState::Checking,
-        Some(request) => match request.resolve_video_encoder() {
+        Some(result) => match result {
             Ok(encoder) => EncodingState::Ready(encoder),
             Err(error) => EncodingState::Unavailable(error.reason),
         },
@@ -250,7 +249,7 @@ pub(super) fn output_snapshot(
         let feedback = core
             .discovery()
             .upscale_capabilities()
-            .and_then(|capabilities| draft.ready_validation(media, capabilities))
+            .and_then(|capabilities| draft.ready_validation(media?, capabilities))
             .and_then(Result::err)
             .filter(|error| {
                 matches!(
@@ -300,12 +299,9 @@ mod tests {
         let mut source = media(Some(1920), Some(1080));
         let mut draft = UpscaleDraft::new(&source);
         let checking = UpscaleEncoderCapabilities::Checking;
-        assert_eq!(
-            encoding_state(&source, &draft, checking),
-            EncodingState::Checking
-        );
+        assert_eq!(encoding_state(&draft, checking), EncodingState::Checking);
         draft.set_encoder_selection(VideoEncoderSelection::Cpu);
-        assert!(matches!(encoding_state(&source, &draft, checking),
+        assert!(matches!(encoding_state(&draft, checking),
             EncodingState::Ready(encoder) if encoder.quality == EncoderQuality::Cpu(CpuQuality::H264_DEFAULT)));
         let caps = capabilities(
             VideoEncoderCapability::Available,
@@ -315,14 +311,14 @@ mod tests {
         );
         let ready = UpscaleEncoderCapabilities::Ready(&caps);
         draft.set_encoder_selection(VideoEncoderSelection::Auto);
-        assert!(matches!(encoding_state(&source, &draft, ready),
+        assert!(matches!(encoding_state(&draft, ready),
             EncodingState::Ready(encoder) if encoder.backend == VideoEncoderBackend::NvidiaNvenc));
         draft.set_codec(VideoCodec::H265);
-        assert!(matches!(encoding_state(&source, &draft, ready),
+        assert!(matches!(encoding_state(&draft, ready),
             EncodingState::Ready(encoder) if encoder.quality == EncoderQuality::Cpu(CpuQuality::H265_DEFAULT)));
         draft.set_encoder_selection(VideoEncoderSelection::NvidiaNvenc);
         assert_eq!(
-            encoding_state(&source, &draft, ready),
+            encoding_state(&draft, ready),
             EncodingState::Unavailable("driver missing".into())
         );
         draft.set_codec(VideoCodec::H264);
@@ -333,7 +329,7 @@ mod tests {
                 &source,
                 draft.codec(),
                 draft.encoder_selection(),
-                &encoding_state(&source, &draft, checking)
+                &encoding_state(&draft, checking)
             )
             .unwrap()
             .contains("H.265")
@@ -344,7 +340,7 @@ mod tests {
                 &source,
                 draft.codec(),
                 draft.encoder_selection(),
-                &encoding_state(&source, &draft, checking)
+                &encoding_state(&draft, checking)
             )
             .is_none()
         );

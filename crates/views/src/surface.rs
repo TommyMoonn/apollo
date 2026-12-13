@@ -34,7 +34,11 @@ impl SurfaceKey {
                 core.source_error().is_some(),
             ),
             NavigationState::SourceWorkspace { active_operation } => {
-                let content = if core.source_workspace_is_inspecting() {
+                let content = if active_operation != Operation::FrameCapture
+                    && core.source_workspace_can_select_operation()
+                {
+                    WorkspaceContent::Ready
+                } else if core.source_workspace_is_inspecting() {
                     WorkspaceContent::Inspecting
                 } else if core.source_workspace_error().is_some() {
                     WorkspaceContent::Failed

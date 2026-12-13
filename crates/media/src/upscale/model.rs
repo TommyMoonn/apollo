@@ -197,17 +197,28 @@ pub struct UpscaleRequest {
 
 impl UpscaleRequest {
     pub fn resolve_video_encoder(&self) -> Result<ResolvedVideoEncoder, NvencUnavailableError> {
-        let backend = match self.encoder_settings.selection() {
+        self.encoder_settings
+            .resolve(self.codec, &self.nvenc_capability)
+    }
+}
+
+impl UpscaleEncoderSettings {
+    pub fn resolve(
+        &self,
+        codec: VideoCodec,
+        capability: &VideoEncoderCapability,
+    ) -> Result<ResolvedVideoEncoder, NvencUnavailableError> {
+        let backend = match self.selection() {
             VideoEncoderSelection::Cpu => VideoEncoderBackend::Cpu,
             VideoEncoderSelection::Auto => {
-                if self.nvenc_capability == VideoEncoderCapability::Available {
+                if *capability == VideoEncoderCapability::Available {
                     VideoEncoderBackend::NvidiaNvenc
                 } else {
                     VideoEncoderBackend::Cpu
                 }
             }
             VideoEncoderSelection::NvidiaNvenc => {
-                if let Some(reason) = self.nvenc_capability.unavailable_reason() {
+                if let Some(reason) = capability.unavailable_reason() {
                     return Err(NvencUnavailableError {
                         reason: reason.to_owned(),
                     });
@@ -217,11 +228,9 @@ impl UpscaleRequest {
         };
 
         let quality = match backend {
-            VideoEncoderBackend::Cpu => {
-                EncoderQuality::Cpu(self.encoder_settings.cpu_quality(self.codec))
-            }
+            VideoEncoderBackend::Cpu => EncoderQuality::Cpu(self.cpu_quality(codec)),
             VideoEncoderBackend::NvidiaNvenc => {
-                EncoderQuality::NvidiaNvenc(self.encoder_settings.nvenc_quality(self.codec))
+                EncoderQuality::NvidiaNvenc(self.nvenc_quality(codec))
             }
         };
 

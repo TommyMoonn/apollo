@@ -22,14 +22,15 @@ pub enum MixerAction {
 }
 
 impl Application {
-    pub fn audio_mix_context(&self) -> Option<(u64, &MediaFile, &AudioMixDraft)> {
+    pub fn audio_mix_context(&self) -> Option<(u64, Option<&MediaFile>, &AudioMixDraft)> {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::AudioMix,
-            } => {
-                let editor = self.source_workspace_editor()?;
-                Some((editor.session_id, &editor.media, &editor.audio_mix))
-            }
+            } => self.queue.entries.operation_draft(
+                self.source_entry?,
+                |editor| &editor.audio_mix,
+                |drafts| &drafts.audio_mix,
+            ),
             _ => None,
         }
     }
@@ -37,18 +38,17 @@ impl Application {
     pub fn audio_mix_draft_mut(
         &mut self,
         session: u64,
-    ) -> Option<(&MediaFile, &mut AudioMixDraft)> {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.audio_mix_context()?.0 != session
-        {
+    ) -> Option<(Option<&MediaFile>, &mut AudioMixDraft)> {
+        if self.is_closing() || self.audio_mix_context()?.0 != session {
             return None;
         }
         self.operation_action_error = None;
-        let editor = self.source_workspace_editor_mut()?;
-        editor.error = None;
-        editor.error_details_open = false;
-        Some((&editor.media, &mut editor.audio_mix))
+        self.queue_action_error = None;
+        self.queue.entries.operation_draft_mut(
+            self.source_entry?,
+            |editor| (&editor.media, &mut editor.audio_mix),
+            |drafts| &mut drafts.audio_mix,
+        )
     }
 
     /// Readiness is cached on the typed draft; rendering must not invalidate it.
@@ -61,16 +61,29 @@ impl Application {
     }
 
     pub fn edit_audio_mix(&mut self, session: u64, action: MixerAction) -> bool {
+        if matches!(
+            action,
+            MixerAction::Toggle(_)
+                | MixerAction::Gain(_, _)
+                | MixerAction::SelectAll
+                | MixerAction::Clear
+                | MixerAction::ResetGains
+        ) && self.source_workspace_media().is_none()
+        {
+            return false;
+        }
         let Some((media, draft)) = self.audio_mix_draft_mut(session) else {
             return false;
         };
         match action {
-            MixerAction::Toggle(id) => draft.toggle_stream(media, id),
-            MixerAction::Gain(id, gain) => draft.set_track_gain(media, id, gain),
-            MixerAction::SelectAll => {
+            MixerAction::Toggle(id) => media.is_some_and(|media| draft.toggle_stream(media, id)),
+            MixerAction::Gain(id, gain) => {
+                media.is_some_and(|media| draft.set_track_gain(media, id, gain))
+            }
+            MixerAction::SelectAll => media.is_some_and(|media| {
                 draft.select_all(media);
                 true
-            }
+            }),
             MixerAction::Clear => {
                 draft.clear();
                 true
@@ -87,7 +100,7 @@ impl Application {
                 true
             }
             MixerAction::Container(container) => {
-                draft.set_container(media, container);
+                draft.set_container(container);
                 true
             }
             MixerAction::ResetGains => {
@@ -227,7 +240,7 @@ mod tests {
         assert_eq!(draft.track_gain(other), Some(TrackGain::ZERO));
         assert!(
             draft
-                .request(media)
+                .request(media.unwrap())
                 .selected_tracks
                 .iter()
                 .any(|track| track.stream_index == id && track.gain == gain)

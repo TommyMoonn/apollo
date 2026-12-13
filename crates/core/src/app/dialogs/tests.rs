@@ -42,7 +42,7 @@ fn audio_mix_and_remux_save_requests_follow_container() {
         OutputFormat::Mp4,
         "recording-mixed.mp4",
     );
-    mix.set_container(&media, OutputContainer::Mkv);
+    mix.set_container(OutputContainer::Mkv);
     assert_request(
         OutputDraft::AudioMix(&mix),
         mix_target,

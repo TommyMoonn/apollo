@@ -9,6 +9,27 @@ use ::media::{
     upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities},
 };
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct ProvisionalDrafts {
+    pub(crate) audio_mix: AudioMixDraft,
+    pub(crate) audio_extract: AudioExtractDraft,
+    pub(crate) remux: RemuxDraft,
+    pub(crate) upscale: UpscaleDraft,
+    pub(crate) operation_changed: bool,
+}
+
+impl ProvisionalDrafts {
+    pub(crate) fn new(path: &std::path::Path, defaults: OperationDefaults) -> Self {
+        Self {
+            audio_mix: AudioMixDraft::provisional(path, defaults.audio_mix),
+            audio_extract: AudioExtractDraft::provisional(path, defaults.audio_extract),
+            remux: RemuxDraft::provisional(path, defaults.remux),
+            upscale: UpscaleDraft::provisional(path, defaults.upscale),
+            operation_changed: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationEditorState {
     pub session_id: u64,
@@ -66,13 +87,38 @@ impl OperationEditorState {
         active_operation: Operation,
         defaults: OperationDefaults,
     ) -> Self {
+        let drafts = ProvisionalDrafts::new(&media.path, defaults);
+        Self::from_provisional(
+            session_id,
+            source_identity,
+            media,
+            active_operation,
+            defaults,
+            drafts,
+        )
+    }
+
+    pub(crate) fn from_provisional(
+        session_id: u64,
+        source_identity: Option<SourceIdentity>,
+        media: MediaFile,
+        active_operation: Operation,
+        defaults: OperationDefaults,
+        mut drafts: ProvisionalDrafts,
+    ) -> Self {
+        drafts
+            .audio_mix
+            .resolve_metadata(&media, defaults.audio_mix);
+        let _ = drafts.audio_mix.validation(&media);
+        drafts.audio_extract.resolve_metadata(&media);
+        drafts.upscale.resolve_metadata(&media);
         Self {
             session_id,
             active_operation,
-            audio_mix: AudioMixDraft::seeded(&media, defaults.audio_mix),
-            upscale: UpscaleDraft::seeded(&media, defaults.upscale),
-            remux: RemuxDraft::seeded(&media, defaults.remux),
-            audio_extract: AudioExtractDraft::seeded(&media, defaults.audio_extract),
+            audio_mix: drafts.audio_mix,
+            upscale: drafts.upscale,
+            remux: drafts.remux,
+            audio_extract: drafts.audio_extract,
             frame_capture: FrameCaptureEditorState::seeded(
                 session_id,
                 source_identity,

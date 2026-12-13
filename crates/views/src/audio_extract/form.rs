@@ -14,6 +14,17 @@ impl ApolloRoot {
         };
         let enabled = self.operation_editing_enabled() && !self.output_composing(session, cx);
         let selected = draft.selected_stream_index();
+        let Some(media) = media else {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(ui_px(::ui::design::density_metrics().row_gap))
+                .child(components::section_header("Audio track", []))
+                .child(components::inline_message(
+                    "Audio tracks pending inspection.",
+                    palette,
+                ));
+        };
         let presentation = AudioExtractPresentation::new(media);
         div()
             .flex()
@@ -37,7 +48,8 @@ impl ApolloRoot {
                             if !root.can_navigate() || root.output_composing(session, cx) {
                                 return;
                             }
-                            if let Some((media, draft)) = root.core.audio_extract_draft_mut(session)
+                            if let Some((Some(media), draft)) =
+                                root.core.audio_extract_draft_mut(session)
                                 && draft.select_stream(media, id)
                             {
                                 cx.notify();

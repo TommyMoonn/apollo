@@ -23,22 +23,29 @@ impl AudioExtractDraft {
     }
 
     pub fn seeded(media: &MediaFile, defaults: AudioExtractDefaults) -> Self {
-        let selected_stream_index = media
+        let mut state = Self::provisional(&media.path, defaults);
+        state.resolve_metadata(media);
+        state
+    }
+
+    pub fn provisional(path: &Path, defaults: AudioExtractDefaults) -> Self {
+        Self {
+            selected_stream_index: None,
+            format: defaults.format,
+            output_name: OutputNameState::new(path, default_output_stem(path, 0, None)),
+        }
+    }
+
+    pub fn resolve_metadata(&mut self, media: &MediaFile) {
+        self.selected_stream_index = media
             .audio_streams
             .first()
             .map(|stream| stream.stream_index);
-        Self {
-            selected_stream_index,
-            format: defaults.format,
-            output_name: OutputNameState::new(
-                &media.path,
-                default_output_stem(
-                    &media.path,
-                    media.audio_streams.len(),
-                    selected_stream_index,
-                ),
-            ),
-        }
+        self.output_name.set_generated_stem(default_output_stem(
+            &media.path,
+            media.audio_streams.len(),
+            self.selected_stream_index,
+        ));
     }
 
     pub fn from_request(media: &MediaFile, request: &AudioExtractRequest) -> Self {

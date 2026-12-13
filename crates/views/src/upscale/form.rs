@@ -70,7 +70,7 @@ impl ApolloRoot {
                 PRESET_TARGETS.into_iter().chain([custom]).map(|choice| {
                     let label = target_label(choice);
                     let mut button = Button::new(label, label, Tone::Standard);
-                    if enabled {
+                    if enabled && (!choice.is_custom() || media.is_some()) {
                         let action = Box::new(cx.listener(move |root, _, _, cx| {
                             if root.can_navigate()
                                 && root.core.select_upscale_target(session, choice)
@@ -89,7 +89,23 @@ impl ApolloRoot {
                     if choice.is_custom() {
                         button
                     } else {
-                        let (values, error) = sizing_preview(media, choice, None);
+                        let (values, error) = media.map_or_else(
+                            || {
+                                (
+                                    [
+                                        "Pending".into(),
+                                        format!(
+                                            "{} × {}",
+                                            choice.boundary().0,
+                                            choice.boundary().1
+                                        ),
+                                        "Pending".into(),
+                                    ],
+                                    None,
+                                )
+                            },
+                            |media| sizing_preview(media, choice, None),
+                        );
                         let mut detail = format!("Target boundary: {}", values[1]);
                         if let Some(error) = error {
                             detail.push_str(". ");
@@ -169,7 +185,11 @@ impl ApolloRoot {
                             .map(|(index, label)| {
                                 let input = controls.inputs[index].clone();
                                 input.update(cx, |field, _| {
-                                    field.sync(&controls.values[index], enabled, palette)
+                                    field.sync(
+                                        &controls.values[index],
+                                        enabled && media.is_some(),
+                                        palette,
+                                    )
                                 });
                                 div()
                                     .flex()
@@ -183,7 +203,19 @@ impl ApolloRoot {
                     ),
             );
         }
-        let ([source, boundary, output], message) = sizing_preview(media, target, text_error);
+        let ([source, boundary, output], message) = media.map_or_else(
+            || {
+                (
+                    [
+                        "Pending inspection".into(),
+                        "Pending inspection".into(),
+                        "Pending inspection".into(),
+                    ],
+                    None,
+                )
+            },
+            |media| sizing_preview(media, target, text_error),
+        );
         let (encoding, ready) = self.upscale_encoding(palette, window, cx, message.is_none());
         let body = body
             .child(
@@ -242,9 +274,11 @@ impl ApolloRoot {
         let Some((session, media, draft)) = self.core.upscale_context() else {
             return (div(), false);
         };
-        let Some(capabilities) = self.core.discovery().upscale_capabilities() else {
-            return (div(), false);
-        };
+        let capabilities = self
+            .core
+            .discovery()
+            .upscale_capabilities()
+            .unwrap_or(::media::upscale::draft::UpscaleEncoderCapabilities::Checking);
         const CODECS: [VideoCodec; 2] = [VideoCodec::H264, VideoCodec::H265];
         const ENCODERS: [VideoEncoderSelection; 3] = [
             VideoEncoderSelection::Auto,
@@ -253,12 +287,15 @@ impl ApolloRoot {
         ];
         let codec = draft.codec();
         let selection = draft.encoder_selection();
-        let domain_ready = configuration_ready(media, draft, capabilities, sizing_valid);
-        let state = encoding_state(media, draft, capabilities);
-        let format_error = encoding_format_error(media, codec, selection, &state);
+        let domain_ready = media
+            .is_some_and(|media| configuration_ready(media, draft, capabilities, sizing_valid));
+        let state = encoding_state(draft, capabilities);
+        let format_error =
+            media.and_then(|media| encoding_format_error(media, codec, selection, &state));
         let enabled = self.operation_editing_enabled();
 
-        let recommendation = recommended_encoder(media, codec, capabilities);
+        let recommendation =
+            media.and_then(|media| recommended_encoder(media, codec, capabilities));
         let codec_index = usize::from(codec == VideoCodec::H265);
         let encoder_index = match selection {
             VideoEncoderSelection::Auto => 0,
@@ -409,7 +446,11 @@ impl ApolloRoot {
                 TextRole::Secondary
                     .apply(div())
                     .text_color(rgba(palette.secondary()))
-                    .child("Unavailable"),
+                    .child(if matches!(state, EncodingState::Checking) {
+                        "Pending encoder discovery"
+                    } else {
+                        "Unavailable"
+                    }),
             );
         }
         let encoder_label = div()
@@ -479,7 +520,7 @@ impl ApolloRoot {
         let Some((id, media, draft)) = self.core.upscale_context() else {
             return false;
         };
-        if id != session {
+        if id != session || media.is_none() {
             return false;
         }
         if draft.target().is_custom()
@@ -498,9 +539,7 @@ impl ApolloRoot {
         let Some(capabilities) = self.core.discovery().upscale_capabilities() else {
             return false;
         };
-        let encoder = draft
-            .request_for_capabilities(media, capabilities)
-            .and_then(|request| request.resolve_video_encoder().ok());
+        let encoder = draft.encoder_state(Some(capabilities)).and_then(Result::ok);
         let Some(encoder) = encoder else {
             return false;
         };

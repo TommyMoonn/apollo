@@ -42,28 +42,42 @@ impl AudioMixDraft {
     }
 
     fn with_defaults(media: &MediaFile, defaults: AudioMixDefaults) -> Self {
+        let mut state = Self::provisional(&media.path, defaults);
+        state.resolve_metadata(media, defaults);
+        state
+    }
+
+    pub fn provisional(path: &Path, defaults: AudioMixDefaults) -> Self {
         Self {
-            selected_streams: media
-                .audio_streams
-                .iter()
-                .take(if defaults.track_policy == TrackPolicy::First {
-                    1
-                } else {
-                    media.audio_streams.len()
-                })
-                .map(|stream| stream.stream_index)
-                .collect(),
-            track_gains: media
-                .audio_streams
-                .iter()
-                .map(|stream| (stream.stream_index, defaults.gain))
-                .collect(),
+            selected_streams: BTreeSet::new(),
+            track_gains: BTreeMap::new(),
             normalization_enabled: defaults.normalization_enabled,
             normalization_targets: defaults.targets,
             container: defaults.container,
-            output_name: OutputNameState::new(&media.path, default_output_stem(&media.path)),
+            output_name: OutputNameState::new(path, default_output_stem(path)),
             ready_validation: AudioMixReadyValidationCache::default(),
         }
+    }
+
+    pub fn resolve_metadata(&mut self, media: &MediaFile, defaults: AudioMixDefaults) {
+        self.selected_streams = media
+            .audio_streams
+            .iter()
+            .take(if defaults.track_policy == TrackPolicy::First {
+                1
+            } else {
+                media.audio_streams.len()
+            })
+            .map(|stream| stream.stream_index)
+            .collect();
+        self.track_gains = media
+            .audio_streams
+            .iter()
+            .map(|stream| (stream.stream_index, defaults.gain))
+            .collect();
+        self.output_name
+            .set_generated_stem(default_output_stem(&media.path));
+        self.invalidate_ready_validation();
     }
 
     pub fn from_request(media: &MediaFile, request: &AudioMixRequest) -> Self {
@@ -274,14 +288,12 @@ impl AudioMixDraft {
     }
 
     /// Change container while preserving a deliberately customized output path.
-    pub fn set_container(&mut self, media: &MediaFile, container: OutputContainer) {
+    pub fn set_container(&mut self, container: OutputContainer) {
         if self.container == container {
             return;
         }
 
         self.container = container;
-        self.output_name
-            .set_generated_stem(default_output_stem(&media.path));
         self.invalidate_ready_validation();
     }
 
@@ -504,7 +516,7 @@ mod tests {
     fn ready_validation_ignores_destination_filesystem_state() {
         let media = media();
         let mut state = AudioMixDraft::new(&media);
-        state.set_container(&media, OutputContainer::Mkv);
+        state.set_container(OutputContainer::Mkv);
 
         state.set_custom_output_path(media.path.clone());
         assert!(state.validation(&media).is_ok());
@@ -520,7 +532,7 @@ mod tests {
         let media = media();
         let mut state = AudioMixDraft::new(&media);
 
-        state.set_container(&media, OutputContainer::Mkv);
+        state.set_container(OutputContainer::Mkv);
 
         assert_eq!(state.container(), OutputContainer::Mkv);
         assert_eq!(
@@ -534,9 +546,9 @@ mod tests {
     fn mp4_selection_restores_generated_mp4_extension() {
         let media = media();
         let mut state = AudioMixDraft::new(&media);
-        state.set_container(&media, OutputContainer::Mkv);
+        state.set_container(OutputContainer::Mkv);
 
-        state.set_container(&media, OutputContainer::Mp4);
+        state.set_container(OutputContainer::Mp4);
 
         assert_eq!(state.container(), OutputContainer::Mp4);
         assert_eq!(
@@ -573,7 +585,7 @@ mod tests {
             PathBuf::from("exports/renamed mix.mp4")
         );
 
-        state.set_container(&media, OutputContainer::Mkv);
+        state.set_container(OutputContainer::Mkv);
 
         assert_eq!(
             state.output_path(),
@@ -600,7 +612,7 @@ mod tests {
             PathBuf::from("captures/final mix 日本語.mp4")
         );
 
-        state.set_container(&media, OutputContainer::Mkv);
+        state.set_container(OutputContainer::Mkv);
         assert_eq!(
             state.output_path(),
             PathBuf::from("captures/final mix 日本語.mkv")
@@ -774,7 +786,7 @@ mod tests {
         let mut state = AudioMixDraft::new(&media);
         state.toggle_stream(&media, 4);
         assert!(state.set_track_gain(&media, 1, TrackGain::from_tenths_db(-55)));
-        state.set_container(&media, OutputContainer::Mkv);
+        state.set_container(OutputContainer::Mkv);
         state.set_output_filename_stem(OsString::from("custom mix"));
         let unrelated_before = (
             state.selected_streams.clone(),

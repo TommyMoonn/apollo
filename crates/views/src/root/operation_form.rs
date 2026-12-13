@@ -173,7 +173,8 @@ impl ApolloRoot {
                 div(),
             );
         };
-        let valid = feedback.is_none() && upscale_ready;
+        let valid =
+            self.core.source_workspace_media().is_some() && feedback.is_none() && upscale_ready;
         let extract_extensions = crate::audio_extract::FORMATS
             .map(::media::audio_extract::model::AudioExtractFormat::extension);
         let remux_extensions =
@@ -188,7 +189,8 @@ impl ApolloRoot {
             Operation::VideoUpscale => &["mp4"],
         };
         let extension = extensions[format_index];
-        let enabled = self.operation_editing_enabled() && self.core.discovery().ready().is_some();
+        let enabled = self.operation_editing_enabled()
+            && (operation != Operation::FrameCapture || self.core.discovery().ready().is_some());
         if self
             .operation_ui
             .output_controls
@@ -247,7 +249,12 @@ impl ApolloRoot {
             .input
             .clone();
         input.update(cx, |input, _| {
-            input.sync(&stem, enabled && editable_name, palette)
+            // Preserve an in-progress composition if metadata changes the generated name.
+            if input.composing() && enabled && editable_name {
+                input.sync_settled_text(&stem, true, palette, window);
+            } else {
+                input.sync(&stem, enabled && editable_name, palette);
+            }
         });
         let composing = input.read(cx).composing();
         let actions_enabled = enabled && !composing;
@@ -347,6 +354,16 @@ impl ApolloRoot {
                 }
                 .render(palette, window),
             )
+            .children(self.core.source_workspace_error().map(|error| {
+                components::inline_message(
+                    format!("Could not inspect file: {error}. Reopen the source to retry."),
+                    palette,
+                )
+            }))
+            .children(
+                (self.core.discovery().ready().is_none() && operation != Operation::FrameCapture)
+                    .then(|| self.discovery_notice(palette, window, cx)),
+            )
             .children((!editable_name).then(|| {
                 components::inline_message(
                     "This filename cannot be represented as text. Use Browse to choose a new name.",
@@ -414,11 +431,9 @@ impl ApolloRoot {
                 ));
             }
             let start = start.render(palette, window);
-            let tooltip = if !ready {
-                Some("Complete the operation settings before processing.".to_owned())
-            } else {
-                blocker
-            };
+            let tooltip = blocker.or_else(|| {
+                (!ready).then(|| "Complete the operation settings before processing.".to_owned())
+            });
             actions.push(if let Some(tooltip) = tooltip {
                 components::with_tooltip(start, tooltip, palette)
             } else {

@@ -141,20 +141,22 @@ pub(super) fn output_snapshot(
     core: &app_core::app::Application,
 ) -> Option<crate::output::OutputSnapshot> {
     core.audio_extract_context().map(|(session, media, draft)| {
-        let feedback = draft.validation(media).err().map(|error| {
-            ready_feedback(&error)
-                .map(str::to_owned)
-                .unwrap_or_else(|| match error {
-                    ::media::audio_extract::draft::AudioExtractReadyError::Request(error) => {
-                        error.to_string()
-                    }
-                    ::media::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => {
-                        NO_AUDIO_FEEDBACK.to_owned()
-                    }
-                    ::media::audio_extract::draft::AudioExtractReadyError::TrackRequired => {
-                        "Select one audio track.".to_owned()
-                    }
-                })
+        let feedback = media.and_then(|media| {
+            draft.validation(media).err().map(|error| {
+                ready_feedback(&error)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| match error {
+                        ::media::audio_extract::draft::AudioExtractReadyError::Request(error) => {
+                            error.to_string()
+                        }
+                        ::media::audio_extract::draft::AudioExtractReadyError::NoAudioStreams => {
+                            NO_AUDIO_FEEDBACK.to_owned()
+                        }
+                        ::media::audio_extract::draft::AudioExtractReadyError::TrackRequired => {
+                            "Select one audio track.".to_owned()
+                        }
+                    })
+            })
         });
         let format = format_index(draft.format());
         (

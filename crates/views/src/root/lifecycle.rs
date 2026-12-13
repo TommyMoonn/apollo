@@ -187,6 +187,59 @@ impl ApolloRoot {
         }
     }
 
+    pub(super) fn discovery_notice(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        match self.core.discovery().state() {
+            MediaToolsState::Ready(_) => div(),
+            MediaToolsState::Discovering => {
+                components::inline_message("Discovering media tools", palette)
+            }
+            MediaToolsState::Unavailable(error) => {
+                let error = ::media::media::error::MediaError::from_tools_error(error);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(::ui::design::ui_px(::ui::design::METRICS.tight))
+                    .child(components::inline_message(
+                        format!(
+                            "{} {}",
+                            error.message(),
+                            error.guidance().unwrap_or_default()
+                        ),
+                        palette,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_start()
+                            .child(self.discovery_retry_button(window, cx, palette)),
+                    )
+            }
+        }
+    }
+
+    fn discovery_retry_button(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+        palette: Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut retry = Button::new("retry-tools", "Retry", Tone::Standard);
+        if self.lifecycle.exit == ExitState::Open && !self.core.discovery().is_pending() {
+            retry.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                if root.retry_discovery() {
+                    window.focus(&root.focus, cx);
+                    cx.notify();
+                }
+            })));
+        }
+        retry.render(palette, window).track_focus(&self.retry_focus)
+    }
+
     pub(super) fn discovery_view(
         &self,
         palette: Palette,
@@ -199,16 +252,6 @@ impl ApolloRoot {
                 components::centered_spinner("discover-tools", "Discovering media tools", palette)
             }
             MediaToolsState::Unavailable(error) => {
-                let mut retry = Button::new("retry-tools", "Retry", Tone::Standard);
-                if self.lifecycle.exit == ExitState::Open && !self.core.discovery().is_pending() {
-                    retry.state =
-                        ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
-                            if root.retry_discovery() {
-                                window.focus(&root.focus, cx);
-                                cx.notify();
-                            }
-                        })));
-                }
                 let error = ::media::media::error::MediaError::from_tools_error(error);
                 components::centered_state(
                     components::StateIcon::Error,
@@ -218,7 +261,7 @@ impl ApolloRoot {
                         error.message(),
                         error.guidance().unwrap_or_default()
                     ),
-                    Some(retry.render(palette, window).track_focus(&self.retry_focus)),
+                    Some(self.discovery_retry_button(window, cx, palette)),
                     palette,
                 )
             }

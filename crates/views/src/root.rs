@@ -233,7 +233,7 @@ impl Render for ApolloRoot {
                 let selector = components::selector(Operation::ALL.map(|operation| {
                     let mut button =
                         Button::new(operation.label(), operation.label(), Tone::Standard);
-                    if self.core.source_workspace_is_editable() {
+                    if self.core.source_workspace_can_select_operation() {
                         let select = self.shortcut_click(
                             Command::for_operation(operation),
                             cx,
@@ -306,7 +306,13 @@ impl Render for ApolloRoot {
                     )
                 };
                 let header = shell::header(identity, Some(selector), palette);
-                if self.core.source_workspace_is_inspecting() {
+                if active_operation != Operation::FrameCapture
+                    && self.core.source_workspace_can_select_operation()
+                {
+                    let (body, actions) =
+                        self.operation_form(active_operation, palette, window, cx);
+                    (header, body, actions)
+                } else if self.core.source_workspace_is_inspecting() {
                     (
                         header,
                         if self.core.discovery().ready().is_none() {

@@ -6,27 +6,33 @@ use ::media::{
 };
 
 impl Application {
-    pub fn remux_context(&self) -> Option<(u64, &MediaFile, &RemuxDraft)> {
+    pub fn remux_context(&self) -> Option<(u64, Option<&MediaFile>, &RemuxDraft)> {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::Remux,
-            } => {
-                let editor = self.source_workspace_editor()?;
-                Some((editor.session_id, &editor.media, &editor.remux))
-            }
+            } => self.queue.entries.operation_draft(
+                self.source_entry?,
+                |editor| &editor.remux,
+                |drafts| &drafts.remux,
+            ),
             _ => None,
         }
     }
 
     pub fn remux_draft_mut(&mut self, session: u64) -> Option<&mut RemuxDraft> {
-        if self.is_closing()
-            || self.remux_context()?.0 != session
-            || self.source_workspace_is_inspecting()
-        {
+        if self.is_closing() || self.remux_context()?.0 != session {
             return None;
         }
         self.operation_action_error = None;
-        Some(&mut self.source_workspace_editor_mut()?.remux)
+        self.queue_action_error = None;
+        self.queue
+            .entries
+            .operation_draft_mut(
+                self.source_entry?,
+                |editor| (&editor.media, &mut editor.remux),
+                |drafts| &mut drafts.remux,
+            )
+            .map(|(_, draft)| draft)
     }
 
     pub(crate) fn settle_source_remux_output(

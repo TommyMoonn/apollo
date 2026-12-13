@@ -439,7 +439,12 @@ impl QueueInspectionSession {
                             entry,
                             source_identity,
                         }) => {
-                            if entries.merge_inspection(active.id, entry, &source_identity) {
+                            if entries.merge_inspection(
+                                active.id,
+                                entry,
+                                &source_identity,
+                                output_directory,
+                            ) {
                                 changed = true;
                             } else if entries.is_inspecting(active.id)
                                 && let Some(path) = entries.path(active.id)
@@ -599,6 +604,7 @@ impl QueueWorkflow {
                     operation: self.entries.operation(id)?,
                     status: "Cancelled".into(),
                     editable: false,
+                    duplicable: false,
                 })
             })
             .collect()
@@ -663,7 +669,8 @@ impl QueueWorkflow {
                         .into_owned(),
                     operation: self.entries.operation(*id)?,
                     status,
-                    editable: self.entries.is_editable(*id),
+                    editable: self.entries.can_edit(*id),
+                    duplicable: self.entries.is_editable(*id),
                 })
             })
             .collect()

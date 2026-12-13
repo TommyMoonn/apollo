@@ -159,14 +159,10 @@ impl Application {
         let Some(origin) = self.queue_origin() else {
             return false;
         };
-        if self.is_closing() || !self.queue.entry_is_editable(id) {
+        if self.is_closing() || !self.queue.entries.can_edit(id) {
             return false;
         }
-        let Some(operation) = self
-            .queue
-            .entry_editor(id)
-            .map(|editor| editor.active_operation)
-        else {
+        let Some(operation) = self.queue.entries.operation(id) else {
             return false;
         };
         self.source_entry_stack
@@ -253,16 +249,14 @@ impl Application {
         };
         if self.is_closing()
             || previous == operation
-            || self.source_workspace_media().is_none()
-            || !self.source_workspace_is_editable()
+            || !self.source_workspace_can_select_operation()
         {
             return false;
         }
-        if let Some(id) = self.source_entry {
-            let Some(editor) = self.queue.entry_editor_mut(id) else {
-                return false;
-            };
-            editor.active_operation = operation;
+        if let Some(id) = self.source_entry
+            && !self.queue.entries.select_operation(id, operation)
+        {
+            return false;
         }
 
         self.queue_action_error = None;

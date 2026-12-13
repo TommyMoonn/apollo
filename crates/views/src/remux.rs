@@ -156,9 +156,11 @@ pub(super) fn output_snapshot(
     core: &app_core::app::Application,
 ) -> Option<crate::output::OutputSnapshot> {
     core.remux_context().map(|(session, media, draft)| {
-        let feedback = draft.validation(media).err().map(|error| {
-            remux_ready_feedback(&error, &RemuxPresentation::new(media))
-                .unwrap_or_else(|| error.to_string())
+        let feedback = media.and_then(|media| {
+            draft.validation(media).err().map(|error| {
+                remux_ready_feedback(&error, &RemuxPresentation::new(media))
+                    .unwrap_or_else(|| error.to_string())
+            })
         });
         (
             session,

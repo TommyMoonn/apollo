@@ -35,6 +35,12 @@ impl UpscaleDraft {
     }
 
     pub fn seeded(media: &MediaFile, defaults: UpscaleDefaults) -> Self {
+        let mut state = Self::provisional(&media.path, defaults);
+        state.resolve_metadata(media);
+        state
+    }
+
+    pub fn provisional(path: &std::path::Path, defaults: UpscaleDefaults) -> Self {
         let target = defaults.target;
         Self {
             target,
@@ -42,11 +48,9 @@ impl UpscaleDraft {
             codec: defaults.codec,
             encoder_settings: defaults.encoder_settings,
             output_name: OutputNameState::new(
-                &media.path,
-                generated_output_stem(media, target).unwrap_or_else(|| {
-                    // Invalid or not-yet-known source dimensions are still reviewed by validation.
-                    let mut stem = media
-                        .path
+                path,
+                generated_output_stem(path, None, target).unwrap_or_else(|| {
+                    let mut stem = path
                         .file_stem()
                         .unwrap_or(OsStr::new("output"))
                         .to_os_string();
@@ -54,6 +58,24 @@ impl UpscaleDraft {
                     stem
                 }),
             ),
+        }
+    }
+
+    pub fn resolve_metadata(&mut self, media: &MediaFile) {
+        self.refresh_generated_output_stem(media);
+    }
+
+    pub fn set_provisional_target(&mut self, path: &std::path::Path, target: UpscaleTarget) {
+        self.target = target;
+        if let UpscaleTarget::Custom {
+            max_width,
+            max_height,
+        } = target
+        {
+            self.custom_boundary = Some((max_width, max_height));
+        }
+        if let Some(stem) = generated_output_stem(path, None, target) {
+            self.output_name.set_generated_stem(stem);
         }
     }
 
@@ -231,6 +253,13 @@ impl UpscaleDraft {
         media: &MediaFile,
         capabilities: UpscaleEncoderCapabilities<'_>,
     ) -> Option<UpscaleRequest> {
+        Some(self.request_with_nvenc_capability(media, self.encoder_capability(capabilities)?))
+    }
+
+    fn encoder_capability(
+        &self,
+        capabilities: UpscaleEncoderCapabilities<'_>,
+    ) -> Option<VideoEncoderCapability> {
         let capability = match capabilities {
             UpscaleEncoderCapabilities::Checking
                 if self.encoder_selection() != VideoEncoderSelection::Cpu =>
@@ -242,7 +271,16 @@ impl UpscaleDraft {
                 capability_for_codec(capabilities, self.codec).clone()
             }
         };
-        Some(self.request_with_nvenc_capability(media, capability))
+        Some(capability)
+    }
+    pub fn encoder_state(
+        &self,
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> Option<Result<super::model::ResolvedVideoEncoder, super::model::NvencUnavailableError>>
+    {
+        let capability =
+            self.encoder_capability(capabilities.unwrap_or(UpscaleEncoderCapabilities::Checking))?;
+        Some(self.encoder_settings.resolve(self.codec, &capability))
     }
 
     pub fn validated_request(
@@ -275,7 +313,9 @@ impl UpscaleDraft {
     }
 
     fn refresh_generated_output_stem(&mut self, media: &MediaFile) {
-        if let Some(stem) = generated_output_stem(media, self.target) {
+        if let Some(stem) =
+            generated_output_stem(&media.path, source_dimensions(media), self.target)
+        {
             self.output_name.set_generated_stem(stem);
         }
     }
@@ -295,9 +335,12 @@ pub fn source_dimensions(media: &MediaFile) -> Option<(u32, u32)> {
     }
 }
 
-fn generated_output_stem(media: &MediaFile, target: UpscaleTarget) -> Option<OsString> {
-    let stem = media
-        .path
+fn generated_output_stem(
+    path: &std::path::Path,
+    dimensions: Option<(u32, u32)>,
+    target: UpscaleTarget,
+) -> Option<OsString> {
+    let stem = path
         .file_stem()
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| OsStr::new("output"));
@@ -309,7 +352,7 @@ fn generated_output_stem(media: &MediaFile, target: UpscaleTarget) -> Option<OsS
         UpscaleTarget::Uhd4k => output_stem.push("4k"),
         UpscaleTarget::Uhd8k => output_stem.push("8k"),
         UpscaleTarget::Custom { .. } => {
-            let (source_width, source_height) = source_dimensions(media)?;
+            let (source_width, source_height) = dimensions?;
             let dimensions =
                 calculate_output_dimensions(source_width, source_height, target).ok()?;
             output_stem.push(format!("{}x{}", dimensions.width, dimensions.height));

@@ -1067,9 +1067,8 @@ mod view {
                                                 WaitingAction::Later => {
                                                     index + 1 < pending_entries.len()
                                                 }
-                                                WaitingAction::Edit | WaitingAction::Duplicate => {
-                                                    entry.editable
-                                                }
+                                                WaitingAction::Edit => entry.editable,
+                                                WaitingAction::Duplicate => entry.duplicable,
                                                 WaitingAction::Remove => true,
                                             };
                                             let focus = if allowed {

@@ -1,5 +1,6 @@
 //! Pre-admission entries, separate from executable scheduler requests.
 use super::{Operation, OperationEditorState, QueueWorkflow};
+use crate::app::editor::ProvisionalDrafts;
 use crate::{
     queue::{BatchEnqueueError, JobId, MediaQueue, QueuedOperation},
     settings::operations::OperationDefaults,
@@ -42,6 +43,7 @@ pub struct PendingEntryRow {
     pub operation: Operation,
     pub status: String,
     pub editable: bool,
+    pub duplicable: bool,
 }
 
 struct QueueEntry {
@@ -50,6 +52,7 @@ struct QueueEntry {
     identity: Option<SourceIdentity>,
     readiness_check: Option<ReadinessCheck>,
     state: EntryState,
+    provisional: Option<Box<ProvisionalDrafts>>,
 }
 
 enum EntryState {
@@ -120,6 +123,7 @@ impl QueueEntries {
         self.revise_admission();
         self.entries.push(QueueEntry {
             id,
+            provisional: Some(Box::new(ProvisionalDrafts::new(&path, seed.defaults))),
             path,
             identity: None,
             readiness_check: None,
@@ -199,6 +203,7 @@ impl QueueEntries {
         id: QueueEntryId,
         retained: u64,
         identity: &SourceIdentity,
+        output_directory: Option<PathBuf>,
     ) -> bool {
         if !self.is_inspecting(id) {
             return false;
@@ -219,6 +224,32 @@ impl QueueEntries {
         else {
             return false;
         };
+        // An explicitly edited provisional draft is a separate intent. Reuse
+        // the verified media, not the other entry's settings or session.
+        if self.entry(id).is_some_and(|entry| {
+            let EntryState::Inspecting(seed) = &entry.state else {
+                return false;
+            };
+            entry
+                .provisional
+                .as_deref()
+                .is_some_and(|drafts| *drafts != ProvisionalDrafts::new(&entry.path, seed.defaults))
+        }) {
+            let mut media = self
+                .editor(existing)
+                .expect("retained draft exists")
+                .media
+                .clone();
+            media.path = self.path(id).expect("provisional exists").to_path_buf();
+            return self.settle_with_output(
+                id,
+                Ok(BatchInspectedMedia {
+                    media,
+                    source_identity: identity.clone(),
+                }),
+                output_directory,
+            );
+        }
         // If a later import established the draft first, retain that editor but
         // keep the earliest occurrence's queue position. An older established
         // draft is never reordered by a later reimport.
@@ -260,6 +291,7 @@ impl QueueEntries {
             .ok_or("Queue entry identifiers are exhausted.")?;
         let entry = QueueEntry {
             id,
+            provisional: None,
             path: editor.media.path.clone(),
             identity: Some(identity),
             readiness_check: None,
@@ -331,6 +363,78 @@ impl QueueEntries {
             .is_some_and(|entry| matches!(&entry.state, EntryState::Draft { admitted: None, .. }))
     }
 
+    pub(crate) fn can_edit(&self, id: QueueEntryId) -> bool {
+        self.is_editable(id)
+            || self
+                .entry(id)
+                .is_some_and(|entry| entry.provisional.is_some())
+    }
+
+    pub(crate) fn select_operation(&mut self, id: QueueEntryId, operation: Operation) -> bool {
+        if let Some(editor) = self.editor_mut(id) {
+            editor.active_operation = operation;
+            return true;
+        }
+        let Some(entry) = self.entry_mut(id) else {
+            return false;
+        };
+        match &mut entry.state {
+            EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => {
+                seed.operation = operation;
+                if let Some(drafts) = &mut entry.provisional {
+                    drafts.operation_changed = true;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    /// The same session owns the typed draft before and after inspection.
+    pub(crate) fn operation_draft<T>(
+        &self,
+        id: QueueEntryId,
+        ready: impl FnOnce(&OperationEditorState) -> &T,
+        pending: impl FnOnce(&ProvisionalDrafts) -> &T,
+    ) -> Option<(u64, Option<&MediaFile>, &T)> {
+        let entry = self.entry(id)?;
+        match &entry.state {
+            EntryState::Draft { editor, .. } => {
+                Some((editor.session_id, Some(&editor.media), ready(editor)))
+            }
+            EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => {
+                Some((seed.session_id, None, pending(entry.provisional.as_ref()?)))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn operation_draft_mut<T>(
+        &mut self,
+        id: QueueEntryId,
+        ready: impl FnOnce(&mut OperationEditorState) -> (&MediaFile, &mut T),
+        pending: impl FnOnce(&mut ProvisionalDrafts) -> &mut T,
+    ) -> Option<(Option<&MediaFile>, &mut T)> {
+        self.revise_pending_draft(id);
+        let entry = self.entry_mut(id)?;
+        match &mut entry.state {
+            EntryState::Draft {
+                editor,
+                admitted: None,
+            } => {
+                editor.error = None;
+                editor.error_details_open = false;
+                // Destructure through a field projection without borrowing the entire editor.
+                let (media, draft) = ready(editor);
+                Some((Some(media), draft))
+            }
+            EntryState::Inspecting(_) | EntryState::Failed { .. } => {
+                let drafts = entry.provisional.as_mut()?;
+                Some((None, pending(drafts)))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn contains(&self, id: QueueEntryId) -> bool {
         self.entry(id).is_some()
     }
@@ -361,12 +465,17 @@ impl QueueEntries {
         entry.state = match result {
             Ok(inspected) => {
                 let identity = inspected.source_identity;
-                let mut editor = OperationEditorState::seeded(
+                let drafts = entry
+                    .provisional
+                    .take()
+                    .expect("inspecting entry owns its drafts");
+                let mut editor = OperationEditorState::from_provisional(
                     seed.session_id,
                     Some(identity.clone()),
                     inspected.media,
                     seed.operation,
                     seed.defaults,
+                    *drafts,
                 );
                 entry.identity = Some(identity);
                 if let Some(directory) = &output_directory {
@@ -480,6 +589,7 @@ impl QueueEntries {
             EntryState::Cancelled { .. } => return false,
         };
         entry.state = EntryState::Cancelled { operation };
+        entry.provisional = None;
         entry.readiness_check = None;
         self.revise_admission();
         true

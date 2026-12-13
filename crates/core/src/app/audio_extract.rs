@@ -3,14 +3,15 @@ use super::{Application, NavigationState, Operation};
 use ::media::{audio_extract::draft::AudioExtractDraft, media::model::MediaFile};
 
 impl Application {
-    pub fn audio_extract_context(&self) -> Option<(u64, &MediaFile, &AudioExtractDraft)> {
+    pub fn audio_extract_context(&self) -> Option<(u64, Option<&MediaFile>, &AudioExtractDraft)> {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::AudioExtract,
-            } => {
-                let editor = self.source_workspace_editor()?;
-                Some((editor.session_id, &editor.media, &editor.audio_extract))
-            }
+            } => self.queue.entries.operation_draft(
+                self.source_entry?,
+                |editor| &editor.audio_extract,
+                |drafts| &drafts.audio_extract,
+            ),
             _ => None,
         }
     }
@@ -18,18 +19,17 @@ impl Application {
     pub fn audio_extract_draft_mut(
         &mut self,
         session: u64,
-    ) -> Option<(&MediaFile, &mut AudioExtractDraft)> {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.audio_extract_context()?.0 != session
-        {
+    ) -> Option<(Option<&MediaFile>, &mut AudioExtractDraft)> {
+        if self.is_closing() || self.audio_extract_context()?.0 != session {
             return None;
         }
         self.operation_action_error = None;
-        let editor = self.source_workspace_editor_mut()?;
-        editor.error = None;
-        editor.error_details_open = false;
-        Some((&editor.media, &mut editor.audio_extract))
+        self.queue_action_error = None;
+        self.queue.entries.operation_draft_mut(
+            self.source_entry?,
+            |editor| (&editor.media, &mut editor.audio_extract),
+            |drafts| &mut drafts.audio_extract,
+        )
     }
 }
 
@@ -158,8 +158,8 @@ mod tests {
             .map(|editor| editor.session_id)
             .unwrap();
         let (media, draft) = app.audio_extract_draft_mut(session).unwrap();
-        assert!(!draft.select_stream(media, 0));
-        assert!(!draft.can_extract(media));
+        assert!(!draft.select_stream(media.unwrap(), 0));
+        assert!(!draft.can_extract(media.unwrap()));
         assert!(app.start_blocker().is_some());
         assert!(app.queue.scheduler().jobs().is_empty());
     }

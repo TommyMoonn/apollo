@@ -9,53 +9,65 @@ use ::media::{
 };
 
 impl Application {
-    pub fn upscale_context(&self) -> Option<(u64, &MediaFile, &UpscaleDraft)> {
+    pub fn upscale_context(&self) -> Option<(u64, Option<&MediaFile>, &UpscaleDraft)> {
         match self.navigation() {
             NavigationState::SourceWorkspace {
                 active_operation: Operation::VideoUpscale,
-            } => {
-                let editor = self.source_workspace_editor()?;
-                Some((editor.session_id, &editor.media, &editor.upscale))
-            }
+            } => self.queue.entries.operation_draft(
+                self.source_entry?,
+                |editor| &editor.upscale,
+                |drafts| &drafts.upscale,
+            ),
             _ => None,
         }
     }
 
-    pub fn upscale_draft_mut(&mut self, session: u64) -> Option<(&MediaFile, &mut UpscaleDraft)> {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.upscale_context()?.0 != session
-        {
+    pub fn upscale_draft_mut(
+        &mut self,
+        session: u64,
+    ) -> Option<(Option<&MediaFile>, &mut UpscaleDraft)> {
+        if self.is_closing() || self.upscale_context()?.0 != session {
             return None;
         }
         self.operation_action_error = None;
-        let editor = self.source_workspace_editor_mut()?;
-        editor.error = None;
-        editor.error_details_open = false;
-        Some((&editor.media, &mut editor.upscale))
+        self.queue_action_error = None;
+        self.queue.entries.operation_draft_mut(
+            self.source_entry?,
+            |editor| (&editor.media, &mut editor.upscale),
+            |drafts| &mut drafts.upscale,
+        )
     }
 
     pub fn select_upscale_target(&mut self, session: u64, target: UpscaleTarget) -> bool {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.upscale_context().map(|context| context.0) != Some(session)
-        {
+        if self.is_closing() || self.upscale_context().map(|context| context.0) != Some(session) {
+            return false;
+        }
+        let path = self
+            .source_workspace_path()
+            .map(std::path::Path::to_path_buf);
+        if target.is_custom() && self.source_workspace_media().is_none() {
             return false;
         }
         let Some((media, draft)) = self.upscale_draft_mut(session) else {
             return false;
         };
-        if target.is_custom() {
-            draft.select_custom_target(media);
+        if let Some(media) = media {
+            if target.is_custom() {
+                draft.select_custom_target(media);
+            } else {
+                draft.set_target(media, target);
+            }
+        } else if let Some(path) = path {
+            draft.set_provisional_target(&path, target);
         } else {
-            draft.set_target(media, target);
+            return false;
         }
         true
     }
 
     pub fn set_upscale_boundary(&mut self, session: u64, width: u32, height: u32) -> bool {
         if self.is_closing()
-            || self.source_workspace_is_inspecting()
+            || self.source_workspace_media().is_none()
             || !self
                 .upscale_context()
                 .is_some_and(|(id, _, draft)| id == session && draft.target().is_custom())
@@ -63,6 +75,9 @@ impl Application {
             return false;
         }
         let Some((media, draft)) = self.upscale_draft_mut(session) else {
+            return false;
+        };
+        let Some(media) = media else {
             return false;
         };
         draft.set_custom_boundary(media, width, height);
@@ -87,15 +102,12 @@ impl Application {
         quality: EncoderQuality,
     ) -> bool {
         // A delayed edit must not change a different codec or newly resolved backend.
-        let Some((id, media, draft)) = self.upscale_context() else {
-            return false;
-        };
-        let Some(capabilities) = self.discovery.upscale_capabilities() else {
+        let Some((id, _, draft)) = self.upscale_context() else {
             return false;
         };
         let encoder = draft
-            .request_for_capabilities(media, capabilities)
-            .and_then(|request| request.resolve_video_encoder().ok());
+            .encoder_state(self.discovery.upscale_capabilities())
+            .and_then(Result::ok);
         let Some(encoder) = encoder else {
             return false;
         };
@@ -123,10 +135,7 @@ impl Application {
         session: u64,
         edit: impl FnOnce(&mut UpscaleDraft),
     ) -> bool {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || self.upscale_context().map(|context| context.0) != Some(session)
-        {
+        if self.is_closing() || self.upscale_context().map(|context| context.0) != Some(session) {
             return false;
         }
         let Some((_, draft)) = self.upscale_draft_mut(session) else {

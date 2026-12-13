@@ -12,6 +12,7 @@ pub(crate) struct OutputNameState {
     directory: PathBuf,
     stem: OsString,
     customized: bool,
+    directory_customized: bool,
 }
 
 impl OutputNameState {
@@ -20,6 +21,7 @@ impl OutputNameState {
             directory: parent_directory(source),
             stem: generated_stem,
             customized: false,
+            directory_customized: false,
         }
     }
 
@@ -57,7 +59,9 @@ impl OutputNameState {
 
     /// Seed only the directory; generated names must remain responsive to draft edits.
     pub(crate) fn seed_directory(&mut self, directory: &Path) {
-        self.directory = directory.to_path_buf();
+        if !self.directory_customized {
+            self.directory = directory.to_path_buf();
+        }
     }
 
     pub(crate) fn set_generated_stem(&mut self, generated_stem: OsString) {
@@ -75,6 +79,7 @@ impl OutputNameState {
 
     pub(crate) fn set_custom_path(&mut self, path: PathBuf) {
         self.directory = parent_directory(&path);
+        self.directory_customized = true;
         self.stem = path
             .file_stem()
             .map(OsStr::to_os_string)

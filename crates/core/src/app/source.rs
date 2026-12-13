@@ -103,9 +103,17 @@ impl super::Application {
             .map(str::to_owned)
     }
 
-    pub fn source_workspace_is_editable(&self) -> bool {
+    pub fn source_workspace_can_select_operation(&self) -> bool {
         self.source_entry
-            .is_some_and(|id| self.queue.entry_is_editable(id))
+            .is_some_and(|id| self.queue.entries.can_edit(id))
+    }
+
+    pub fn source_workspace_is_editable(&self) -> bool {
+        self.source_entry.is_some_and(|id| {
+            self.queue.entry_is_editable(id)
+                || (self.queue.entries.can_edit(id)
+                    && self.source_workspace_operation() != super::Operation::FrameCapture)
+        })
     }
 
     pub fn source_workspace_entry_id(&self) -> Option<super::queue::entries::QueueEntryId> {

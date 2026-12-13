@@ -150,7 +150,8 @@ fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
     assert!(entries.merge_inspection(
         provisional,
         first.get(),
-        &SourceIdentity::read(&media.path).unwrap()
+        &SourceIdentity::read(&media.path).unwrap(),
+        None,
     ));
     assert_eq!(entries.take_merges(), vec![(provisional, first)]);
     assert_eq!(entries.pending_count(), 1);
@@ -169,7 +170,8 @@ fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
     assert!(!queue.entries.merge_inspection(
         new_entry,
         first.get(),
-        &SourceIdentity::read(&media.path).unwrap()
+        &SourceIdentity::read(&media.path).unwrap(),
+        None,
     ));
     assert!(queue.entries.settle(new_entry, Ok(inspected(&media))));
     assert_eq!(queue.entries.pending_count(), 1);
@@ -194,7 +196,8 @@ fn out_of_order_alias_settlement_keeps_the_first_queue_position_and_retained_dra
     assert!(entries.merge_inspection(
         first,
         later.get(),
-        &SourceIdentity::read(&media.path).unwrap()
+        &SourceIdentity::read(&media.path).unwrap(),
+        None,
     ));
     assert_eq!(
         entries.pending_ids().collect::<Vec<_>>(),
