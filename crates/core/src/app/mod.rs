@@ -28,7 +28,6 @@ pub struct Application {
     pub(crate) source_entry: Option<queue::entries::QueueEntryId>,
     pub(crate) source_entry_return: Option<ShellOrigin>,
     pub(crate) source_entry_stack: Vec<source::SourceEntrySelection>,
-    pub(crate) pending_source_entry: Option<source::PendingSourceEntry>,
     pub(crate) frame_work: frame_capture::FrameCaptureWork,
     pub(crate) queue: queue::QueueWorkflow,
     pub(crate) queue_action_error: Option<String>,
@@ -54,7 +53,6 @@ impl Application {
             active_job: self.queue.scheduler().active_job(),
         });
         self.queue.cancel();
-        self.pending_source_entry = None;
         self.frame_work.begin_shutdown();
         self.queue.cancel_inspection();
         self.discovery.begin_shutdown();

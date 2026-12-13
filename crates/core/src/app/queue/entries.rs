@@ -5,7 +5,11 @@ use crate::{
     settings::operations::OperationDefaults,
 };
 use ::media::{
-    media::{batch::BatchInspectedMedia, intake::SourceIdentity, model::MediaFile},
+    media::{
+        batch::{BatchInspectedMedia, InspectionCandidate},
+        intake::SourceIdentity,
+        model::MediaFile,
+    },
     upscale::draft::UpscaleEncoderCapabilities,
 };
 use std::path::PathBuf;
@@ -24,6 +28,7 @@ impl QueueEntryId {
 }
 
 /// Seed captured at import, not at navigation or capability settlement.
+#[derive(Clone)]
 pub(crate) struct EntrySeed {
     pub(crate) session_id: u64,
     pub(crate) operation: Operation,
@@ -42,7 +47,7 @@ pub struct PendingEntryRow {
 struct QueueEntry {
     id: QueueEntryId,
     path: PathBuf,
-    identity: SourceIdentity,
+    identity: Option<SourceIdentity>,
     readiness_check: Option<ReadinessCheck>,
     state: EntryState,
 }
@@ -54,7 +59,7 @@ enum EntryState {
     },
     Failed {
         reason: String,
-        operation: Operation,
+        seed: EntrySeed,
     },
     Draft {
         editor: Box<OperationEditorState>,
@@ -91,6 +96,7 @@ pub(crate) struct QueueEntries {
     next_id: u64,
     readiness_worker: ReadinessWorker,
     admission_revision: u64,
+    merged: Vec<(QueueEntryId, QueueEntryId)>,
 }
 
 impl QueueEntries {
@@ -106,7 +112,6 @@ impl QueueEntries {
         path: PathBuf,
         seed: EntrySeed,
     ) -> Result<QueueEntryId, String> {
-        let identity = SourceIdentity::read(&path).map_err(|error| error.to_string())?;
         let id = QueueEntryId(self.next_id);
         self.next_id = self
             .next_id
@@ -116,33 +121,131 @@ impl QueueEntries {
         self.entries.push(QueueEntry {
             id,
             path,
-            identity,
+            identity: None,
             readiness_check: None,
             state: EntryState::Inspecting(seed),
         });
         Ok(id)
     }
 
-    /// Reuse an equivalent editable or currently inspecting entry. A failed inspection is not
-    /// reused, allowing a subsequent import to retry the source.
+    /// Lexical equality is safe for pending requests only. Ready entries must
+    /// be checked by the inspection worker before they can be reused.
     pub(crate) fn import_or_reuse(
         &mut self,
         path: PathBuf,
         seed: EntrySeed,
     ) -> Result<(QueueEntryId, bool), String> {
-        let identity = SourceIdentity::read(&path).map_err(|error| error.to_string())?;
-        if let Some(entry) = self.entries.iter().rev().find(|entry| {
-            entry.identity.is_reliably_same(&identity)
+        if let Some(entry) = self.entries.iter_mut().rev().find(|entry| {
+            entry.path == path
                 && matches!(
                     &entry.state,
-                    EntryState::Inspecting(_) | EntryState::Draft { admitted: None, .. }
+                    EntryState::Inspecting(_) | EntryState::Failed { .. }
                 )
         }) {
             let id = entry.id;
-            self.retry_readiness(id);
-            return Ok((id, false));
+            let EntryState::Failed { seed: previous, .. } = &entry.state else {
+                return Ok((id, false));
+            };
+            entry.state = EntryState::Inspecting(previous.clone());
+            entry.readiness_check = None;
+            self.revise_admission();
+            return Ok((id, true));
         }
         self.import(path, seed).map(|id| (id, true))
+    }
+
+    pub(super) fn reusable_candidates(&self) -> Vec<InspectionCandidate> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                if !matches!(&entry.state, EntryState::Draft { admitted: None, .. }) {
+                    return None;
+                }
+                Some(InspectionCandidate {
+                    entry: entry.id.get(),
+                    path: entry.path.clone(),
+                    identity: entry.identity.clone()?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn has_new_reuse_candidate(
+        &self,
+        identity: &SourceIdentity,
+        checked: &[u64],
+    ) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(&entry.state, EntryState::Draft { admitted: None, .. })
+                && !checked.contains(&entry.id.get())
+                && entry
+                    .identity
+                    .as_ref()
+                    .is_some_and(|other| other.is_reliably_same(identity))
+        })
+    }
+
+    pub(super) fn output_seed(&self, id: QueueEntryId) -> Option<PathBuf> {
+        match &self.entry(id)?.state {
+            EntryState::Inspecting(seed) => seed.output_directory.clone(),
+            _ => None,
+        }
+    }
+
+    /// Only a worker-verified identity may merge a provisional entry. Never
+    /// replace an established draft, its session, or an admitted request.
+    pub(in crate::app) fn merge_inspection(
+        &mut self,
+        id: QueueEntryId,
+        retained: u64,
+        identity: &SourceIdentity,
+    ) -> bool {
+        if !self.is_inspecting(id) {
+            return false;
+        }
+        let Some(existing) = self
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.id.get() == retained
+                    && matches!(&entry.state, EntryState::Draft { admitted: None, .. })
+                    && entry
+                        .identity
+                        .as_ref()
+                        .is_some_and(|other| other.is_reliably_same(identity))
+            })
+            .map(|entry| entry.id)
+        else {
+            return false;
+        };
+        // If a later import established the draft first, retain that editor but
+        // keep the earliest occurrence's queue position. An older established
+        // draft is never reordered by a later reimport.
+        let provisional_index = self
+            .entries
+            .iter()
+            .position(|entry| entry.id == id)
+            .expect("provisional exists");
+        let retained_index = self
+            .entries
+            .iter()
+            .position(|entry| entry.id == existing)
+            .expect("retained draft exists");
+        if existing.get() > id.get() && provisional_index < retained_index {
+            let retained = self.entries.remove(retained_index);
+            self.entries[provisional_index] = retained;
+            self.revise_admission();
+        } else {
+            self.remove_pending(id);
+        }
+        self.retry_readiness(existing);
+        self.merged.push((id, existing));
+        true
+    }
+
+    pub(in crate::app) fn take_merges(&mut self) -> Vec<(QueueEntryId, QueueEntryId)> {
+        std::mem::take(&mut self.merged)
     }
 
     pub(crate) fn insert_ready(
@@ -158,7 +261,7 @@ impl QueueEntries {
         let entry = QueueEntry {
             id,
             path: editor.media.path.clone(),
-            identity,
+            identity: Some(identity),
             readiness_check: None,
             state: EntryState::Draft {
                 editor: Box::new(editor),
@@ -192,15 +295,21 @@ impl QueueEntries {
             .map(|entry| entry.path.as_path())
     }
 
+    pub(in crate::app) fn session_id(&self, id: QueueEntryId) -> Option<u64> {
+        match &self.entry(id)?.state {
+            EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => Some(seed.session_id),
+            EntryState::Draft { editor, .. } => Some(editor.session_id),
+            _ => None,
+        }
+    }
+
     pub fn operation(&self, id: QueueEntryId) -> Option<Operation> {
         self.entries
             .iter()
             .find(|entry| entry.id == id)
             .map(|entry| match &entry.state {
-                EntryState::Inspecting(seed) => seed.operation,
-                EntryState::Failed { operation, .. } | EntryState::Cancelled { operation } => {
-                    *operation
-                }
+                EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => seed.operation,
+                EntryState::Cancelled { operation } => *operation,
                 EntryState::Draft { editor, .. } => editor.active_operation,
             })
     }
@@ -233,33 +342,34 @@ impl QueueEntries {
         id: QueueEntryId,
         result: Result<BatchInspectedMedia, String>,
     ) -> bool {
+        let output = self.output_seed(id);
+        self.settle_with_output(id, result, output)
+    }
+
+    pub(super) fn settle_with_output(
+        &mut self,
+        id: QueueEntryId,
+        result: Result<BatchInspectedMedia, String>,
+        output_directory: Option<PathBuf>,
+    ) -> bool {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return false;
         };
         let EntryState::Inspecting(seed) = &entry.state else {
             return false;
         };
-        entry.state = match result.and_then(|inspected| {
-            let current = SourceIdentity::read(&entry.path).map_err(|error| error.to_string())?;
-            let inspected_path =
-                SourceIdentity::read(&inspected.media.path).map_err(|error| error.to_string())?;
-            if !entry.identity.is_reliably_same(&current)
-                || !entry.identity.is_reliably_same(&inspected.source_identity)
-                || !entry.identity.is_reliably_same(&inspected_path)
-            {
-                return Err("Source changed during inspection.".to_owned());
-            }
-            Ok(inspected.media)
-        }) {
-            Ok(media) => {
+        entry.state = match result {
+            Ok(inspected) => {
+                let identity = inspected.source_identity;
                 let mut editor = OperationEditorState::seeded(
                     seed.session_id,
-                    Some(entry.identity.clone()),
-                    media,
+                    Some(identity.clone()),
+                    inspected.media,
                     seed.operation,
                     seed.defaults,
                 );
-                if let Some(directory) = &seed.output_directory {
+                entry.identity = Some(identity);
+                if let Some(directory) = &output_directory {
                     editor.seed_output_directory(directory);
                 }
                 EntryState::Draft {
@@ -269,7 +379,7 @@ impl QueueEntries {
             }
             Err(reason) => EntryState::Failed {
                 reason,
-                operation: seed.operation,
+                seed: seed.clone(),
             },
         };
         true
@@ -365,8 +475,7 @@ impl QueueEntries {
             return false;
         };
         let operation = match &entry.state {
-            EntryState::Inspecting(seed) => seed.operation,
-            EntryState::Failed { operation, .. } => *operation,
+            EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => seed.operation,
             EntryState::Draft { editor, .. } => editor.active_operation,
             EntryState::Cancelled { .. } => return false,
         };
@@ -406,7 +515,10 @@ impl QueueEntries {
         let EntryState::Draft { editor, .. } = &entry.state else {
             return Err("Inspect the source before duplicating this job.".into());
         };
-        let identity = entry.identity.clone();
+        let identity = entry
+            .identity
+            .clone()
+            .expect("draft has inspected identity");
         // Retain typed drafts, not preview caches, in-flight actions or editor identity.
         let mut frame_capture = crate::app::frame_capture::FrameCaptureEditorState::new(
             session_id,
@@ -470,7 +582,7 @@ impl QueueEntries {
         for entry in &self.entries {
             let state = match entry.request(capabilities) {
                 Ok((media, request)) => {
-                    candidates.push((readiness.len(), &entry.identity, media, request));
+                    candidates.push((readiness.len(), media, request));
                     EntryReadiness::Ready
                 }
                 Err(state) => state,
@@ -479,7 +591,7 @@ impl QueueEntries {
         }
         let requests = candidates
             .iter()
-            .map(|(row, _, media, request)| {
+            .map(|(row, media, request)| {
                 let entry = &self.entries[*row];
                 (
                     *media,
@@ -504,7 +616,7 @@ impl QueueEntries {
                     EntryReadiness::NotReady(batch_error_reason(&error));
             }
         }
-        for (row_index, _, _, request) in candidates {
+        for (row_index, _, request) in candidates {
             if readiness[row_index].1 == EntryReadiness::Ready {
                 readiness[row_index].1 =
                     self.entries[row_index].filesystem_readiness(request.output());

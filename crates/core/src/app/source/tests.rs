@@ -140,257 +140,119 @@ fn source_workspace_operation_uses_the_pending_queue_entry_seed() {
 }
 
 #[test]
-fn failed_queue_workspace_replacement_keeps_the_selected_entry_and_reports_failure() {
-    use crate::app::{
-        Operation, ShellOrigin, queue::entries::EntrySeed, source::PendingSourceEntry,
-    };
-
-    let fixture = Fixture::new();
-    let original = fixture.file("original.mkv");
-    let replacement = fixture.file("replacement.mkv");
-    let mut app = ready_application(&fixture);
-    let original_id = app
-        .queue
-        .entries
-        .import(
-            original.clone(),
-            EntrySeed {
-                session_id: app.session_ids.allocate(),
-                operation: Operation::Remux,
-                defaults: app.settings.operations,
-                output_directory: app.settings.output_seed(),
-            },
-        )
-        .unwrap();
-    assert!(app.queue.entries.settle(
-        original_id,
-        Ok(::media::media::batch::BatchInspectedMedia {
-            source_identity: SourceIdentity::read(&original).unwrap(),
-            media: media(&original),
-        }),
-    ));
-    let origin = ShellOrigin::NoSource;
-    app.show_queue(origin);
-    assert!(app.open_queue_entry(original_id));
-
-    let replacement_id = app
-        .queue
-        .entries
-        .import(
-            replacement,
-            EntrySeed {
-                session_id: app.session_ids.allocate(),
-                operation: Operation::Remux,
-                defaults: app.settings.operations,
-                output_directory: app.settings.output_seed(),
-            },
-        )
-        .unwrap();
-    app.pending_source_entry = Some(PendingSourceEntry {
-        id: replacement_id,
-        selected_entry: app.source_entry,
-        return_to: app.source_entry_return,
-    });
-
-    assert!(
-        app.queue
-            .entries
-            .settle(replacement_id, Err("ffprobe is unavailable".to_owned()),)
-    );
-    assert!(app.settle_pending_source_entry());
-    assert_eq!(app.source_entry, Some(original_id));
-    assert_eq!(app.source_workspace_media().unwrap().path, original);
-    assert!(
-        app.queue_action_error
-            .as_deref()
-            .is_some_and(|error| error.contains("ffprobe is unavailable"))
-    );
-
-    app.close_source();
-    assert_eq!(
-        app.navigation(),
-        crate::app::NavigationState::Queue { origin }
-    );
-    assert!(app.queue.entries.contains(replacement_id));
-}
-
-#[test]
-fn pending_replacement_survives_settings_and_queue_overlays() {
-    use crate::app::{
-        NavigationState, Operation, SettingsOrigin, ShellOrigin, queue::entries::EntrySeed,
-        source::PendingSourceEntry,
-    };
+fn replacement_opens_immediately_and_preserves_original_draft_across_overlays() {
+    use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
+    use crate::app::{NavigationState, Operation, ShellOrigin, dialogs::InputDialogOrigin};
     use ::media::media::batch::BatchInspectedMedia;
 
-    let fixture = Fixture::new();
-    let original = fixture.file("original.mkv");
-    let settings_replacement = fixture.file("settings-replacement.mkv");
-    let queue_replacement = fixture.file("queue-replacement.mkv");
-    let mut app = ready_application(&fixture);
-    let original_id = app
-        .queue
-        .entries
-        .import(
-            original.clone(),
-            EntrySeed {
-                session_id: app.session_ids.allocate(),
-                operation: Operation::Remux,
-                defaults: app.settings.operations,
-                output_directory: app.settings.output_seed(),
-            },
-        )
-        .unwrap();
-    assert!(app.queue.entries.settle(
-        original_id,
-        Ok(BatchInspectedMedia {
-            source_identity: SourceIdentity::read(&original).unwrap(),
-            media: media(&original),
-        }),
-    ));
-    app.show_queue(ShellOrigin::NoSource);
-    assert!(app.open_queue_entry(original_id));
-
-    let settings_id = app
-        .queue
-        .entries
-        .import(
-            settings_replacement.clone(),
-            EntrySeed {
-                session_id: app.session_ids.allocate(),
-                operation: Operation::Remux,
-                defaults: app.settings.operations,
-                output_directory: app.settings.output_seed(),
-            },
-        )
-        .unwrap();
-    app.pending_source_entry = Some(PendingSourceEntry {
-        id: settings_id,
-        selected_entry: app.source_entry,
-        return_to: app.source_entry_return,
-    });
-    assert!(app.enter_settings());
-    assert!(app.queue.entries.settle(
-        settings_id,
-        Ok(BatchInspectedMedia {
-            source_identity: SourceIdentity::read(&settings_replacement).unwrap(),
-            media: media(&settings_replacement),
-        }),
-    ));
-    assert!(app.settle_pending_source_entry());
-    assert!(matches!(
-        app.navigation(),
-        NavigationState::Settings {
-            origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace {
-                active_operation: Operation::Remux
-            })
-        }
-    ));
-    app.return_from_settings();
-    assert_eq!(app.source_entry, Some(settings_id));
-    assert_eq!(
-        app.source_workspace_media().unwrap().path,
-        settings_replacement
-    );
-
-    let queue_id = app
-        .queue
-        .entries
-        .import(
-            queue_replacement.clone(),
-            EntrySeed {
-                session_id: app.session_ids.allocate(),
-                operation: Operation::Remux,
-                defaults: app.settings.operations,
-                output_directory: app.settings.output_seed(),
-            },
-        )
-        .unwrap();
-    app.pending_source_entry = Some(PendingSourceEntry {
-        id: queue_id,
-        selected_entry: app.source_entry,
-        return_to: app.source_entry_return,
-    });
-    assert!(app.enter_queue());
-    assert!(app.queue.entries.settle(
-        queue_id,
-        Ok(BatchInspectedMedia {
-            source_identity: SourceIdentity::read(&queue_replacement).unwrap(),
-            media: media(&queue_replacement),
-        }),
-    ));
-    assert!(app.settle_pending_source_entry());
-    assert_eq!(
-        app.navigation(),
-        NavigationState::Queue {
-            origin: ShellOrigin::SourceWorkspace {
-                active_operation: Operation::Remux
-            }
-        }
-    );
-    app.return_from_queue();
-    assert_eq!(app.source_entry, Some(queue_id));
-    assert_eq!(
-        app.source_workspace_media().unwrap().path,
-        queue_replacement
-    );
-}
-
-#[test]
-fn source_workspace_switches_to_a_replacement_only_after_inspection_succeeds() {
-    use crate::app::{Operation, queue::entries::EntrySeed, source::PendingSourceEntry};
-    use ::media::media::batch::BatchInspectedMedia;
     let fixture = Fixture::new();
     let original = fixture.file("original.mkv");
     let replacement = fixture.file("replacement.mkv");
     let mut app = ready_application(&fixture);
     let original_id = app.open_test_source(
         SourceIdentity::read(&original).unwrap(),
-        parse_ffprobe_json(
-            &original,
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../tests/fixtures/ffprobe/one_audio.json"
-            )),
-        )
-        .unwrap(),
+        media(&original),
         Operation::Remux,
     );
+    app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Discovering);
+    app.accept_source_paths(
+        InputDialogOrigin::capture(&app),
+        vec![replacement.clone()],
+        || {},
+    );
+    let entry = app.source_workspace_entry_id().unwrap();
+    let session = app.source_workspace_session_id().unwrap();
+    assert_ne!(entry, original_id);
+    assert_eq!(app.source_workspace_path(), Some(replacement.as_path()));
+    assert!(app.source_workspace_is_inspecting());
+    assert!(app.source_workspace_media().is_none());
+    assert_eq!(app.active_operation(), Some(Operation::Remux));
 
-    let entry = app
-        .queue
-        .entries
-        .import(
-            replacement.clone(),
-            EntrySeed {
-                session_id: app.session_ids.allocate(),
-                operation: Operation::Remux,
-                defaults: app.settings.operations,
-                output_directory: app.settings.output_seed(),
-            },
-        )
-        .unwrap();
-    app.pending_source_entry = Some(PendingSourceEntry {
-        id: entry,
-        selected_entry: app.source_entry,
-        return_to: app.source_entry_return,
-    });
-    assert_eq!(app.source_workspace_media().unwrap().path, original);
-
+    assert!(app.enter_settings());
     assert!(app.queue.entries.settle(
         entry,
         Ok(BatchInspectedMedia {
             source_identity: SourceIdentity::read(&replacement).unwrap(),
             media: media(&replacement),
-        }),
+        })
     ));
-    assert!(app.settle_pending_source_entry());
-    assert_eq!(app.source_entry, Some(entry));
+    assert!(matches!(app.navigation(), NavigationState::Settings { .. }));
+    app.return_from_settings();
+    assert_eq!(app.source_workspace_session_id(), Some(session));
     assert_eq!(app.source_workspace_media().unwrap().path, replacement);
     assert_eq!(
         app.queue.entry_editor(original_id).unwrap().media.path,
         original
     );
-    assert_eq!(app.active_operation(), Some(Operation::Remux));
+
+    assert!(app.enter_queue());
+    assert_eq!(
+        app.navigation(),
+        NavigationState::Queue {
+            origin: ShellOrigin::SourceWorkspace {
+                active_operation: Operation::Remux
+            },
+        }
+    );
+    app.return_from_queue();
+    assert_eq!(app.source_workspace_entry_id(), Some(entry));
+    assert!(app.queue.scheduler().jobs().is_empty());
+}
+
+#[test]
+fn alias_merge_retains_existing_session_and_updates_temporary_route() {
+    use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
+    use crate::app::{
+        NavigationState, Operation, SettingsOrigin, ShellOrigin, dialogs::InputDialogOrigin,
+    };
+    let fixture = Fixture::new();
+    let original = fixture.file("original.mkv");
+    let alias = fixture.0.join(".").join("original.mkv");
+    let mut app = ready_application(&fixture);
+    let original_id = app.open_test_source(
+        SourceIdentity::read(&original).unwrap(),
+        media(&original),
+        Operation::AudioExtract,
+    );
+    let original_session = app.source_workspace_session_id().unwrap();
+    let output = fixture.0.join("custom.mka");
+    app.queue
+        .entry_editor_mut(original_id)
+        .unwrap()
+        .audio_extract
+        .set_custom_output_path(output.clone());
+
+    app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Discovering);
+    app.accept_source_paths(InputDialogOrigin::capture(&app), vec![alias.clone()], || {});
+    let provisional = app.source_workspace_entry_id().unwrap();
+    assert_ne!(provisional, original_id);
+    assert!(app.enter_settings());
+    assert!(app.queue.entries.merge_inspection(
+        provisional,
+        original_id.get(),
+        &SourceIdentity::read(&alias).unwrap()
+    ));
+    assert!(app.reconcile_source_merges());
+    assert_eq!(
+        app.navigation(),
+        NavigationState::Settings {
+            origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace {
+                active_operation: Operation::AudioExtract
+            }),
+        }
+    );
+    app.return_from_settings();
+    assert_eq!(app.source_workspace_entry_id(), Some(original_id));
+    assert_eq!(app.source_workspace_session_id(), Some(original_session));
+    assert_eq!(
+        app.queue
+            .entry_editor(original_id)
+            .unwrap()
+            .audio_extract
+            .output_path(),
+        output
+    );
+    assert_eq!(app.queue.pending_entry_count(), 1);
 }
 
 #[test]
@@ -438,30 +300,37 @@ fn multiple_external_paths_open_queue_in_order_and_restore_previous_source_on_ba
 }
 
 #[test]
-fn empty_or_invalid_external_selection_does_not_start_inspection() {
+fn missing_selection_is_acknowledged_before_inspection_and_can_retry_in_place() {
     use crate::app::dialogs::InputDialogOrigin;
+    use crate::app::discovery::{MediaToolsDiscovery, MediaToolsState};
     let fixture = Fixture::new();
     let missing = fixture.0.join("missing.mkv");
     let mut app = ready_application(&fixture);
+    app.discovery = MediaToolsDiscovery::with_state(MediaToolsState::Discovering);
     let origin = InputDialogOrigin::capture(&app);
-    let no_probe = || panic!("invalid input must not start a worker");
+    let no_probe = || panic!("discovery has not provided tools");
     app.accept_source_paths(origin, vec![], no_probe);
-    assert!(app.source_error.as_ref().is_none());
-    assert!(app.settings.source_directory().is_none());
-    app.accept_source_paths(origin, vec![missing], no_probe);
-    assert!(app.source_error.as_ref().is_none());
-    assert!(app.queue_action_error.is_some());
+    assert!(app.source_workspace_path().is_none());
+    app.accept_source_paths(origin, vec![missing.clone()], no_probe);
+    let id = app.source_workspace_entry_id().unwrap();
+    let session = app.source_workspace_session_id().unwrap();
+    assert_eq!(app.source_workspace_path(), Some(missing.as_path()));
+    assert!(app.source_workspace_is_inspecting());
     assert!(app.source_workspace_media().is_none());
-    assert!(!app.source_workspace_is_inspecting());
-    assert_eq!(app.queue.pending_entry_count(), 0);
-    let path = fixture.file("valid.mkv");
-    let mut unavailable = crate::app::Application::default();
-    assert!(!unavailable.can_accept_source_paths());
-    unavailable.accept_source_paths(
-        InputDialogOrigin::capture(&unavailable),
-        vec![path],
-        no_probe,
+    assert_eq!(app.queue.pending_entry_count(), 1);
+
+    assert!(
+        app.queue
+            .entries
+            .settle(id, Err("The selected file no longer exists.".into()))
     );
-    assert!(unavailable.settings.source_directory().is_none());
-    assert!(!unavailable.source_workspace_is_inspecting());
+    assert!(app.source_workspace_error().is_some());
+    assert!(!app.source_workspace_is_inspecting());
+    app.accept_source_paths(InputDialogOrigin::capture(&app), vec![missing], no_probe);
+    assert_eq!(app.source_workspace_entry_id(), Some(id));
+    assert_eq!(app.source_workspace_session_id(), Some(session));
+    assert_eq!(app.queue.pending_entry_count(), 1);
+    assert!(app.source_workspace_is_inspecting());
+    assert!(app.source_workspace_error().is_none());
+    assert!(app.queue.scheduler().jobs().is_empty());
 }

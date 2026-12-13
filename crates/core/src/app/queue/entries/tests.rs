@@ -128,31 +128,32 @@ fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
     let media = source(directory.path(), "source.mp4");
     let mut entries = QueueEntries::default();
     let first = import(&mut entries, &media, 1);
-    let seed = EntrySeed {
-        session_id: 2,
+    let seed = |session_id| EntrySeed {
+        session_id,
         operation: Operation::Remux,
         defaults: OperationDefaults::default(),
         output_directory: None,
     };
-    let (reused, created) = entries.import_or_reuse(media.path.clone(), seed).unwrap();
+    let (reused, created) = entries
+        .import_or_reuse(media.path.clone(), seed(2))
+        .unwrap();
     assert_eq!(reused, first);
     assert!(!created);
     assert_eq!(entries.pending_count(), 1);
 
     assert!(entries.settle(first, Ok(inspected(&media))));
-    let (reused, created) = entries
-        .import_or_reuse(
-            media.path.clone(),
-            EntrySeed {
-                session_id: 3,
-                operation: Operation::Remux,
-                defaults: OperationDefaults::default(),
-                output_directory: None,
-            },
-        )
+    let (provisional, created) = entries
+        .import_or_reuse(media.path.clone(), seed(3))
         .unwrap();
-    assert_eq!(reused, first);
-    assert!(!created);
+    assert!(created);
+    assert_ne!(provisional, first);
+    assert!(entries.merge_inspection(
+        provisional,
+        first.get(),
+        &SourceIdentity::read(&media.path).unwrap()
+    ));
+    assert_eq!(entries.take_merges(), vec![(provisional, first)]);
+    assert_eq!(entries.pending_count(), 1);
 
     let mut queue = QueueWorkflow {
         entries,
@@ -161,19 +162,47 @@ fn equivalent_pending_imports_reuse_the_entry_but_admitted_history_does_not() {
     queue.admit_pending(CHECKING).unwrap();
     let (new_entry, created) = queue
         .entries
-        .import_or_reuse(
-            media.path.clone(),
-            EntrySeed {
-                session_id: 4,
-                operation: Operation::Remux,
-                defaults: OperationDefaults::default(),
-                output_directory: None,
-            },
-        )
+        .import_or_reuse(media.path.clone(), seed(4))
         .unwrap();
     assert!(created);
     assert_ne!(new_entry, first);
+    assert!(!queue.entries.merge_inspection(
+        new_entry,
+        first.get(),
+        &SourceIdentity::read(&media.path).unwrap()
+    ));
+    assert!(queue.entries.settle(new_entry, Ok(inspected(&media))));
     assert_eq!(queue.entries.pending_count(), 1);
+}
+
+#[test]
+fn out_of_order_alias_settlement_keeps_the_first_queue_position_and_retained_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let media = source(directory.path(), "same.mp4");
+    let other = source(directory.path(), "other.mp4");
+    let mut entries = QueueEntries::default();
+    let first = import(&mut entries, &media, 1);
+    let middle = import(&mut entries, &other, 2);
+    let later = import(&mut entries, &media, 3);
+    assert!(entries.settle(later, Ok(inspected(&media))));
+    let output = directory.path().join("custom.mp4");
+    entries
+        .editor_mut(later)
+        .unwrap()
+        .remux
+        .set_custom_output_path(output.clone());
+    assert!(entries.merge_inspection(
+        first,
+        later.get(),
+        &SourceIdentity::read(&media.path).unwrap()
+    ));
+    assert_eq!(
+        entries.pending_ids().collect::<Vec<_>>(),
+        vec![later, middle]
+    );
+    assert_eq!(entries.editor(later).unwrap().session_id, 3);
+    assert_eq!(entries.editor(later).unwrap().remux.output_path(), output);
+    assert_eq!(entries.take_merges(), vec![(first, later)]);
 }
 
 #[test]
@@ -212,9 +241,10 @@ fn changed_or_failed_inspection_retains_unready_entry() {
     let media = source(directory.path(), "source.mp4");
     let mut queue = QueueWorkflow::default();
     let changed = import(&mut queue.entries, &media, 1);
-    let result = inspected(&media);
-    fs::write(&media.path, b"replacement with a different length").unwrap();
-    assert!(queue.entries.settle(changed, Ok(result)));
+    assert!(queue.entries.settle(
+        changed,
+        Err("The source changed during media inspection.".into())
+    ));
     let failed = import(&mut queue.entries, &media, 2);
     assert!(queue.entries.settle(failed, Err("probe failed".to_owned())));
     assert!(

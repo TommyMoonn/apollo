@@ -557,7 +557,7 @@ fn removing_active_inspection_requests_cancellation_before_releasing_ownership()
     )
     .unwrap();
     let mut session = QueueInspectionSession::new(None, Arc::new(|| {}));
-    let token = pool.submit(0, path).unwrap();
+    let token = pool.submit(0, path, Vec::new(), None).unwrap();
     session.active[0] = Some(ActiveInspection {
         id,
         cancellation: token,
@@ -645,7 +645,9 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         )),
         Arc::new(|| {}),
     );
-    let cancellation = pool.submit(0, active_path.clone()).unwrap();
+    let cancellation = pool
+        .submit(0, active_path.clone(), Vec::new(), None)
+        .unwrap();
     session.active[0] = Some(ActiveInspection {
         id: pending[0],
         cancellation,
@@ -1169,4 +1171,90 @@ fn inspection_replenishes_vacant_slots_with_bounded_selection_priority() {
             paths[index]
         );
     }
+}
+
+#[test]
+fn intake_and_navigation_do_not_wait_for_a_held_identity_read() {
+    use crate::app::{
+        NavigationState,
+        dialogs::InputDialogOrigin,
+        discovery::{MediaToolsDiscovery, MediaToolsState},
+    };
+    use ::media::media::batch::BatchInspectedMedia;
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("held.mkv");
+    let second = directory.path().join("next.mkv");
+    for path in [&first, &second] {
+        std::fs::write(path, b"source").unwrap();
+    }
+    let tools = MediaTools::new("missing-ffmpeg", "missing-ffprobe");
+    let mut app = Application {
+        discovery: MediaToolsDiscovery::with_state(MediaToolsState::Ready(tools.clone())),
+        ..Application::default()
+    };
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (wake, notified) = mpsc::channel();
+    let timeout = Duration::from_secs(10);
+    let blocked = first.clone();
+    let pool = InspectionPool::spawn_with(
+        move || {
+            let _ = wake.send(());
+        },
+        move |path, _| {
+            if path == blocked {
+                started.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(timeout).unwrap();
+            }
+            let identity = SourceIdentity::read(path).map_err(|error| error.to_string())?;
+            let mut media = crate::test_fixtures::remux::media();
+            media.path = path.to_path_buf();
+            Ok(BatchInspectedMedia {
+                source_identity: identity,
+                media,
+            })
+        },
+    )
+    .unwrap();
+    let mut session = QueueInspectionSession::new(Some(tools), Arc::new(|| {}));
+    session.pool = Some(pool);
+    app.queue.inspection = Some(session);
+    app.accept_source_paths(InputDialogOrigin::capture(&app), vec![first.clone()], || {});
+    running.recv_timeout(timeout).unwrap();
+    let first_id = app.source_workspace_entry_id().unwrap();
+    assert_eq!(app.source_workspace_path(), Some(first.as_path()));
+    assert!(app.source_workspace_is_inspecting());
+    assert!(app.source_workspace_media().is_none());
+    assert!(app.enter_queue());
+    assert!(matches!(app.navigation(), NavigationState::Queue { .. }));
+    app.return_from_queue();
+    app.accept_source_paths(
+        InputDialogOrigin::capture(&app),
+        vec![second.clone()],
+        || {},
+    );
+    let second_id = app.source_workspace_entry_id().unwrap();
+    assert_ne!(first_id, second_id);
+    assert_eq!(app.source_workspace_path(), Some(second.as_path()));
+    while app.source_workspace_is_inspecting() {
+        notified.recv_timeout(timeout).unwrap();
+        app.poll_background(Default::default);
+    }
+    assert_eq!(app.source_workspace_media().unwrap().path, second);
+    assert!(app.queue.entry_is_inspecting(first_id));
+    assert!(app.enter_queue());
+    assert!(app.confirm_queue_removal(QueueRemoval::One(WaitingTarget::Pending(first_id))));
+    app.return_from_queue();
+    release.send(()).unwrap();
+    while app.queue.is_inspecting() {
+        notified.recv_timeout(timeout).unwrap();
+        app.poll_background(Default::default);
+    }
+    assert_eq!(app.source_workspace_entry_id(), Some(second_id));
+    assert_eq!(app.source_workspace_media().unwrap().path, second);
+    assert!(!app.queue.entry_exists(first_id));
+    assert!(app.queue.scheduler().jobs().is_empty());
 }

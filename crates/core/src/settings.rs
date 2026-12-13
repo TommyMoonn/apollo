@@ -895,13 +895,21 @@ impl AppSettings {
 
     /// Capture the selected existing directory, or fall back to each source folder.
     pub fn output_seed(&self) -> Option<PathBuf> {
+        existing_directory(self.intake_output_seed().as_deref())
+    }
+
+    /// Intake snapshots the preference without touching storage. The inspection
+    /// worker validates existence before seeding a new draft.
+    pub(crate) fn intake_output_seed(&self) -> Option<PathBuf> {
         use operations::OutputDestination;
         let selected = match self.output_defaults.destination {
             OutputDestination::Source => None,
             OutputDestination::LastOutput => self.last_output_directory.as_deref(),
             OutputDestination::Custom => self.output_defaults.custom_directory.as_deref(),
         };
-        existing_directory(selected.filter(|path| path.is_absolute()))
+        selected
+            .filter(|path| path.is_absolute())
+            .map(Path::to_path_buf)
     }
 
     pub fn choose_output_directory(&mut self, path: PathBuf) -> bool {

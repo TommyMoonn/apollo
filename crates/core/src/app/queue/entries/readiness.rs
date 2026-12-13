@@ -155,7 +155,10 @@ impl QueueEntries {
                 entry: entry.id,
                 revision: check.revision,
                 key: check.key.clone(),
-                identity: entry.identity.clone(),
+                identity: entry
+                    .identity
+                    .clone()
+                    .expect("draft has inspected identity"),
             })
         }) else {
             return changed;

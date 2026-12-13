@@ -23,7 +23,7 @@ impl Application {
         let queue_changed = self.poll_media_queue(wake);
         let selected = self.inspection_priority();
         let queue_inspection_changed = self.queue.poll_inspection(self.discovery.ready(), selected);
-        let pending_source_changed = self.settle_pending_source_entry();
+        let pending_source_changed = self.reconcile_source_merges();
         let readiness_changed = self.queue.entries.poll_readiness();
         discovery_finished
             || queue_changed

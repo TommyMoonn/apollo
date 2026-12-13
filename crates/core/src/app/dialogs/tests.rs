@@ -160,14 +160,18 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
         .source_workspace_editor()
         .map(|editor| editor.session_id);
     let origin = InputDialogOrigin::capture(&app);
+    let (wake, notified) = std::sync::mpsc::channel();
     let complete = |app: &mut Application, outcome| {
+        let wake = wake.clone();
         app.settle_native_dialog(
             origin,
             FileDialogCompletion {
                 target: DialogTarget::SourceInput,
                 outcome,
             },
-            || {},
+            move || {
+                let _ = wake.send(());
+            },
         )
     };
     complete(&mut app, DialogOutcome::Cancelled);
@@ -190,6 +194,12 @@ fn native_input_results_preserve_the_accepted_source_and_directory_on_cancel_fai
     assert!(app.settings.source_directory().is_none());
     // Re-selecting the unchanged source must reuse its inspection, rather than launching another probe.
     complete(&mut app, DialogOutcome::SelectedMany(vec![source.clone()]));
+    while app.queue.is_inspecting() {
+        notified
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        app.poll_background(Default::default);
+    }
     assert_eq!(
         app.source_workspace_editor()
             .map(|editor| editor.session_id),

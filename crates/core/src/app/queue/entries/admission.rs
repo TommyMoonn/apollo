@@ -77,7 +77,10 @@ impl Snapshot {
                     .map_err(|reason| EntryAdmissionError::Entry(entry.id, reason))?;
                 Ok(Candidate {
                     id: entry.id,
-                    identity: entry.identity.clone(),
+                    identity: entry
+                        .identity
+                        .clone()
+                        .expect("draft has inspected identity"),
                     media: media.clone(),
                     operation,
                 })

@@ -7,17 +7,6 @@ pub(crate) struct SourceEntrySelection {
     pub(crate) return_to: Option<super::ShellOrigin>,
 }
 
-#[allow(
-    dead_code,
-    reason = "Pending source replacement is consumed by the Windows GPUI workspace and exercised by shared tests."
-)]
-#[derive(Clone, Copy)]
-pub(crate) struct PendingSourceEntry {
-    pub(crate) id: super::queue::entries::QueueEntryId,
-    pub(crate) selected_entry: Option<super::queue::entries::QueueEntryId>,
-    pub(crate) return_to: Option<super::ShellOrigin>,
-}
-
 #[derive(Default)]
 pub(crate) struct SessionIds(u64);
 impl SessionIds {
@@ -50,7 +39,6 @@ impl super::Application {
         }
         let id = self.queue.entries.insert_ready(identity, editor).unwrap();
         self.source_entry = Some(id);
-        self.pending_source_entry = None;
         self.show_workspace(operation);
         id
     }
@@ -94,8 +82,8 @@ impl super::Application {
     }
 
     pub fn source_workspace_session_id(&self) -> Option<u64> {
-        self.source_workspace_editor()
-            .map(|editor| editor.session_id)
+        self.source_entry
+            .and_then(|id| self.queue.entries.session_id(id))
     }
 
     pub fn source_workspace_is_inspecting(&self) -> bool {
@@ -133,104 +121,55 @@ impl super::Application {
             self.navigation(),
             super::NavigationState::SourceWorkspace { .. }
         ) {
-            self.pending_source_entry
-                .map(|pending| pending.id)
-                .or(self.source_entry)
+            self.source_entry
         } else {
             None
         }
     }
 
-    pub(crate) fn settle_pending_source_entry(&mut self) -> bool {
+    /// A provisional alias may resolve to an existing draft. Redirect only
+    /// references to the retired entry, retaining the existing editor and route.
+    pub(crate) fn reconcile_source_merges(&mut self) -> bool {
         use super::{NavigationState, SettingsOrigin, ShellOrigin};
-
-        #[derive(Clone, Copy)]
-        enum ReturnRoute {
-            Workspace(super::Operation),
-            Queue(super::Operation),
-            SettingsShell(super::Operation),
-            SettingsQueue(super::Operation),
-        }
-
-        let Some(pending) = self.pending_source_entry else {
-            return false;
-        };
-        if self.source_entry != pending.selected_entry {
-            self.pending_source_entry = None;
-            return true;
-        }
-        let route = match self.navigation() {
-            NavigationState::SourceWorkspace { active_operation } => {
-                Some(ReturnRoute::Workspace(active_operation))
+        let merges = self.queue.entries.take_merges();
+        let mut changed = false;
+        for (retired, retained) in merges {
+            for selection in &mut self.source_entry_stack {
+                if selection.entry == Some(retired) {
+                    selection.entry = Some(retained);
+                }
             }
-            NavigationState::Queue {
-                origin: ShellOrigin::SourceWorkspace { active_operation },
-            } => Some(ReturnRoute::Queue(active_operation)),
-            NavigationState::Settings {
-                origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace { active_operation }),
-            } => Some(ReturnRoute::SettingsShell(active_operation)),
-            NavigationState::Settings {
-                origin: SettingsOrigin::Queue(ShellOrigin::SourceWorkspace { active_operation }),
-            } => Some(ReturnRoute::SettingsQueue(active_operation)),
-            _ => None,
-        };
-        let Some(route) = route else {
-            self.pending_source_entry = None;
-            return true;
-        };
-
-        if self.queue.entry_editor(pending.id).is_some() {
-            let operation = match route {
-                ReturnRoute::Workspace(operation)
-                | ReturnRoute::Queue(operation)
-                | ReturnRoute::SettingsShell(operation)
-                | ReturnRoute::SettingsQueue(operation) => operation,
+            if self.source_entry != Some(retired) {
+                continue;
+            }
+            self.source_entry = Some(retained);
+            let Some(operation) = self.queue.entries.operation(retained) else {
+                continue;
             };
-            self.frame_work.cancel_playback();
-            self.frame_work.cancel_copy();
-            self.frame_work.cancel_preview();
-            self.frame_work.cancel_index();
-            if let Some(editor) = self.queue.entry_editor_mut(pending.id) {
-                editor.active_operation = operation;
-            }
-            self.source_entry = Some(pending.id);
-            self.source_entry_return = pending.return_to;
-            self.pending_source_entry = None;
-
-            self.queue_action_error = None;
-            self.operation_action_error = None;
-            match route {
-                ReturnRoute::Workspace(_) => self.show_workspace(operation),
-                ReturnRoute::Queue(_) => self.show_queue(ShellOrigin::SourceWorkspace {
-                    active_operation: operation,
+            let origin = ShellOrigin::SourceWorkspace {
+                active_operation: operation,
+            };
+            match self.navigation() {
+                NavigationState::SourceWorkspace { .. } => self.show_workspace(operation),
+                NavigationState::Queue {
+                    origin: ShellOrigin::SourceWorkspace { .. },
+                } => self.show_queue(origin),
+                NavigationState::Settings {
+                    origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace { .. }),
+                } => self.set_navigation(NavigationState::Settings {
+                    origin: SettingsOrigin::Shell(origin),
                 }),
-                ReturnRoute::SettingsShell(_) => {
-                    self.set_navigation(NavigationState::Settings {
-                        origin: SettingsOrigin::Shell(ShellOrigin::SourceWorkspace {
-                            active_operation: operation,
-                        }),
-                    });
-                }
-                ReturnRoute::SettingsQueue(_) => {
-                    self.set_navigation(NavigationState::Settings {
-                        origin: SettingsOrigin::Queue(ShellOrigin::SourceWorkspace {
-                            active_operation: operation,
-                        }),
-                    });
-                }
+                NavigationState::Settings {
+                    origin: SettingsOrigin::Queue(ShellOrigin::SourceWorkspace { .. }),
+                } => self.set_navigation(NavigationState::Settings {
+                    origin: SettingsOrigin::Queue(origin),
+                }),
+                _ => {}
             }
             self.settings.remember_operation(operation);
-            return true;
+            changed = true;
         }
-        if !self.queue.entry_is_inspecting(pending.id) {
-            if let Some(reason) = self.queue.entry_error(pending.id) {
-                self.queue_action_error =
-                    Some(format!("Could not inspect the replacement file: {reason}"));
-            }
-            self.pending_source_entry = None;
-            return true;
-        }
-        false
+        changed
     }
 
     /// One admission gate for native selection and external file drops.
@@ -293,7 +232,7 @@ impl super::Application {
                     session_ids,
                     operation,
                     defaults: self.settings.operations,
-                    output_directory: self.settings.output_seed(),
+                    output_directory: self.settings.intake_output_seed(),
                 },
                 tools,
                 wake,
@@ -305,9 +244,9 @@ impl super::Application {
             self.settings.remember_source(&path);
             self.settings.remember_operation(operation);
             self.source_error = None;
-            self.pending_source_entry = None;
             self.show_queue(origin);
             self.queue.poll_inspection(self.discovery.ready(), None);
+            self.reconcile_source_merges();
             return;
         }
 
@@ -319,7 +258,7 @@ impl super::Application {
                 session_ids: vec![self.session_ids.allocate()],
                 operation,
                 defaults: self.settings.operations,
-                output_directory: self.settings.output_seed(),
+                output_directory: self.settings.intake_output_seed(),
             },
             tools,
             wake,
@@ -333,35 +272,19 @@ impl super::Application {
         };
         self.settings.remember_source(&path);
         self.source_error = None;
-        if let Some(editor) = self.queue.entry_editor(id) {
-            let operation = editor.active_operation;
-            self.source_entry = Some(id);
-            self.pending_source_entry = None;
-
-            self.operation_action_error = None;
+        let operation = self.queue.entries.operation(id).unwrap_or(operation);
+        if self.source_entry != Some(id) {
             self.frame_work.cancel_playback();
             self.frame_work.cancel_copy();
             self.frame_work.cancel_preview();
             self.frame_work.cancel_index();
-            self.show_workspace(operation);
-            self.settings.remember_operation(operation);
-        } else if matches!(
-            self.navigation(),
-            super::NavigationState::SourceWorkspace { .. }
-        ) {
-            self.pending_source_entry = Some(PendingSourceEntry {
-                id,
-                selected_entry: self.source_entry,
-                return_to: self.source_entry_return,
-            });
-        } else {
-            self.source_entry = Some(id);
-            self.source_entry_return = None;
-            self.pending_source_entry = None;
-            self.show_workspace(operation);
         }
+        self.source_entry = Some(id);
+        self.show_workspace(operation);
+        self.settings.remember_operation(operation);
         let selected = self.inspection_priority();
         self.queue.poll_inspection(self.discovery.ready(), selected);
+        self.reconcile_source_merges();
     }
 }
 

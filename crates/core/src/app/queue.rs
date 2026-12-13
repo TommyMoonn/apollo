@@ -2,7 +2,9 @@
 
 pub mod entries;
 use super::{Application, Operation, editor::OperationEditorState};
-use ::media::media::batch::{BatchInspectionResult, InspectionPool, MAX_BATCH_INSPECTIONS};
+use ::media::media::batch::{
+    BatchInspectionResult, InspectionOutcome, InspectionPool, MAX_BATCH_INSPECTIONS,
+};
 
 #[cfg(test)]
 use crate::queue::QueuedOperation;
@@ -382,7 +384,12 @@ impl QueueInspectionSession {
                     continue;
                 }
                 self.owe_fifo = priority != 0;
-                match pool.submit(index, path) {
+                match pool.submit(
+                    index,
+                    path,
+                    entries.reusable_candidates(),
+                    entries.output_seed(id),
+                ) {
                     Ok(cancellation) => {
                         *slot = Some(ActiveInspection { id, cancellation });
                         break;
@@ -417,11 +424,51 @@ impl QueueInspectionSession {
     ) -> bool {
         let mut changed = false;
         if let Some(pool) = &mut self.pool {
-            for BatchInspectionResult { index, result } in pool.poll() {
+            for BatchInspectionResult {
+                index,
+                result,
+                output_directory,
+                checked_candidates,
+            } in pool.poll()
+            {
                 if let Some(active) = self.active[index].take()
                     && !active.cancellation.load(Ordering::Acquire)
                 {
-                    changed |= entries.settle(active.id, result);
+                    match result {
+                        Ok(InspectionOutcome::Reused {
+                            entry,
+                            source_identity,
+                        }) => {
+                            if entries.merge_inspection(active.id, entry, &source_identity) {
+                                changed = true;
+                            } else if entries.is_inspecting(active.id)
+                                && let Some(path) = entries.path(active.id)
+                            {
+                                // The retained draft was removed or admitted during the read.
+                                // Reinspect against the current candidate set, never resurrect it.
+                                self.pending.push_front((path.to_path_buf(), active.id));
+                            }
+                        }
+                        Ok(InspectionOutcome::Inspected(inspected)) => {
+                            if entries.has_new_reuse_candidate(
+                                &inspected.source_identity,
+                                &checked_candidates,
+                            ) && entries.is_inspecting(active.id)
+                                && let Some(path) = entries.path(active.id)
+                            {
+                                // A sibling may have established this alias during our probe.
+                                // Resolve it on the worker before publishing a second draft.
+                                self.pending.push_front((path.to_path_buf(), active.id));
+                            } else {
+                                changed |= entries.settle_with_output(
+                                    active.id,
+                                    Ok(inspected),
+                                    output_directory,
+                                );
+                            }
+                        }
+                        Err(error) => changed |= entries.settle(active.id, Err(error)),
+                    }
                 }
             }
             if pool.is_complete() {

@@ -176,7 +176,6 @@ impl Application {
             });
         self.source_entry = Some(id);
         self.source_entry_return = Some(origin);
-        self.pending_source_entry = None;
 
         self.queue_action_error = None;
         self.operation_action_error = None;
@@ -234,11 +233,14 @@ impl Application {
                     self.source_entry = None;
                     self.source_entry_return = None;
                     self.source_entry_stack.clear();
-                    self.pending_source_entry = None;
                     self.source_error = None;
                     self.show_no_source();
                 } else {
-                    self.show_workspace(active_operation)
+                    self.show_workspace(
+                        self.source_entry
+                            .and_then(|id| self.queue.entries.operation(id))
+                            .unwrap_or(active_operation),
+                    )
                 }
             }
         }
@@ -271,7 +273,6 @@ impl Application {
     }
 
     pub fn close_source(&mut self) {
-        self.pending_source_entry = None;
         if let Some(origin) = self.source_entry_return {
             let previous = self.source_entry_stack.pop();
             self.source_entry = previous.and_then(|selection| selection.entry);
