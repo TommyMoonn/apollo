@@ -1,16 +1,18 @@
 //! Effective appearance coordination and native window material lifecycle.
 use super::{ApolloRoot, lifecycle::ExitState};
 use crate::platform::native;
+use ::ui::design::themes::work::ThemeWork;
 use ::ui::{
     components,
     design::{Palette, themes::ResolvedThemes},
 };
 use app_core::settings::{self, AppSettings, ReduceMotion, ThemePreference};
 use gpui::{Context, Subscription, Window, WindowAppearance};
-use std::path::Path;
+use std::sync::Arc;
 
 pub(super) struct AppearanceState {
-    pub(super) themes: ResolvedThemes,
+    pub(super) themes: Arc<ResolvedThemes>,
+    pub(super) theme_work: ThemeWork,
     window_capabilities: settings::WindowCapabilities,
     backdrop_lifecycle: native::BackdropLifecycle,
     _appearance_subscription: Option<Subscription>,
@@ -20,10 +22,9 @@ pub(super) struct AppearanceState {
 impl AppearanceState {
     pub(super) fn new(
         preferences: &AppSettings,
-        settings_path: Option<&Path>,
+        themes: ResolvedThemes,
         cx: &mut Context<ApolloRoot>,
     ) -> Self {
-        let themes = ResolvedThemes::load(preferences, settings_path);
         ::ui::design::apply_typeface(preferences.typeface(), cx.text_system());
         ::ui::design::apply_font_size(preferences.font_size());
         ::ui::design::apply_ui_zoom(preferences.ui_zoom());
@@ -42,7 +43,8 @@ impl AppearanceState {
             high_contrast: native::high_contrast_enabled(),
         };
         Self {
-            themes,
+            themes: Arc::new(themes),
+            theme_work: ThemeWork::default(),
             window_capabilities,
             backdrop_lifecycle: native::BackdropLifecycle::default(),
             _appearance_subscription: None,

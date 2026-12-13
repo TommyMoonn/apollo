@@ -1658,7 +1658,6 @@ impl ApolloRoot {
     pub(super) fn enter_settings_presentation(&mut self, cx: &mut Context<Self>) {
         self.reload_themes();
         self.settings_ui.settings_page = SettingsPage::Appearance;
-        self.settings_ui.theme_message = None;
         self.settings_ui.settings_scroll = SmoothScroll::vertical(cx.entity_id());
         self.settings_ui.theme_scroll =
             std::array::from_fn(|_| SmoothScroll::horizontal(cx.entity_id()));

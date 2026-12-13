@@ -55,17 +55,18 @@ fn run_output_action_with(
 
 #[cfg(windows)]
 pub(crate) fn open_directory(path: &Path) -> io::Result<()> {
-    if !path.metadata()?.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "The directory is unavailable",
-        ));
-    }
-    launch_output(OutputAction::Open, path)
+    // Use the folder-specific shell verb, not a file's default application.
+    // Directory creation and validation have already settled on the worker.
+    launch_shell(OutputAction::Open, path, true)
 }
 
 #[cfg(windows)]
 fn launch_output(action: OutputAction, path: &Path) -> io::Result<()> {
+    launch_shell(action, path, false)
+}
+
+#[cfg(windows)]
+fn launch_shell(action: OutputAction, path: &Path, directory: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         Win32::{
@@ -89,7 +90,7 @@ fn launch_output(action: OutputAction, path: &Path) -> io::Result<()> {
             let result = unsafe {
                 ShellExecuteW(
                     None,
-                    w!("open"),
+                    if directory { w!("explore") } else { w!("open") },
                     PCWSTR(path.as_ptr()),
                     PCWSTR::null(),
                     PCWSTR::null(),

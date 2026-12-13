@@ -16,6 +16,8 @@ use app_core::settings::{
 
 use super::{Palette, composite, contrast, luminance, mix_rgb};
 
+pub mod work;
+
 const MAX_THEME_BYTES: usize = 64 * 1024;
 
 // Explicit manifest: the assets are compiled into both portable and installed builds.
@@ -303,11 +305,13 @@ fn validate_palette(palette: Palette) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct ResolvedTheme {
     pub palette: Palette,
     pub warning: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct ThemeEntry {
     pub id: String,
     pub name: String,
@@ -395,6 +399,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Catalog and effective palettes are retained together. Changing System appearance
 /// or selecting an installed variant never reads disk.
+#[derive(Clone)]
 pub struct ResolvedThemes {
     entries: Vec<ThemeEntry>,
     pub warnings: Vec<String>,
@@ -405,6 +410,24 @@ pub struct ResolvedThemes {
 
 impl ResolvedThemes {
     pub fn load(settings: &AppSettings, settings_path: Option<&Path>) -> Self {
+        Self::load_catalog(settings, settings_path, false)
+    }
+
+    /// Resolve both saved slots before the window is shown. Unselected gallery
+    /// entries are not needed until Settings is opened.
+    pub fn load_selected(settings: &AppSettings, settings_path: Option<&Path>) -> Self {
+        Self::load_catalog(settings, settings_path, true)
+    }
+
+    fn load_catalog(
+        settings: &AppSettings,
+        settings_path: Option<&Path>,
+        selected_only: bool,
+    ) -> Self {
+        let selected = [
+            settings.theme_id(ThemePolarity::Dark),
+            settings.theme_id(ThemePolarity::Light),
+        ];
         let directory = settings_path
             .and_then(Path::parent)
             .map(|path| path.join("themes"));
@@ -418,6 +441,9 @@ impl ResolvedThemes {
         let mut entries = vec![builtin];
         let mut warnings = Vec::new();
         for &(id, bytes) in BUNDLED_THEMES {
+            if selected_only && !selected.contains(&id) {
+                continue;
+            }
             match ThemeEntry::from_bytes(bytes.to_vec(), Some(id)) {
                 Ok(mut entry) => {
                     entry.bytes = None;
@@ -426,7 +452,9 @@ impl ResolvedThemes {
                 Err(error) => warnings.push(format!("Bundled theme '{id}': {error}")),
             }
         }
-        if let Some(directory) = &directory {
+        if let Some(directory) = &directory
+            && (!selected_only || selected.iter().any(|id| !reserved_theme_id(id)))
+        {
             match fs::read_dir(directory) {
                 Ok(files) => {
                     for file in files {
@@ -439,6 +467,14 @@ impl ResolvedThemes {
                         };
                         let path = file.path();
                         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                            continue;
+                        }
+                        if selected_only
+                            && !path
+                                .file_stem()
+                                .and_then(|id| id.to_str())
+                                .is_some_and(|id| selected.contains(&id) && !reserved_theme_id(id))
+                        {
                             continue;
                         }
                         let result = path
@@ -614,6 +650,65 @@ mod tests {
 
     fn parse(document: Value) -> Result<ThemeDocument, String> {
         ThemeDocument::parse(&serde_json::to_vec(&document).unwrap(), "graphite")
+    }
+
+    #[test]
+    fn startup_resolves_saved_slots_without_loading_unselected_catalog_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let directory = temp.path().join("themes");
+        fs::create_dir(&directory).unwrap();
+        fs::write(
+            directory.join("graphite.json"),
+            serde_json::to_vec(&example()).unwrap(),
+        )
+        .unwrap();
+        fs::write(directory.join("broken.json"), b"invalid").unwrap();
+        let mut other = example();
+        other["id"] = json!("other");
+        fs::write(
+            directory.join("other.json"),
+            serde_json::to_vec(&other).unwrap(),
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        for (dark, light) in [
+            (BUILTIN_THEME_ID, BUILTIN_THEME_ID),
+            ("graphite", "nord-light"),
+            ("missing", "graphite"),
+            ("broken", "catppuccin-latte"),
+            ("nord-light", "graphite"), // selected theme lacks requested polarity
+        ] {
+            settings.set_theme_id(ThemePolarity::Dark, dark);
+            settings.set_theme_id(ThemePolarity::Light, light);
+            let startup = ResolvedThemes::load_selected(&settings, Some(&path));
+            let full = ResolvedThemes::load(&settings, Some(&path));
+            for system_is_light in [false, true] {
+                let initial = startup.effective(ThemePreference::System, system_is_light);
+                let loaded = full.effective(ThemePreference::System, system_is_light);
+                assert_eq!(initial.palette, loaded.palette);
+                assert_eq!(initial.warning, loaded.warning);
+            }
+            assert!(
+                startup
+                    .entries()
+                    .iter()
+                    .all(|entry| [BUILTIN_THEME_ID, dark, light].contains(&entry.id.as_str()))
+            );
+            assert!(full.entries().iter().any(|entry| entry.id == "other"));
+            assert!(
+                full.warnings
+                    .iter()
+                    .any(|warning| warning.contains("broken.json"))
+            );
+            assert_eq!(
+                startup
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("broken.json")),
+                dark == "broken"
+            );
+        }
     }
 
     #[test]

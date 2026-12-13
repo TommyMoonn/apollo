@@ -47,6 +47,7 @@ use app_core::settings::{self, AppSettings};
 use super::{file_intake, shell, title_bar};
 use ::ui::{
     components::{self, ActionState, Button, ConfirmationModal, ProgressState, Tone},
+    design::themes::ResolvedThemes,
     design::{METRICS as M, Palette, TextRole, ui_px},
     motion::SmoothScroll,
 };
@@ -80,11 +81,12 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
         settings_file: SettingsFile,
         preferences: AppSettings,
+        themes: ResolvedThemes,
     ) -> Self {
         let lifecycle = ForegroundLifecycle::new(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let appearance = AppearanceState::new(&preferences, settings_file.path(), cx);
+        let appearance = AppearanceState::new(&preferences, themes, cx);
         let settings_ui =
             SettingsPresentation::new(&preferences, appearance.capabilities(), window, cx);
         let core = Application::with_settings(preferences);
@@ -591,9 +593,15 @@ impl Render for ApolloRoot {
 }
 
 pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
-    let (opening, display_id, work, placement) = cx.update(|cx| {
-        ::ui::icons::register_fonts(cx.text_system())?;
+    // Start disk/parsing work independently of the required native font setup.
+    let startup = cx.background_executor().spawn(async {
         let (settings_file, preferences) = SettingsFile::load(settings::settings_path());
+        let themes = ResolvedThemes::load_selected(&preferences, settings_file.path());
+        (settings_file, preferences, themes)
+    });
+    cx.update(|cx| ::ui::icons::register_fonts(cx.text_system()))?;
+    let (settings_file, preferences, themes) = startup.await;
+    let (opening, display_id, work, placement) = cx.update(|cx| {
         let window_preferences = preferences.interface.window;
         let remembered = preferences.remembered_window();
         let display = remembered
@@ -643,7 +651,9 @@ pub async fn open_root(cx: &mut gpui::AsyncApp) -> Result<(), String> {
                 }),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| ApolloRoot::new(window, cx, settings_file, preferences)),
+            move |window, cx| {
+                cx.new(|cx| ApolloRoot::new(window, cx, settings_file, preferences, themes))
+            },
         );
         Ok::<_, String>((opening, display_id, work, placement))
     })?;

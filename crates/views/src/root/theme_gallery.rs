@@ -5,9 +5,10 @@ use gpui::{
 };
 
 use crate::platform::native;
+use ::ui::design::themes::work::ThemeAction;
 use ::ui::{
     components::{self, ActionState, Button, IconRole, Tone},
-    design::{METRICS as M, Palette, TextRole, radius_px, themes::ResolvedThemes, ui_px},
+    design::{METRICS as M, Palette, TextRole, radius_px, ui_px},
 };
 use app_core::{
     app::{
@@ -19,6 +20,7 @@ use app_core::{
     },
     settings::{self, ThemePolarity, ThemePreference},
 };
+use std::sync::Arc;
 
 use super::ApolloRoot;
 
@@ -229,13 +231,13 @@ impl ApolloRoot {
     }
 
     pub(super) fn reload_themes(&mut self) {
-        let _ = self.settings_file.ensure_path(settings::settings_path);
-        self.appearance.themes =
-            ResolvedThemes::load(self.core.settings(), self.settings_file.path());
+        self.start_theme_action(ThemeAction::Reload, "Loading themes…");
     }
 
     fn can_manage_themes(&self) -> bool {
-        self.can_navigate() && matches!(self.core.navigation(), NavigationState::Settings { .. })
+        self.can_navigate()
+            && !self.appearance.theme_work.is_pending()
+            && matches!(self.core.navigation(), NavigationState::Settings { .. })
     }
 
     fn choose_theme(&mut self, id: &str, polarity: ThemePolarity, cx: &mut Context<Self>) {
@@ -243,11 +245,11 @@ impl ApolloRoot {
             return;
         }
         let before = self.core.settings().clone();
-        if !self
-            .appearance
-            .themes
-            .select(self.core.settings_mut(), id, polarity)
-        {
+        if !Arc::make_mut(&mut self.appearance.themes).select(
+            self.core.settings_mut(),
+            id,
+            polarity,
+        ) {
             return;
         }
         self.sync_window_appearance(cx);
@@ -291,41 +293,83 @@ impl ApolloRoot {
         if !matches!(self.core.navigation(), NavigationState::Settings { .. }) {
             return;
         }
-        let result = match (completion.target, completion.outcome) {
-            (_, DialogOutcome::Cancelled) => return,
-            (_, DialogOutcome::Failed(error)) => Err(error),
-            (DialogTarget::ThemeImport, DialogOutcome::Selected(path)) => {
-                self.appearance.themes.import(&path).map(|id| {
-                    self.reload_themes();
-                    format!("Imported '{id}'. Choose its variant below.")
-                })
+        match (completion.target, completion.outcome) {
+            (_, DialogOutcome::Cancelled) => {}
+            (_, DialogOutcome::Failed(error)) => {
+                self.settings_ui.theme_message = Some(format!("Theme action failed: {error}"));
             }
-            (DialogTarget::ThemeExport, DialogOutcome::Selected(path)) => export
-                .ok_or_else(|| "No theme was selected for export.".to_owned())
-                .and_then(|id| {
-                    self.appearance
-                        .themes
-                        .export(&id, &path)
-                        .map(|()| format!("Exported '{id}'."))
-                }),
-            _ => Err("Unexpected theme file selection.".into()),
+            (DialogTarget::ThemeImport, DialogOutcome::Selected(path)) => {
+                self.start_theme_action(ThemeAction::Import(path), "Importing theme…");
+            }
+            (DialogTarget::ThemeExport, DialogOutcome::Selected(destination)) => {
+                if let Some(id) = export {
+                    self.start_theme_action(
+                        ThemeAction::Export { id, destination },
+                        "Exporting theme…",
+                    );
+                } else {
+                    self.settings_ui.theme_message =
+                        Some("No theme was selected for export.".into());
+                }
+            }
+            _ => self.settings_ui.theme_message = Some("Unexpected theme file selection.".into()),
+        }
+    }
+
+    fn start_theme_action(&mut self, action: ThemeAction, pending_message: &str) {
+        if self.appearance.theme_work.is_pending() || self.core.is_closing() {
+            return;
+        }
+        let _ = self.settings_file.ensure_path(settings::settings_path);
+        let wake = self.lifecycle.wake.clone();
+        let result = self.appearance.theme_work.start(
+            action,
+            Arc::clone(&self.appearance.themes),
+            self.core.settings().clone(),
+            self.settings_file.path().map(std::path::Path::to_owned),
+            move || app_core::app::background::notify(&wake),
+        );
+        self.settings_ui.theme_message = Some(match result {
+            Ok(()) => pending_message.into(),
+            Err(error) => format!("Theme action failed: {error}"),
+        });
+    }
+
+    pub(super) fn settle_theme_work(&mut self) -> bool {
+        let Some(result) = self.appearance.theme_work.poll() else {
+            return false;
         };
-        self.settings_ui.theme_message =
-            Some(result.unwrap_or_else(|error| format!("Theme action failed: {error}")));
+        // Close owns the terminal wait, but an already-accepted action must
+        // not change the closing window or launch the shell after retirement.
+        if self.core.is_closing() {
+            return true;
+        }
+        match result {
+            Ok(completion) => {
+                if let Some(catalog) = completion.catalog {
+                    self.appearance.themes = Arc::new(catalog);
+                }
+                self.settings_ui.theme_message = completion.message;
+                if let Some(path) = completion.reveal
+                    && self.lifecycle.exit == super::lifecycle::ExitState::Open
+                {
+                    self.settings_ui.theme_message = native::open_directory(&path)
+                        .err()
+                        .map(|error| format!("Could not open themes folder: {error}"));
+                }
+            }
+            Err(error) => {
+                self.settings_ui.theme_message = Some(format!("Theme action failed: {error}"))
+            }
+        }
+        true
     }
 
     fn reveal_themes(&mut self, cx: &mut Context<Self>) {
         if !self.can_manage_themes() {
             return;
         }
-        let result = self
-            .appearance
-            .themes
-            .ensure_directory()
-            .and_then(|path| native::open_directory(path).map_err(|e| e.to_string()));
-        self.settings_ui.theme_message = result
-            .err()
-            .map(|error| format!("Could not open themes folder: {error}"));
+        self.start_theme_action(ThemeAction::Reveal, "Opening themes folder…");
         cx.notify();
     }
 
@@ -356,14 +400,7 @@ impl ApolloRoot {
             return;
         };
         if confirmed {
-            let result = self.appearance.themes.remove(&id);
-            self.reload_themes();
-            self.settings_ui.theme_message = Some(match result {
-                Ok(()) => format!(
-                    "Removed '{id}'. Any assigned slot uses its built-in fallback until reassigned."
-                ),
-                Err(error) => format!("Could not remove theme: {error}"),
-            });
+            self.start_theme_action(ThemeAction::Remove(id), "Removing theme…");
         }
         let previous = self.previous_focus.take();
         window.focus(
@@ -422,7 +459,6 @@ impl ApolloRoot {
             ));
             reload.state = ActionState::Enabled(Box::new(cx.listener(|root, _, _, cx| {
                 root.reload_themes();
-                root.settings_ui.theme_message = None;
                 cx.notify();
             })));
         }
@@ -454,9 +490,13 @@ impl ApolloRoot {
             "theme-system",
             "Follow system appearance",
             follows_system,
-            if enabled {
+            // Both polarity slots are already resolved; switching mode does
+            // not conflict with a catalog action or change its selected IDs.
+            if self.can_navigate() {
                 Some(Box::new(cx.listener(|root, _, window, cx| {
-                    if root.can_manage_themes() {
+                    if root.can_navigate()
+                        && matches!(root.core.navigation(), NavigationState::Settings { .. })
+                    {
                         let mode = if root.core.settings().theme() == ThemePreference::System {
                             match ThemePreference::System
                                 .polarity(window.appearance() == gpui::WindowAppearance::Light)
