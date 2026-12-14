@@ -1,4 +1,4 @@
-name: CI
+name: ci
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   formatting:
-    name: formatting
+    name: rust formatting
     runs-on: windows-latest
     timeout-minutes: 10
 
@@ -51,11 +51,11 @@ jobs:
           cargo --version
           Write-Host "Runner: $env:RUNNER_OS $env:RUNNER_ARCH ($env:ImageVersion)"
 
-      - name: Check formatting
+      - name: Check Rust formatting
         run: cargo fmt --all --check
 
   lint:
-    name: lint
+    name: rust lint
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -97,11 +97,11 @@ jobs:
           workspaces: . -> target
           cache-bin: 'false'
 
-      - name: Lint
+      - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   test-build:
-    name: tests and build
+    name: rust tests and build
     runs-on: windows-latest
     timeout-minutes: 45
 
@@ -143,7 +143,7 @@ jobs:
           workspaces: . -> target
           cache-bin: 'false'
 
-      - name: Test Rust
+      - name: Run Rust tests
         run: cargo test --locked --workspace --all-targets
 
       - name: Build application
@@ -211,10 +211,10 @@ jobs:
             echo '## Required validation'
             echo '| Job | Result |'
             echo '| --- | --- |'
-            printf '| Formatting | %s |\n' "${FORMATTING_RESULT:-missing}"
-            printf '| Lint | %s |\n' "${LINT_RESULT:-missing}"
-            printf '| Test and build | %s |\n' "${TEST_BUILD_RESULT:-missing}"
-            printf '| Release metadata and tooling tests | %s |\n' "${RELEASE_METADATA_RESULT:-missing}"
+            printf '| rust formatting | %s |\n' "${FORMATTING_RESULT:-missing}"
+            printf '| rust lint | %s |\n' "${LINT_RESULT:-missing}"
+            printf '| rust tests and build | %s |\n' "${TEST_BUILD_RESULT:-missing}"
+            printf '| release metadata | %s |\n' "${RELEASE_METADATA_RESULT:-missing}"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [[ "${FORMATTING_RESULT:-}" != success ||

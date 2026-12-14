@@ -1,4 +1,4 @@
-name: Windows packaging
+name: windows packaging
 
 on:
   workflow_call:
@@ -36,7 +36,7 @@ permissions:
 
 jobs:
   package:
-    name: Build and accept Windows packages
+    name: windows packaging and acceptance
     runs-on: windows-latest
     timeout-minutes: 75
     permissions:

@@ -1,4 +1,4 @@
-name: Windows artifact verification
+name: windows artifact verification
 
 on:
   workflow_call:
@@ -36,7 +36,7 @@ permissions:
 
 jobs:
   verify:
-    name: Independently verify downloaded Windows artifacts
+    name: windows artifact verification
     runs-on: windows-latest
     timeout-minutes: 15
     outputs:

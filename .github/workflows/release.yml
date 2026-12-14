@@ -1,8 +1,8 @@
-name: Release
+name: release
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [ci]
     types: [completed]
     branches: [main]
 
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   detect:
-    name: Detect release candidate
+    name: release detection
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -46,7 +46,7 @@ jobs:
           done
           workflow=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml")
           jq -e --argjson id "$CI_WORKFLOW_ID" \
-            '.id == $id and .path == ".github/workflows/ci.yml" and .name == "CI"' <<<"$workflow" >/dev/null
+            '.id == $id and .path == ".github/workflows/ci.yml" and .name == "ci"' <<<"$workflow" >/dev/null
           run=$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT")
           jq -e --arg sha "$CANDIDATE_SHA" --argjson run "$CI_RUN_ID" \
             --argjson attempt "$CI_ATTEMPT" --argjson workflow "$CI_WORKFLOW_ID" --argjson repo "$REPOSITORY_ID" \
@@ -102,7 +102,7 @@ jobs:
           fi
 
   build:
-    name: Build and accept Windows release
+    name: windows release build
     needs: detect
     if: needs.detect.outputs.candidate == 'true'
     permissions:
@@ -115,7 +115,7 @@ jobs:
       release-candidate: true
 
   verify:
-    name: Verify transferred release artifacts
+    name: artifact verification
     needs: [detect, build]
     permissions:
       actions: read
@@ -131,7 +131,7 @@ jobs:
       run-attempt: ${{ needs.build.outputs.run-attempt }}
 
   publish:
-    name: Publish verified release
+    name: release publication
     needs: [detect, verify]
     runs-on: windows-latest
     timeout-minutes: 30
