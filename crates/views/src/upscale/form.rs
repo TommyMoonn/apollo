@@ -42,6 +42,7 @@ impl ApolloRoot {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
+        footer_owns_source: bool,
     ) -> (gpui::Div, bool) {
         use crate::upscale::{
             PRESET_TARGETS, parse_custom_dimensions, sizing_preview, target_label,
@@ -70,7 +71,7 @@ impl ApolloRoot {
                 PRESET_TARGETS.into_iter().chain([custom]).map(|choice| {
                     let label = target_label(choice);
                     let mut button = Button::new(label, label, Tone::Standard);
-                    if enabled && (!choice.is_custom() || media.is_some()) {
+                    if enabled {
                         let action = Box::new(cx.listener(move |root, _, _, cx| {
                             if root.can_navigate()
                                 && root.core.select_upscale_target(session, choice)
@@ -185,11 +186,7 @@ impl ApolloRoot {
                             .map(|(index, label)| {
                                 let input = controls.inputs[index].clone();
                                 input.update(cx, |field, _| {
-                                    field.sync(
-                                        &controls.values[index],
-                                        enabled && media.is_some(),
-                                        palette,
-                                    )
+                                    field.sync(&controls.values[index], enabled, palette)
                                 });
                                 div()
                                     .flex()
@@ -206,17 +203,14 @@ impl ApolloRoot {
         let ([source, boundary, output], message) = media.map_or_else(
             || {
                 (
-                    [
-                        "Pending inspection".into(),
-                        "Pending inspection".into(),
-                        "Pending inspection".into(),
-                    ],
-                    None,
+                    std::array::from_fn(|_| "\u{2014}".to_owned()),
+                    text_error.map(str::to_owned),
                 )
             },
             |media| sizing_preview(media, target, text_error),
         );
-        let (encoding, ready) = self.upscale_encoding(palette, window, cx, message.is_none());
+        let (encoding, ready) =
+            self.upscale_encoding(palette, window, cx, message.is_none(), footer_owns_source);
         let body = body
             .child(
                 div()
@@ -260,6 +254,7 @@ impl ApolloRoot {
         window: &Window,
         cx: &mut Context<Self>,
         sizing_valid: bool,
+        footer_owns_source: bool,
     ) -> (gpui::Div, bool) {
         use crate::upscale::{
             CODEC_OPTIONS, ENCODER_OPTIONS, EncodingState, configuration_ready,
@@ -360,10 +355,10 @@ impl ApolloRoot {
             .items_center()
             .gap(ui_px(M.compact))
             .child(TextRole::Control.apply(div()).child("Quality"));
-        if let EncodingState::Ready(encoder) = &state {
-            let backend = encoder.backend;
+        // Explicit selections edit their own scale before encoder verification.
+        if let Some(backend) = draft.quality_backend(capabilities) {
             let (unit, min, max) = quality_range(backend);
-            let value = match encoder.quality {
+            let value = match draft.quality(backend) {
                 EncoderQuality::Cpu(value) => value.value(),
                 EncoderQuality::NvidiaNvenc(value) => value.value(),
             };
@@ -502,10 +497,12 @@ impl ApolloRoot {
                     .gap(ui_px(M.rule))
                     .child(row().child(encoder_label).child(encoder_dropdown))
                     .children(match state {
-                        EncodingState::Unavailable(reason) => Some(components::inline_message(
-                            format!("NVIDIA NVENC is unavailable: {reason}"),
-                            palette,
-                        )),
+                        EncodingState::Unavailable(_) if !footer_owns_source => {
+                            Some(components::inline_message(
+                                app_core::app::upscale::NVENC_UNAVAILABLE,
+                                palette,
+                            ))
+                        }
                         _ => None,
                     }),
             )

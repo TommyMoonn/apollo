@@ -127,12 +127,18 @@ impl ApolloRoot {
         use crate::output;
         use ::ui::text_input::{Changed, TextInput};
         use app_core::app::dialogs::OutputDraft;
+        // The footer explanation already names this file's blocker when it is
+        // the first fix; never repeat it beneath the output controls.
+        let footer_owns_source = self.core.source_workspace_entry_id().is_some_and(|id| {
+            self.core.start_status().and_then(|status| status.first_fix)
+                == Some(app_core::app::queue::WaitingTarget::Pending(id))
+        });
         let mixer_sections =
             (operation == Operation::AudioMix).then(|| self.mixer_sections(palette, window, cx));
         let extract_sections =
             (operation == Operation::AudioExtract).then(|| self.extract_sections(palette, cx));
         let (upscale_sections, upscale_ready) = if operation == Operation::VideoUpscale {
-            let (body, ready) = self.upscale_form(palette, window, cx);
+            let (body, ready) = self.upscale_form(palette, window, cx, footer_owns_source);
             (Some(body), ready)
         } else {
             (None, true)
@@ -151,7 +157,7 @@ impl ApolloRoot {
             None
         };
         let snapshot = match operation {
-            Operation::Remux => crate::remux::output_snapshot(&self.core),
+            Operation::Remux => crate::remux::output_snapshot(&self.core, footer_owns_source),
             Operation::AudioMix => crate::audio_mix::output_snapshot(&mut self.core),
             Operation::AudioExtract => crate::audio_extract::output_snapshot(&self.core),
             Operation::VideoUpscale => crate::upscale::output_snapshot(&self.core),
@@ -327,12 +333,6 @@ impl ApolloRoot {
             .operation_action_error()
             .filter(|(owner, _)| *owner == operation)
             .map(|(_, error)| error);
-        // The footer explanation already names this file's blocker when it is
-        // the first fix; never repeat it beneath the output controls.
-        let footer_owns_source = self.core.source_workspace_entry_id().is_some_and(|id| {
-            self.core.start_status().and_then(|status| status.first_fix)
-                == Some(app_core::app::queue::WaitingTarget::Pending(id))
-        });
         let body = div()
             .flex()
             .flex_col()

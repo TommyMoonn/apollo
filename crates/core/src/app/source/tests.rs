@@ -478,13 +478,26 @@ fn provisional_operation_edits_survive_metadata_and_preserve_readiness() {
     let quality = CpuQuality::new(22).unwrap();
     assert!(app.set_upscale_quality(session, VideoCodec::H265, EncoderQuality::Cpu(quality)));
     assert!(!app.set_upscale_quality(session, VideoCodec::H264, EncoderQuality::Cpu(quality)));
-    assert!(!app.select_upscale_target(
+    assert!(app.select_upscale_target(
         session,
         UpscaleTarget::Custom {
             max_width: 4000,
             max_height: 2000
         }
     ));
+    assert_eq!(
+        app.upscale_context().unwrap().2.target().boundary(),
+        (7680, 4320)
+    );
+    assert!(app.set_upscale_boundary(session, 4000, 2000));
+    use ::media::upscale::model::NvencQuality;
+    assert!(app.select_upscale_encoder(session, VideoEncoderSelection::NvidiaNvenc));
+    let cq = NvencQuality::new(24).unwrap();
+    assert!(app.set_upscale_quality(session, VideoCodec::H265, EncoderQuality::NvidiaNvenc(cq)));
+    assert!(app.select_upscale_codec(session, VideoCodec::H264));
+    assert!(!app.set_upscale_quality(session, VideoCodec::H265, EncoderQuality::NvidiaNvenc(cq)));
+    assert!(app.select_upscale_codec(session, VideoCodec::H265));
+    assert!(app.select_upscale_encoder(session, VideoEncoderSelection::Cpu));
     let upscale_output = custom.join("upscaled.mp4");
     app.upscale_draft_mut(session)
         .unwrap()
@@ -546,7 +559,14 @@ fn provisional_operation_edits_survive_metadata_and_preserve_readiness() {
     assert!(app.start_blocker().is_some());
     assert!(app.select_operation(Operation::VideoUpscale));
     let (_, metadata, draft) = app.upscale_context().unwrap();
-    assert_eq!(draft.target(), UpscaleTarget::Uhd8k);
+    assert_eq!(
+        draft.target(),
+        UpscaleTarget::Custom {
+            max_width: 4000,
+            max_height: 2000
+        }
+    );
+    assert_eq!(draft.nvenc_quality(VideoCodec::H265), cq);
     assert_eq!(draft.codec(), VideoCodec::H265);
     assert_eq!(draft.encoder_selection(), VideoEncoderSelection::Cpu);
     assert_eq!(draft.cpu_quality(VideoCodec::H265), quality);

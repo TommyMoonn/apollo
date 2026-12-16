@@ -2,8 +2,9 @@
 
 use super::{
     model::{
-        CpuQuality, NvencQuality, UpscaleDefaults, UpscaleEncoderSettings, UpscaleRequest,
-        UpscaleTarget, VideoCodec, VideoEncoderSelection, capability_for_codec,
+        CpuQuality, EncoderQuality, NvencQuality, UpscaleDefaults, UpscaleEncoderSettings,
+        UpscaleRequest, UpscaleTarget, VideoCodec, VideoEncoderBackend, VideoEncoderSelection,
+        capability_for_codec,
     },
     sizing::{OutputDimensions, calculate_output_dimensions, resolve_target_boundary},
     validation::{UpscaleValidationError, validate_upscale_request},
@@ -198,14 +199,54 @@ impl UpscaleDraft {
         self.custom_boundary
     }
 
-    pub fn set_custom_boundary(&mut self, media: &MediaFile, max_width: u32, max_height: u32) {
+    /// Before metadata, Custom starts from the saved bounds or the selected
+    /// preset's nominal bounds. Aspect fitting waits for source dimensions.
+    pub fn select_provisional_custom_target(&mut self) {
+        if self.target.is_custom() {
+            return;
+        }
+        let (max_width, max_height) = self
+            .custom_boundary
+            .unwrap_or_else(|| self.target.boundary());
+        self.target = UpscaleTarget::Custom {
+            max_width,
+            max_height,
+        };
         self.custom_boundary = Some((max_width, max_height));
-        if matches!(self.target, UpscaleTarget::Custom { .. }) {
+    }
+
+    /// The generated name needs source dimensions, so it updates on inspection.
+    pub fn set_provisional_custom_boundary(&mut self, max_width: u32, max_height: u32) {
+        self.custom_boundary = Some((max_width, max_height));
+        if self.target.is_custom() {
             self.target = UpscaleTarget::Custom {
                 max_width,
                 max_height,
             };
+        }
+    }
+
+    pub fn set_custom_boundary(&mut self, media: &MediaFile, max_width: u32, max_height: u32) {
+        self.set_provisional_custom_boundary(max_width, max_height);
+        if self.target.is_custom() {
             self.refresh_generated_output_stem(media);
+        }
+    }
+
+    /// The backend whose quality the user edits, if it is already known.
+    pub fn quality_backend(
+        &self,
+        capabilities: UpscaleEncoderCapabilities<'_>,
+    ) -> Option<VideoEncoderBackend> {
+        quality_backend(self.encoder_selection(), self.codec, capabilities)
+    }
+
+    pub fn quality(&self, backend: VideoEncoderBackend) -> EncoderQuality {
+        match backend {
+            VideoEncoderBackend::Cpu => EncoderQuality::Cpu(self.cpu_quality(self.codec)),
+            VideoEncoderBackend::NvidiaNvenc => {
+                EncoderQuality::NvidiaNvenc(self.nvenc_quality(self.codec))
+            }
         }
     }
 
@@ -325,6 +366,27 @@ impl UpscaleDraft {
 pub enum UpscaleEncoderCapabilities<'a> {
     Checking,
     Ready(&'a VideoEncoderCapabilities),
+}
+
+/// Explicit selections fix the quality scale before encoder verification. Auto
+/// waits for the codec's capability because it may resolve to either backend.
+pub fn quality_backend(
+    selection: VideoEncoderSelection,
+    codec: VideoCodec,
+    capabilities: UpscaleEncoderCapabilities<'_>,
+) -> Option<VideoEncoderBackend> {
+    match (selection, capabilities) {
+        (VideoEncoderSelection::Cpu, _) => Some(VideoEncoderBackend::Cpu),
+        (VideoEncoderSelection::NvidiaNvenc, _) => Some(VideoEncoderBackend::NvidiaNvenc),
+        (VideoEncoderSelection::Auto, UpscaleEncoderCapabilities::Checking) => None,
+        (VideoEncoderSelection::Auto, UpscaleEncoderCapabilities::Ready(capabilities)) => Some(
+            if *capability_for_codec(capabilities, codec) == VideoEncoderCapability::Available {
+                VideoEncoderBackend::NvidiaNvenc
+            } else {
+                VideoEncoderBackend::Cpu
+            },
+        ),
+    }
 }
 
 pub fn source_dimensions(media: &MediaFile) -> Option<(u32, u32)> {

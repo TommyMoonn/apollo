@@ -1,9 +1,9 @@
-use ::media::upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities};
+use ::media::upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities, quality_backend};
 use ::media::{
-    media::{model::MediaFile, tools::VideoEncoderCapability},
+    media::model::MediaFile,
     upscale::model::{
         CpuQuality, NvencQuality, UpscaleTarget, VideoCodec, VideoEncoderBackend,
-        VideoEncoderSelection, capability_for_codec,
+        VideoEncoderSelection,
     },
 };
 #[cfg(windows)]
@@ -177,30 +177,6 @@ pub(super) fn quality_range(backend: VideoEncoderBackend) -> (&'static str, u8, 
 pub(super) const CODEC_OPTIONS: [&str; 2] = ["H.264", "H.265"];
 #[cfg(windows)]
 pub(super) const ENCODER_OPTIONS: [&str; 3] = ["Auto", "NVIDIA NVENC", "CPU"];
-fn quality_backend(
-    selection: VideoEncoderSelection,
-    codec: VideoCodec,
-    capabilities: UpscaleEncoderCapabilities<'_>,
-) -> Option<VideoEncoderBackend> {
-    match selection {
-        VideoEncoderSelection::Cpu => Some(VideoEncoderBackend::Cpu),
-        VideoEncoderSelection::NvidiaNvenc => match capabilities {
-            UpscaleEncoderCapabilities::Checking => None,
-            UpscaleEncoderCapabilities::Ready(_) => Some(VideoEncoderBackend::NvidiaNvenc),
-        },
-        VideoEncoderSelection::Auto => match capabilities {
-            UpscaleEncoderCapabilities::Checking => None,
-            UpscaleEncoderCapabilities::Ready(capabilities) => {
-                if *capability_for_codec(capabilities, codec) == VideoEncoderCapability::Available {
-                    Some(VideoEncoderBackend::NvidiaNvenc)
-                } else {
-                    Some(VideoEncoderBackend::Cpu)
-                }
-            }
-        },
-    }
-}
-
 #[cfg(windows)]
 pub(super) fn encoder_option_label(selection: VideoEncoderSelection) -> &'static str {
     match selection {
@@ -317,6 +293,11 @@ mod tests {
         assert!(matches!(encoding_state(&draft, ready),
             EncodingState::Ready(encoder) if encoder.quality == EncoderQuality::Cpu(CpuQuality::H265_DEFAULT)));
         draft.set_encoder_selection(VideoEncoderSelection::NvidiaNvenc);
+        assert_eq!(
+            draft.quality_backend(checking),
+            Some(VideoEncoderBackend::NvidiaNvenc)
+        );
+        assert_eq!(encoding_state(&draft, checking), EncodingState::Checking);
         assert_eq!(
             encoding_state(&draft, ready),
             EncodingState::Unavailable("driver missing".into())

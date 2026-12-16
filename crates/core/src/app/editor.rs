@@ -240,7 +240,11 @@ impl OperationEditorState {
                     )
                     .map(|result| result.map(QueuedOperation::Upscale))
                     .transpose()
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| match error {
+                        ::media::upscale::validation::UpscaleValidationError::NvencUnavailable { .. } =>
+                            super::upscale::NVENC_UNAVAILABLE.to_owned(),
+                        other => other.to_string(),
+                    });
             }
             Operation::Remux => self
                 .remux

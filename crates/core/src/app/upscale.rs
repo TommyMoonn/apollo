@@ -8,6 +8,9 @@ use ::media::{
     },
 };
 
+/// Keep raw encoder diagnostics out of the fixed-height Start explanation.
+pub const NVENC_UNAVAILABLE: &str = "NVENC unavailable. Choose Auto or CPU.";
+
 impl Application {
     pub fn upscale_context(&self) -> Option<(u64, Option<&MediaFile>, &UpscaleDraft)> {
         match self.navigation() {
@@ -45,29 +48,25 @@ impl Application {
         let path = self
             .source_workspace_path()
             .map(std::path::Path::to_path_buf);
-        if target.is_custom() && self.source_workspace_media().is_none() {
-            return false;
-        }
         let Some((media, draft)) = self.upscale_draft_mut(session) else {
             return false;
         };
-        if let Some(media) = media {
-            if target.is_custom() {
-                draft.select_custom_target(media);
-            } else {
-                draft.set_target(media, target);
+        match (media, target.is_custom()) {
+            (Some(media), true) => draft.select_custom_target(media),
+            (Some(media), false) => draft.set_target(media, target),
+            (None, true) => draft.select_provisional_custom_target(),
+            (None, false) => {
+                let Some(path) = path else {
+                    return false;
+                };
+                draft.set_provisional_target(&path, target);
             }
-        } else if let Some(path) = path {
-            draft.set_provisional_target(&path, target);
-        } else {
-            return false;
         }
         true
     }
 
     pub fn set_upscale_boundary(&mut self, session: u64, width: u32, height: u32) -> bool {
         if self.is_closing()
-            || self.source_workspace_media().is_none()
             || !self
                 .upscale_context()
                 .is_some_and(|(id, _, draft)| id == session && draft.target().is_custom())
@@ -77,10 +76,10 @@ impl Application {
         let Some((media, draft)) = self.upscale_draft_mut(session) else {
             return false;
         };
-        let Some(media) = media else {
-            return false;
-        };
-        draft.set_custom_boundary(media, width, height);
+        match media {
+            Some(media) => draft.set_custom_boundary(media, width, height),
+            None => draft.set_provisional_custom_boundary(width, height),
+        }
         true
     }
     pub fn select_upscale_codec(&mut self, session: u64, codec: VideoCodec) -> bool {
@@ -105,16 +104,17 @@ impl Application {
         let Some((id, _, draft)) = self.upscale_context() else {
             return false;
         };
-        let encoder = draft
-            .encoder_state(self.discovery.upscale_capabilities())
-            .and_then(Result::ok);
-        let Some(encoder) = encoder else {
+        let Some(backend) = draft.quality_backend(
+            self.discovery
+                .upscale_capabilities()
+                .unwrap_or(::media::upscale::draft::UpscaleEncoderCapabilities::Checking),
+        ) else {
             return false;
         };
         if id != session
             || draft.codec() != codec
             || !matches!(
-                (encoder.quality, quality),
+                (draft.quality(backend), quality),
                 (EncoderQuality::Cpu(_), EncoderQuality::Cpu(_))
                     | (
                         EncoderQuality::NvidiaNvenc(_),
@@ -190,6 +190,9 @@ mod tests {
         let cpu = EncoderQuality::Cpu(CpuQuality::new(22).unwrap());
         let nvenc = EncoderQuality::NvidiaNvenc(NvencQuality::new(17).unwrap());
         assert!(!app.set_upscale_quality(session, VideoCodec::H264, nvenc));
+        assert!(app.select_upscale_encoder(session, VideoEncoderSelection::NvidiaNvenc));
+        assert!(app.set_upscale_quality(session, VideoCodec::H264, nvenc));
+        assert!(!app.set_upscale_quality(session, VideoCodec::H264, cpu));
         assert!(app.select_upscale_encoder(session, VideoEncoderSelection::Cpu));
         assert!(app.set_upscale_quality(session, VideoCodec::H264, cpu));
         assert!(app.select_upscale_codec(session, VideoCodec::H265));
@@ -199,11 +202,22 @@ mod tests {
         notifications.recv_timeout(timeout).unwrap();
         assert!(app.discovery.poll());
 
+        assert!(app.select_upscale_encoder(session, VideoEncoderSelection::NvidiaNvenc));
+        app.queue.entries.settle_readiness_for_test();
+        assert!(app.start_blocker().unwrap().contains(NVENC_UNAVAILABLE));
+        assert!(app.select_upscale_encoder(session, VideoEncoderSelection::Auto));
         assert!(app.set_upscale_quality(session, VideoCodec::H265, cpu));
         assert!(!app.set_upscale_quality(session, VideoCodec::H265, nvenc));
         assert!(app.select_upscale_codec(session, VideoCodec::H264));
         assert!(!app.set_upscale_quality(session, VideoCodec::H264, cpu));
-        assert!(app.set_upscale_quality(session, VideoCodec::H264, nvenc));
+        assert_eq!(
+            app.upscale_context()
+                .unwrap()
+                .2
+                .nvenc_quality(VideoCodec::H264)
+                .value(),
+            17
+        );
         assert!(app.select_operation(Operation::Remux));
         assert!(!app.select_upscale_encoder(session, VideoEncoderSelection::Cpu));
         assert!(app.select_operation(Operation::VideoUpscale));

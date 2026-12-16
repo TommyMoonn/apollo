@@ -59,6 +59,7 @@ struct RemuxStreamPresentation {
 pub(super) fn remux_ready_feedback(
     error: &RemuxValidationError,
     presentation: &RemuxPresentation,
+    footer_owns_source: bool,
 ) -> Option<String> {
     match error {
         RemuxValidationError::NoStreams => {
@@ -74,17 +75,18 @@ pub(super) fn remux_ready_feedback(
                 MediaContainer::Mp4 => MediaContainer::Matroska,
                 MediaContainer::Matroska => MediaContainer::Mp4,
             };
-            let stream = presentation.stream_description(*stream_index);
-            if presentation.container_compatible(other) {
-                Some(format!(
-                    "{stream} cannot be copied into {selected}. Use {} instead.",
-                    container_label(other)
-                ))
+            let guidance = if presentation.container_compatible(other) {
+                format!("Use {} instead.", container_label(other))
             } else {
-                Some(format!(
-                    "{stream} cannot be copied into {selected}. Neither MP4 nor MKV can copy every source stream."
-                ))
+                "Neither MP4 nor MKV can copy every source stream.".to_owned()
+            };
+            if footer_owns_source {
+                return Some(guidance);
             }
+            let stream = presentation.stream_description(*stream_index);
+            Some(format!(
+                "{stream} cannot be copied into {selected}. {guidance}"
+            ))
         }
         RemuxValidationError::OutputExtensionMismatch { actual: None, .. }
         | RemuxValidationError::Output(MediaOutputError::InvalidOutputPath(_)) => {
@@ -145,20 +147,22 @@ pub(super) fn select_format(
     let Some(&container) = FORMATS.get(index) else {
         return false;
     };
-    if let Some(draft) = core.remux_draft_mut(session) {
-        draft.set_container(container);
-    }
+    let Some(draft) = core.remux_draft_mut(session) else {
+        return false;
+    };
+    draft.set_container(container);
     true
 }
 
 #[cfg(windows)]
 pub(super) fn output_snapshot(
     core: &app_core::app::Application,
+    footer_owns_source: bool,
 ) -> Option<crate::output::OutputSnapshot> {
     core.remux_context().map(|(session, media, draft)| {
         let feedback = media.and_then(|media| {
             draft.validation(media).err().map(|error| {
-                remux_ready_feedback(&error, &RemuxPresentation::new(media))
+                remux_ready_feedback(&error, &RemuxPresentation::new(media), footer_owns_source)
                     .unwrap_or_else(|| error.to_string())
             })
         });
@@ -218,6 +222,7 @@ mod tests {
                     codec: Some("wmav2".to_owned()),
                 },
                 &presentation,
+                false,
             ),
             Some("Stream 4 (audio, WMAV2) cannot be copied into MP4. Use MKV instead.".to_owned())
         );
@@ -231,21 +236,21 @@ mod tests {
             codec: Some("bin_data".to_owned()),
         }]);
         let presentation = RemuxPresentation::new(&media);
-        let feedback = remux_ready_feedback(
-            &RemuxValidationError::IncompatibleStream {
-                container: MediaContainer::Mp4,
-                stream_index: 15,
-                kind: StreamKind::Data,
-                codec: Some("bin_data".to_owned()),
-            },
-            &presentation,
-        )
-        .unwrap();
-
+        let error = RemuxValidationError::IncompatibleStream {
+            container: MediaContainer::Mp4,
+            stream_index: 15,
+            kind: StreamKind::Data,
+            codec: Some("bin_data".to_owned()),
+        };
         assert_eq!(
-            feedback,
-            "Stream 15 (data, BIN_DATA) cannot be copied into MP4. Neither MP4 nor MKV can copy every source stream."
+            remux_ready_feedback(&error, &presentation, false).as_deref(),
+            Some(
+                "Stream 15 (data, BIN_DATA) cannot be copied into MP4. Neither MP4 nor MKV can copy every source stream."
+            )
         );
-        assert!(!feedback.contains("Use MKV instead"));
+        assert_eq!(
+            remux_ready_feedback(&error, &presentation, true).as_deref(),
+            Some("Neither MP4 nor MKV can copy every source stream.")
+        );
     }
 }
