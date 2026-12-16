@@ -33,6 +33,7 @@ pub enum FrameCopyStatus {
     Idle,
     Copying,
     Copied,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -618,7 +619,7 @@ impl FrameCaptureEditorState {
                 None
             }
             Err(error) => {
-                self.copy_status = FrameCopyStatus::Idle;
+                self.copy_status = FrameCopyStatus::Failed;
                 Some(error.user_error())
             }
         }

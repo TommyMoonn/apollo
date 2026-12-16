@@ -762,7 +762,7 @@ fn clipboard_preflight_reports_missing_dimensions_without_launch() {
             .unwrap()
             .frame_capture
             .copy_status,
-        FrameCopyStatus::Idle
+        FrameCopyStatus::Failed
     );
     assert!(app.operation_action_error.is_some());
     assert!(app.queue.scheduler().jobs().is_empty());

@@ -763,16 +763,13 @@ impl ApolloRoot {
             .frame_context()
             .map(|(_, editor)| editor.copy_status)
             .unwrap_or_default();
-        let mut copy = Button::new(
-            "copy-frame",
-            if status == FrameCopyStatus::Copied {
-                "Copied"
-            } else {
-                "Copy frame"
-            },
-            Tone::Standard,
-        );
-        copy.alternate_labels = &["Copy frame", "Copied"];
+        let label = match status {
+            FrameCopyStatus::Copied => "Copied",
+            FrameCopyStatus::Failed => "Retry copy",
+            FrameCopyStatus::Copying | FrameCopyStatus::Idle => "Copy frame",
+        };
+        let mut copy = Button::new("copy-frame", label, Tone::Standard);
+        copy.alternate_labels = &["Copy frame", "Copied", "Retry copy"];
         let disabled_reason = if self.core.copy_active() {
             Some("Copying frame")
         } else if self.core.playback_active() {
@@ -807,7 +804,11 @@ impl ApolloRoot {
             ));
         }
         copy.render_leading_icon(components::IconRole::Copy, palette, window)
-            .aria_label("Copy frame")
+            .aria_label(if status == FrameCopyStatus::Failed {
+                "Retry copy"
+            } else {
+                "Copy frame"
+            })
             .when_some(disabled_reason, |button, reason| {
                 button.aria_description(reason)
             })
