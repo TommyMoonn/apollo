@@ -289,6 +289,39 @@ impl Application {
         }
     }
 
+    /// Same eligibility for the source workspace and the waiting row.
+    pub fn can_retry_inspection(&self, id: entries::QueueEntryId) -> bool {
+        !self.is_closing()
+            && (self.queue_origin().is_some()
+                || (self.source_entry == Some(id)
+                    && matches!(
+                        self.navigation(),
+                        super::NavigationState::SourceWorkspace { .. }
+                    )))
+            && self.queue.entries.can_retry_inspection(id)
+    }
+
+    /// Retry inspection in place. Missing tools leave the attempt waiting for
+    /// discovery; the queue is never started and admitted requests are untouched.
+    pub fn retry_inspection(
+        &mut self,
+        id: entries::QueueEntryId,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> bool {
+        if !self.can_retry_inspection(id) {
+            return false;
+        }
+        let tools = self.discovery.ready().cloned();
+        if !self.queue.retry_inspection(id, tools, wake) {
+            return false;
+        }
+        self.queue_action_error = None;
+        let selected = self.inspection_priority();
+        self.queue.poll_inspection(self.discovery.ready(), selected);
+        self.reconcile_source_merges();
+        true
+    }
+
     pub fn duplicate_waiting(&mut self, target: WaitingTarget) -> bool {
         if self.is_closing() || self.queue_origin().is_none() {
             return false;
@@ -406,6 +439,7 @@ pub struct QueueWorkflow {
 
 struct ActiveInspection {
     id: entries::QueueEntryId,
+    attempt: u64,
     cancellation: Arc<AtomicBool>,
 }
 
@@ -491,18 +525,23 @@ impl QueueInspectionSession {
                         .unwrap_or(0)
                 };
                 let (path, id) = self.pending.remove(priority).expect("pending entry exists");
-                if !entries.is_inspecting(id) {
+                let Some(attempt) = entries.inspection_attempt(id) else {
                     continue;
-                }
+                };
                 self.owe_fifo = priority != 0;
-                match pool.submit(
-                    index,
-                    path,
-                    entries.reusable_candidates(),
-                    entries.output_seed(id),
-                ) {
+                // A re-inspected draft keeps its own editor; never merge it into another.
+                let candidates = if entries.is_reinspecting(id) {
+                    Vec::new()
+                } else {
+                    entries.reusable_candidates()
+                };
+                match pool.submit(index, path, candidates, entries.output_seed(id)) {
                     Ok(cancellation) => {
-                        *slot = Some(ActiveInspection { id, cancellation });
+                        *slot = Some(ActiveInspection {
+                            id,
+                            attempt,
+                            cancellation,
+                        });
                         break;
                     }
                     Err(error) => {
@@ -545,6 +584,8 @@ impl QueueInspectionSession {
             {
                 if let Some(active) = self.active[index].take()
                     && !active.cancellation.load(Ordering::Acquire)
+                    // A result belongs only to the attempt that dispatched it.
+                    && entries.inspection_attempt(active.id) == Some(active.attempt)
                 {
                     match result {
                         Ok(InspectionOutcome::Reused {
@@ -558,9 +599,7 @@ impl QueueInspectionSession {
                                 output_directory,
                             ) {
                                 changed = true;
-                            } else if entries.is_inspecting(active.id)
-                                && let Some(path) = entries.path(active.id)
-                            {
+                            } else if let Some(path) = entries.path(active.id) {
                                 // The retained draft was removed or admitted while the worker checked it.
                                 self.pending.push_front((path.to_path_buf(), active.id));
                             }
@@ -596,7 +635,9 @@ impl QueueInspectionSession {
                 let unexpected = !pool.is_finishing();
                 self.pool = None;
                 for active in self.active.iter_mut().filter_map(Option::take) {
-                    if !active.cancellation.load(Ordering::Acquire) {
+                    if !active.cancellation.load(Ordering::Acquire)
+                        && entries.inspection_attempt(active.id) == Some(active.attempt)
+                    {
                         changed |= entries.settle(
                             active.id,
                             Err("Media inspection worker stopped unexpectedly.".into()),
@@ -723,6 +764,7 @@ impl QueueWorkflow {
                     status: "Cancelled".into(),
                     editable: false,
                     duplicable: false,
+                    retry_inspection: false,
                 })
             })
             .collect()
@@ -809,6 +851,7 @@ impl QueueWorkflow {
                     status,
                     editable: self.entries.can_edit(*id),
                     duplicable: self.entries.is_editable(*id),
+                    retry_inspection: self.entries.can_retry_inspection(*id),
                 })
             })
             .collect()
@@ -869,6 +912,25 @@ impl QueueWorkflow {
             .expect("inspection session was initialized");
         session.pending.extend(accepted);
         Ok(ids)
+    }
+
+    /// Queue a fresh attempt for the same entry through the shared inspection
+    /// owner. Obsolete owners are retired first; processing is never started.
+    pub(crate) fn retry_inspection(
+        &mut self,
+        id: entries::QueueEntryId,
+        tools: Option<MediaTools>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> bool {
+        let Some(path) = self.entries.begin_inspection(id) else {
+            return false;
+        };
+        let session = self
+            .inspection
+            .get_or_insert_with(|| QueueInspectionSession::new(tools, Arc::new(wake)));
+        session.retire_entry(id);
+        session.pending.push_back((path, id));
+        true
     }
 
     pub(crate) fn poll_inspection(
@@ -1127,7 +1189,24 @@ impl Application {
             return true;
         }
         if let Err(error) = result.and_then(|()| snapshot.commit(&mut self.queue)) {
-            self.queue_action_error = Some(self.queue.admission_error_message(&error));
+            // A source missing or changed after inspection is a fact about one
+            // entry: recheck its evidence so its row and the Start explanation
+            // carry the failure and Retry, instead of repeating it as feedback.
+            if let entries::EntryAdmissionError::Batch {
+                entry: Some(id),
+                error: batch,
+            } = &error
+                && let crate::queue::BatchEnqueueError::Item {
+                    error:
+                        crate::queue::QueueEnqueueError::Source(_)
+                        | crate::queue::QueueEnqueueError::SourceChanged,
+                    ..
+                } = batch.as_ref()
+            {
+                self.queue.entries.retry_readiness(*id);
+            } else {
+                self.queue_action_error = Some(self.queue.admission_error_message(&error));
+            }
             return true;
         }
         self.queue_action_error = None;

@@ -10,6 +10,20 @@ use ::media::{
     upscale::draft::{UpscaleDraft, UpscaleEncoderCapabilities},
 };
 
+/// Duration and other measurements may differ after a file is rewritten; a
+/// selected track is the same only when its index and description match.
+fn same_audio_stream(
+    previous: &::media::media::model::AudioStream,
+    current: &::media::media::model::AudioStream,
+) -> bool {
+    previous.stream_index == current.stream_index
+        && previous.codec == current.codec
+        && previous.channels == current.channels
+        && previous.channel_layout == current.channel_layout
+        && previous.title == current.title
+        && previous.language == current.language
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct ProvisionalDrafts {
     pub(crate) audio_mix: AudioMixDraft,
@@ -131,6 +145,35 @@ impl OperationEditorState {
             error: None,
             error_details_open: false,
         }
+    }
+
+    /// Adopt re-inspected media for the same session and edits. Track
+    /// selections survive only when their stream identity is unchanged.
+    pub(crate) fn reconcile_media(&mut self, media: MediaFile, identity: &SourceIdentity) {
+        let unchanged: std::collections::BTreeSet<u32> = media
+            .audio_streams
+            .iter()
+            .filter(|stream| {
+                self.media
+                    .audio_streams
+                    .iter()
+                    .any(|previous| same_audio_stream(previous, stream))
+            })
+            .map(|stream| stream.stream_index)
+            .collect();
+        let retained = |index| unchanged.contains(&index);
+        self.audio_mix.reconcile_streams(&media, retained);
+        self.audio_extract.reconcile_stream(&media, retained);
+        self.upscale.resolve_metadata(&media);
+        // Preview and frame-index caches belong to the previous source identity.
+        self.frame_capture = FrameCaptureEditorState::from_draft(
+            self.session_id,
+            Some(identity.clone()),
+            self.frame_capture.selection.clone(),
+        );
+        self.media = media;
+        self.error = None;
+        self.error_details_open = false;
     }
 
     pub(crate) fn seed_output_directory(&mut self, directory: &std::path::Path) {

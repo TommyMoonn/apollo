@@ -71,18 +71,14 @@ fn inspect_source(
         }
         let current = SourceIdentity::read(path).map_err(|error| error.to_string())?;
         if !source_identity.is_reliably_same(&current) {
-            return Err(
-                "The source changed during media inspection. Open it again to retry.".into(),
-            );
+            return Err("The source changed during media inspection.".into());
         }
         if let Some(identity) = tool_identity
             .as_ref()
             .filter(|identity| identity.cacheable())
             && !SourceIdentity::read(tool).is_ok_and(|current| identity.is_reliably_same(&current))
         {
-            return Err(
-                "FFprobe changed during media inspection. Open the file again to retry.".into(),
-            );
+            return Err("FFprobe changed during media inspection.".into());
         }
         Ok(())
     };

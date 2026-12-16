@@ -200,13 +200,15 @@ mod tests {
     }
 
     #[test]
-    fn picker_opened_during_discovery_retains_selection_after_missing_tool() {
+    fn intake_remains_available_after_missing_tools_and_waits_without_processing() {
         use crate::app::dialogs::{
             DialogOutcome, DialogTarget, FileDialogCompletion, InputDialogOrigin,
         };
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.mkv");
-        std::fs::write(&path, b"fixture").unwrap();
+        let first = dir.path().join("first.mkv");
+        let second = dir.path().join("second.mkv");
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
         let mut app = Application::default();
         let (wake, notified) = mpsc::channel();
         assert!(app.discovery.start_with(
@@ -216,19 +218,37 @@ mod tests {
             || Err(MediaToolsError::MissingBoth),
             |_| unreachable!()
         ));
+        // A picker opened during discovery keeps its selection after the failure.
         let origin = InputDialogOrigin::capture(&app);
         notified.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(app.poll_background(|| panic!("no processing")));
-        assert!(!app.can_accept_source_paths());
+        assert!(app.can_accept_source_paths());
         app.settle_native_dialog(
             origin,
             FileDialogCompletion {
                 target: DialogTarget::SourceInput,
-                outcome: DialogOutcome::SelectedMany(vec![path.clone()]),
+                outcome: DialogOutcome::SelectedMany(vec![first.clone()]),
             },
             || panic!("no inspection before tools"),
         );
-        assert_eq!(app.source_workspace_path(), Some(path.as_path()));
+        assert_eq!(app.source_workspace_path(), Some(first.as_path()));
         assert!(app.source_workspace_is_inspecting());
+        // New intake after the failure creates another named waiting draft.
+        assert!(app.enter_queue());
+        app.accept_source_paths(InputDialogOrigin::capture(&app), vec![second], || {
+            panic!("no inspection before tools")
+        });
+        let rows = app.queue.pending_entry_rows(None);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.name.as_str(), row.status.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("first.mkv", "Waiting for media tools"),
+                ("second.mkv", "Waiting for media tools")
+            ]
+        );
+        assert!(rows.iter().all(|row| row.editable && !row.retry_inspection));
+        assert!(app.queue.scheduler().jobs().is_empty());
     }
 }

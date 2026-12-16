@@ -16,7 +16,7 @@ use app_core::app::{
     },
 };
 use app_core::settings::shortcuts::Command;
-use gpui::{Context, ExternalPaths, FocusHandle, InteractiveElement, Window};
+use gpui::{Context, ExternalPaths, FocusHandle, Window, div, prelude::*};
 
 pub(super) struct IntakeState {
     file_dialog: FileDialogOwner,
@@ -132,6 +132,78 @@ impl ApolloRoot {
             })));
         }
         close.render_icon(components::IconRole::Back, palette, window)
+    }
+
+    /// Retry inspection through the core owner; it shares eligibility with the
+    /// rendered control and never starts processing.
+    pub(super) fn retry_inspection(
+        &mut self,
+        id: app_core::app::queue::entries::QueueEntryId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_navigate() {
+            return false;
+        }
+        let wake = self.lifecycle.wake.clone();
+        if !self
+            .core
+            .retry_inspection(id, move || background::notify(&wake))
+        {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// The source's own failure beneath the output controls, used only when
+    /// the footer explanation is not already showing it. A recoverable source
+    /// puts Retry on the same row, like the footer's message and action.
+    pub(super) fn inspection_recovery(
+        &self,
+        message: String,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let notice = components::inline_message(message, palette);
+        if !self.core.source_workspace_can_retry_inspection() {
+            return notice;
+        }
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap(::ui::design::ui_px(::ui::design::METRICS.action_gap))
+            .child(notice.flex_1())
+            .child(self.inspection_retry_button(window, cx, palette))
+    }
+
+    pub(super) fn inspection_retry_button(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+        palette: Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut retry = Button::new("retry-inspection", "Retry", Tone::Standard);
+        let enabled = self.can_navigate() && self.core.source_workspace_can_retry_inspection();
+        if enabled {
+            retry.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                let Some(id) = root.core.source_workspace_entry_id() else {
+                    return;
+                };
+                if root.retry_inspection(id, cx) {
+                    // The control is replaced by inspection progress.
+                    window.focus(&root.focus, cx);
+                }
+            })));
+        }
+        let retry = retry.render(palette, window);
+        if enabled {
+            retry.track_focus(&self.inspection_retry_focus)
+        } else {
+            retry
+        }
     }
 
     fn can_drop_files(&self) -> bool {

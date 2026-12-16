@@ -105,6 +105,17 @@ impl super::Application {
             .map(str::to_owned)
     }
 
+    pub fn source_workspace_can_retry_inspection(&self) -> bool {
+        self.source_entry
+            .is_some_and(|id| self.can_retry_inspection(id))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source_workspace_is_reinspecting(&self) -> bool {
+        self.source_entry
+            .is_some_and(|id| self.queue.entries.is_reinspecting(id))
+    }
+
     pub fn source_workspace_can_select_operation(&self) -> bool {
         self.source_entry
             .is_some_and(|id| self.queue.entries.can_edit(id))
@@ -180,15 +191,9 @@ impl super::Application {
     }
 
     /// One admission gate for native selection and external file drops.
+    /// Missing media tools do not block intake: new entries wait, named, until
+    /// discovery succeeds, and inspection then resumes without starting work.
     pub fn can_accept_source_paths(&self) -> bool {
-        self.source_intake_route_allowed()
-            && !matches!(
-                self.discovery.state(),
-                super::discovery::MediaToolsState::Unavailable(_)
-            )
-    }
-
-    fn source_intake_route_allowed(&self) -> bool {
         !self.is_closing()
             && matches!(
                 self.navigation(),
@@ -205,11 +210,9 @@ impl super::Application {
         paths: Vec<std::path::PathBuf>,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) {
-        // A picker opened during discovery can return after a missing-tool result.
-        // Retain that selection for retry instead of silently discarding it.
         if !origin.is_current(self)
             || !origin.source_intake_allowed
-            || !self.source_intake_route_allowed()
+            || !self.can_accept_source_paths()
         {
             return;
         }

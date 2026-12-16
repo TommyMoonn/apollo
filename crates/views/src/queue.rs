@@ -125,14 +125,24 @@ impl QueueProjection {
                 .map(|job| WaitingTarget::Admitted(job.id()))
                 .collect();
         }
+        // A row gaining or losing Retry needs its focus handle synced too.
+        let retryable = |rows: &[PendingEntryRow]| {
+            rows.iter()
+                .filter(|row| row.retry_inspection)
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        let retry_before = retryable(&self.pending);
         self.pending = queue.pending_entry_rows(capabilities);
+        let retry_changed = retry_before != retryable(&self.pending);
         self.cancelled = queue.cancelled_entry_rows();
         let pending_order: Vec<_> = self
             .pending
             .iter()
             .map(|entry| WaitingTarget::Pending(entry.id))
             .collect();
-        let focus_changed = sections_changed || self.waiting_groups[1] != pending_order;
+        let focus_changed =
+            sections_changed || retry_changed || self.waiting_groups[1] != pending_order;
         self.waiting_groups[1] = pending_order;
         self.revision = Some(revision);
         Some(focus_changed)
@@ -932,6 +942,8 @@ mod view {
         pub row_errors: &'a std::collections::HashMap<(JobId, FinishedAction), String>,
         pub drag: &'a QueueDrag,
         pub reorder_enabled: bool,
+        /// Present only for rows whose failed or changed source can be inspected again.
+        pub retry_inspection: &'a mut dyn FnMut(QueueEntryId) -> (ActionState, Option<FocusHandle>),
     }
 
     pub(crate) fn body(
@@ -955,6 +967,7 @@ mod view {
             row_errors,
             drag,
             reorder_enabled,
+            retry_inspection,
         } = state;
         let jobs = queue.jobs();
         let pending_entries = &projection.pending;
@@ -991,6 +1004,7 @@ mod view {
             .minimum_height()
             + ui_px(M.compact);
         let waiting_width = icon_width * WaitingAction::ALL.len() as f32;
+        let retry_width = measure_actions(&["Retry"]);
         let active_width = measure_actions(&["Cancel job"])
             + ["Processing", "Cancelling job"]
                 .into_iter()
@@ -1272,7 +1286,40 @@ mod view {
                                                 element.aria_description(action.unavailable())
                                             }
                                         });
-                                        let actions = components::selector(actions).justify_end();
+                                        let retry = entry.retry_inspection.then(|| {
+                                            let mut button = Button::new(
+                                                ("pending-retry-inspection", entry.id.get()),
+                                                "Retry",
+                                                Tone::Standard,
+                                            );
+                                            let (state, focus) = retry_inspection(entry.id);
+                                            button.state = state;
+                                            let element =
+                                                button.render(palette, window).aria_label(format!(
+                                                    "Retry inspection for {}",
+                                                    entry.name
+                                                ));
+                                            match focus {
+                                                Some(focus) => element.track_focus(&focus),
+                                                None => element,
+                                            }
+                                        });
+                                        // Only a recoverable row gains the text action; other
+                                        // rows keep their icon-only geometry.
+                                        let actions = div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap(ui_px(M.compact))
+                                            .children(retry)
+                                            .child(components::selector(actions).justify_end());
+                                        let stacked_row = stacked(section)
+                                            || (entry.retry_inspection
+                                                && shell::content_width(window)
+                                                    < waiting_width
+                                                        + retry_width
+                                                        + ui_px(M.related + 140.));
                                         let identity =
                                             RowIdentity::for_pending(entry, queue.can_edit());
                                         let content = div().flex().flex_col().child(
@@ -1280,16 +1327,16 @@ mod view {
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .when(stacked(section), |row| {
+                                                .when(stacked_row, |row| {
                                                     row.flex_col().items_start()
                                                 })
                                                 .gap(ui_px(M.related))
                                                 .child(
                                                     div()
-                                                        .when(stacked(section), |identity| {
+                                                        .when(stacked_row, |identity| {
                                                             identity.w_full()
                                                         })
-                                                        .when(!stacked(section), |identity| {
+                                                        .when(!stacked_row, |identity| {
                                                             identity.flex_1()
                                                         })
                                                         .min_w_0()
@@ -1301,16 +1348,16 @@ mod view {
                                                             identity.clone(),
                                                             palette,
                                                             reorder_enabled,
-                                                            stacked(section),
+                                                            stacked_row,
                                                         ))
                                                         .child(identity.render(palette, true)),
                                                 )
                                                 .child(
                                                     actions
-                                                        .when(stacked(section), |actions| {
+                                                        .when(stacked_row, |actions| {
                                                             actions.w_full()
                                                         })
-                                                        .when(!stacked(section), |actions| {
+                                                        .when(!stacked_row, |actions| {
                                                             actions.flex_shrink_0()
                                                         }),
                                                 ),

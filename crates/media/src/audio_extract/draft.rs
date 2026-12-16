@@ -65,6 +65,24 @@ impl AudioExtractDraft {
         state
     }
 
+    /// Keep the selected track only if `unchanged` confirms its identity. A
+    /// changed track is never replaced by another one; the user selects again.
+    /// Returns whether the selection was cleared.
+    pub fn reconcile_stream(&mut self, media: &MediaFile, unchanged: impl Fn(u32) -> bool) -> bool {
+        let cleared = self
+            .selected_stream_index
+            .is_some_and(|index| !unchanged(index));
+        if cleared {
+            self.selected_stream_index = None;
+        }
+        self.output_name.set_generated_stem(default_output_stem(
+            &media.path,
+            media.audio_streams.len(),
+            self.selected_stream_index,
+        ));
+        cleared
+    }
+
     pub fn selected_stream_index(&self) -> Option<u32> {
         self.selected_stream_index
     }

@@ -188,6 +188,8 @@ impl ApolloRoot {
                 MediaToolsState::Unavailable(_)
             ))
             || (focus == self.open_focus && !self.can_open_files() && !self.can_add_queue_files())
+            || (focus == self.inspection_retry_focus
+                && !self.core.source_workspace_can_retry_inspection())
         {
             window.focus(&self.focus, cx);
         } else {
@@ -209,42 +211,7 @@ impl ApolloRoot {
         }
     }
 
-    pub(super) fn discovery_notice(
-        &self,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        match self.core.discovery().state() {
-            MediaToolsState::Ready(_) => div(),
-            MediaToolsState::Discovering => {
-                components::inline_message("Discovering media tools", palette)
-            }
-            MediaToolsState::Unavailable(error) => {
-                let error = ::media::media::error::MediaError::from_tools_error(error);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(::ui::design::ui_px(::ui::design::METRICS.tight))
-                    .child(components::inline_message(
-                        format!(
-                            "{} {}",
-                            error.message(),
-                            error.guidance().unwrap_or_default()
-                        ),
-                        palette,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_start()
-                            .child(self.discovery_retry_button(window, cx, palette)),
-                    )
-            }
-        }
-    }
-
-    fn discovery_retry_button(
+    pub(super) fn discovery_retry_button(
         &self,
         window: &Window,
         cx: &Context<Self>,
@@ -260,6 +227,41 @@ impl ApolloRoot {
             })));
         }
         retry.render(palette, window).track_focus(&self.retry_focus)
+    }
+
+    /// Missing tools do not block intake. Opened files wait in the queue and
+    /// inspection resumes once Retry finds a complete FFmpeg/FFprobe pair.
+    pub(super) fn tools_unavailable_landing(
+        &self,
+        has_source: bool,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let MediaToolsState::Unavailable(error) = self.core.discovery().state() else {
+            return self.discovery_view(palette, window, cx);
+        };
+        let error = ::media::media::error::MediaError::from_tools_error(error);
+        components::centered_state(
+            components::StateIcon::Error,
+            "Media tools unavailable",
+            format!(
+                "{} {}",
+                error.message(),
+                error.guidance().unwrap_or_default()
+            ),
+            Some(
+                div()
+                    .id("tools-unavailable-actions")
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(::ui::design::ui_px(::ui::design::METRICS.action_gap))
+                    .child(self.render_open_button(has_source, palette, window, cx))
+                    .child(self.discovery_retry_button(window, cx, palette)),
+            ),
+            palette,
+        )
     }
 
     pub(super) fn discovery_view(

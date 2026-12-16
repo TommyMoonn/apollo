@@ -67,6 +67,7 @@ pub(super) struct QueuePresentation {
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
     pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
+    inspection_retry_focus: HashMap<QueueEntryId, FocusHandle>,
     expanded_failure: Option<JobId>,
     finished: finished::FinishedWork,
     deferred_finished_wake: bool,
@@ -90,6 +91,7 @@ impl QueuePresentation {
             waiting_focus: HashMap::new(),
             finished_focus: HashMap::new(),
             pending_entry_focus: HashMap::new(),
+            inspection_retry_focus: HashMap::new(),
             expanded_failure: None,
             finished: finished::FinishedWork::default(),
             deferred_finished_wake: false,
@@ -249,6 +251,17 @@ impl ApolloRoot {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        // Missing tools block every file. The explanation row names the missing
+        // tool and carries discovery Retry, rather than a separate panel.
+        let tools_error = match self.core.discovery().state() {
+            app_core::app::discovery::MediaToolsState::Unavailable(error) if target.is_none() => {
+                Some(::media::media::error::MediaError::from_tools_error(error))
+            }
+            _ => None,
+        };
+        let message = tools_error
+            .as_ref()
+            .map_or(message, |error| error.message().to_owned());
         let mut row = div()
             .flex()
             .w_full()
@@ -273,17 +286,46 @@ impl ApolloRoot {
                     .child(message),
             );
         if let Some(target) = target {
-            let mut fix = Button::new("first-fix", "Fix first", Tone::Standard);
+            // In the file's own workspace the fix is Retry itself: one action in
+            // the same slot, never a second button for the same problem.
+            let retry = match target {
+                WaitingTarget::Pending(id)
+                    if self.core.queue_origin().is_none()
+                        && self.core.source_workspace_entry_id() == Some(id)
+                        && self.core.can_retry_inspection(id) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            };
+            let mut fix = Button::new(
+                "first-fix",
+                if retry.is_some() {
+                    "Retry"
+                } else {
+                    "Fix first"
+                },
+                Tone::Standard,
+            );
+            fix.alternate_labels = &["Fix first", "Retry"];
             if self.can_navigate() {
-                fix.state =
-                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                fix.state = ActionState::Enabled(match retry {
+                    Some(id) => Box::new(cx.listener(move |root, _, window, cx| {
+                        if root.retry_inspection(id, cx) {
+                            window.focus(&root.focus, cx);
+                        }
+                    })),
+                    None => Box::new(cx.listener(move |root, _, window, cx| {
                         root.open_first_fix(target, window, cx);
-                    })));
+                    })),
+                });
             }
             row = row.child(
                 fix.render(palette, window)
                     .track_focus(&self.queue_ui.fix_focus),
             );
+        } else if tools_error.is_some() {
+            row = row.child(self.discovery_retry_button(window, cx, palette));
         }
         row
     }
@@ -317,14 +359,18 @@ impl ApolloRoot {
             self.queue_ui.focus_fix = Some(id);
             window.focus(&self.focus, cx);
         } else {
-            // Failed probes have no editable draft. Offer removal on the actual row.
+            // Failed probes have no editable draft. Offer the row's Retry, or
+            // removal when the failure cannot be retried.
             cx.on_next_frame(window, move |root, window, cx| {
                 if root.core.queue_origin().is_some() && root.can_navigate() {
                     let focus = match target {
-                        WaitingTarget::Pending(id) => root
-                            .queue_ui
-                            .pending_entry_focus
-                            .get(&(id, WaitingAction::Remove)),
+                        WaitingTarget::Pending(id) => {
+                            root.queue_ui.inspection_retry_focus.get(&id).or_else(|| {
+                                root.queue_ui
+                                    .pending_entry_focus
+                                    .get(&(id, WaitingAction::Remove))
+                            })
+                        }
                         WaitingTarget::Admitted(id) => {
                             root.queue_ui.waiting_focus.get(&(id, WaitingAction::Edit))
                         }
@@ -487,6 +533,26 @@ impl ApolloRoot {
             }
         }
         cx.notify();
+    }
+
+    fn retry_pending_inspection(
+        &mut self,
+        id: QueueEntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.core.queue_origin().is_none() || !self.retry_inspection(id, cx) {
+            return;
+        }
+        // The retry control leaves the row. A retried entry keeps its editable
+        // draft, so focus stays on the same file's Edit settings.
+        if let Some(focus) = self
+            .queue_ui
+            .pending_entry_focus
+            .get(&(id, WaitingAction::Edit))
+        {
+            window.focus(focus, cx);
+        }
     }
 
     fn request_queue_removal(
@@ -965,6 +1031,21 @@ impl ApolloRoot {
                     .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
             }
         }
+        let retry_ids: HashSet<_> = projection
+            .pending
+            .iter()
+            .filter(|entry| entry.retry_inspection)
+            .map(|entry| entry.id)
+            .collect();
+        self.queue_ui
+            .inspection_retry_focus
+            .retain(|id, _| retry_ids.contains(id));
+        for id in retry_ids {
+            self.queue_ui
+                .inspection_retry_focus
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0));
+        }
         let pending_ids: HashSet<_> = projection.pending.iter().map(|entry| entry.id).collect();
         self.queue_ui
             .pending_entry_focus
@@ -1172,7 +1253,20 @@ impl ApolloRoot {
                 window,
             ),
             {
-                let body = queue::body(
+                let mut retry_inspection = |id| {
+                    if !self.can_navigate() || !self.core.can_retry_inspection(id) {
+                        return (ActionState::Disabled, None);
+                    }
+                    let state =
+                        ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                            root.retry_pending_inspection(id, window, cx);
+                        })));
+                    (
+                        state,
+                        self.queue_ui.inspection_retry_focus.get(&id).cloned(),
+                    )
+                };
+                queue::body(
                     scheduler,
                     queue::BodyState {
                         projection: &self.queue_ui.projection,
@@ -1183,6 +1277,7 @@ impl ApolloRoot {
                         drag: &self.queue_ui.drag,
                         reorder_enabled: self.can_navigate(),
                         row_errors: &self.queue_ui.finished.errors,
+                        retry_inspection: &mut retry_inspection,
                     },
                     palette,
                     window,
@@ -1236,22 +1331,7 @@ impl ApolloRoot {
                         )));
                         (state, focus)
                     },
-                );
-                if matches!(
-                    self.core.discovery().state(),
-                    app_core::app::discovery::MediaToolsState::Unavailable(_)
-                ) {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_auto()
-                        .flex_shrink_0()
-                        .w_full()
-                        .child(self.discovery_view(palette, window, cx))
-                        .child(body)
-                } else {
-                    body
-                }
+                )
             },
             div(),
         )

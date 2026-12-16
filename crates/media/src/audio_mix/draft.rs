@@ -102,6 +102,29 @@ impl AudioMixDraft {
         state
     }
 
+    /// Adopt re-inspected streams for the same draft. Gains survive only for
+    /// `unchanged` streams. If any selected stream changed or disappeared, the
+    /// whole selection is cleared so a different mix is never produced silently.
+    /// Returns whether the selection was cleared.
+    pub fn reconcile_streams(
+        &mut self,
+        media: &MediaFile,
+        unchanged: impl Fn(u32) -> bool,
+    ) -> bool {
+        self.track_gains.retain(|index, _| unchanged(*index));
+        for stream in &media.audio_streams {
+            self.track_gains
+                .entry(stream.stream_index)
+                .or_insert(TrackGain::ZERO);
+        }
+        let cleared = self.selected_streams.iter().any(|index| !unchanged(*index));
+        if cleared {
+            self.selected_streams.clear();
+        }
+        self.invalidate_ready_validation();
+        cleared
+    }
+
     pub fn container(&self) -> OutputContainer {
         self.container
     }

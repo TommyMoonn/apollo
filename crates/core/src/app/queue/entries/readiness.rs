@@ -19,10 +19,28 @@ fn output_parent(output: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// Source failures can be recovered by inspecting the file again; output
+/// failures need a different destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReadinessFailure {
+    Source(String),
+    Output(String),
+}
+
+impl ReadinessFailure {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Source(reason) | Self::Output(reason) => reason,
+        }
+    }
+}
+
+type ReadinessResult = Result<PathBuf, ReadinessFailure>;
+
 pub(super) struct ReadinessCheck {
     key: ReadinessKey,
     revision: u64,
-    result: Option<Result<PathBuf, String>>,
+    result: Option<ReadinessResult>,
 }
 
 struct Request {
@@ -33,21 +51,26 @@ struct Request {
 }
 
 impl Request {
-    fn validate(&self) -> Result<PathBuf, String> {
+    fn validate(&self) -> ReadinessResult {
         let current = SourceIdentity::read(&self.key.input)
-            .map_err(|error| format!("Source unavailable: {error} Reopen the file."))?;
+            .map_err(|error| ReadinessFailure::Source(format!("Source unavailable: {error}")))?;
         if !self.identity.is_reliably_same(&current) {
-            return Err("Source changed after inspection. Reopen the file.".into());
+            return Err(ReadinessFailure::Source(
+                "Source changed after inspection.".into(),
+            ));
         }
-        preflight_output_parent(&self.key.parent)
-            .map_err(|error| format!("Output folder: {error}. Choose an available folder."))
+        preflight_output_parent(&self.key.parent).map_err(|error| {
+            ReadinessFailure::Output(format!(
+                "Output folder: {error}. Choose an available folder."
+            ))
+        })
     }
 }
 
 struct ActiveCheck {
     entry: QueueEntryId,
     revision: u64,
-    completion: Receiver<Result<PathBuf, String>>,
+    completion: Receiver<ReadinessResult>,
 }
 
 #[derive(Default)]
@@ -79,9 +102,28 @@ impl QueueEntry {
             .and_then(|check| check.result.as_ref())
         {
             Some(Ok(_)) => EntryReadiness::Ready,
-            Some(Err(reason)) => EntryReadiness::NotReady(reason.clone()),
+            Some(Err(failure)) => EntryReadiness::NotReady(self.failure_reason(failure).to_owned()),
             None => EntryReadiness::Checking,
         }
+    }
+
+    /// A failed re-inspection explains a source failure better than the
+    /// identity mismatch that prompted it.
+    fn failure_reason<'a>(&'a self, failure: &'a ReadinessFailure) -> &'a str {
+        match (failure, &self.inspection_error) {
+            (ReadinessFailure::Source(_), Some(error)) => error,
+            _ => failure.reason(),
+        }
+    }
+
+    /// The draft's settled evidence says its source is missing or changed.
+    pub(super) fn source_unconfirmed(&self) -> bool {
+        let Some(key) = self.readiness_key() else {
+            return false;
+        };
+        self.readiness_check.as_ref().is_some_and(|check| {
+            check.key == key && matches!(check.result, Some(Err(ReadinessFailure::Source(_))))
+        })
     }
 
     fn current_check(&self, output: &Path) -> Option<&ReadinessCheck> {
@@ -102,9 +144,13 @@ impl QueueEntries {
     fn reconcile_readiness_keys(&mut self) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
+            // A draft under re-inspection is checked again once it settles.
             let EntryState::Draft { admitted: None, .. } = &entry.state else {
                 continue;
             };
+            if entry.attempt.is_some() {
+                continue;
+            }
             let Some(key) = entry.readiness_key() else {
                 continue;
             };
@@ -139,7 +185,7 @@ impl QueueEntries {
     fn refresh_readiness_with(
         &mut self,
         wake: impl FnOnce() + Send + 'static,
-        validate: impl FnOnce(&Request) -> Result<PathBuf, String> + Send + 'static,
+        validate: impl FnOnce(&Request) -> ReadinessResult + Send + 'static,
     ) -> bool {
         let changed = if self.readiness_worker.reconciled_revision != Some(self.admission_revision)
         {
@@ -157,6 +203,9 @@ impl QueueEntries {
             let EntryState::Draft { admitted: None, .. } = &entry.state else {
                 return None;
             };
+            if entry.attempt.is_some() {
+                return None;
+            }
             let check = entry.readiness_check.as_ref()?;
             if check.result.is_some() {
                 return None;
@@ -182,10 +231,10 @@ impl QueueEntries {
                 let result =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&request)))
                         .unwrap_or_else(|_| {
-                            Err(
+                            Err(ReadinessFailure::Output(
                                 "Readiness check failed. Choose the output folder again to retry."
                                     .into(),
-                            )
+                            ))
                         });
                 let _ = sender.send(result);
                 drop(sender);
@@ -199,7 +248,13 @@ impl QueueEntries {
                 })
             }
             Err(error) => {
-                self.accept_readiness(entry, revision, Err(format!("Readiness worker could not start: {error}. Choose the output folder again to retry.")));
+                self.accept_readiness(
+                    entry,
+                    revision,
+                    Err(ReadinessFailure::Output(format!(
+                        "Readiness worker could not start: {error}. Choose the output folder again to retry."
+                    ))),
+                );
                 self.readiness_worker.needs_dispatch = true;
                 // A failed spawn must not strand the remaining entries waiting for a wake.
                 return true;
@@ -212,7 +267,7 @@ impl QueueEntries {
         &mut self,
         id: QueueEntryId,
         revision: u64,
-        result: Result<PathBuf, String>,
+        result: ReadinessResult,
     ) -> bool {
         let Some(entry) = self.entry_mut(id) else {
             return false;
@@ -245,9 +300,9 @@ impl QueueEntries {
         let result = match active.completion.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => {
-                Err("Readiness worker stopped. Choose the output folder again to retry.".into())
-            }
+            Err(TryRecvError::Disconnected) => Err(ReadinessFailure::Output(
+                "Readiness worker stopped. Choose the output folder again to retry.".into(),
+            )),
         };
         let entry = active.entry;
         let revision = active.revision;
@@ -270,7 +325,8 @@ impl QueueEntries {
         if entry.readiness_key()? != check.key {
             return None;
         }
-        check.result.as_ref()?.as_ref().err().map(String::as_str)
+        let failure = check.result.as_ref()?.as_ref().err()?;
+        Some(entry.failure_reason(failure))
     }
 
     // Explicit selection rechecks the path even if it did not change.

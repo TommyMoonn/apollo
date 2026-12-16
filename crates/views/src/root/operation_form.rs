@@ -327,6 +327,12 @@ impl ApolloRoot {
             .operation_action_error()
             .filter(|(owner, _)| *owner == operation)
             .map(|(_, error)| error);
+        // The footer explanation already names this file's blocker when it is
+        // the first fix; never repeat it beneath the output controls.
+        let footer_owns_source = self.core.source_workspace_entry_id().is_some_and(|id| {
+            self.core.start_status().and_then(|status| status.first_fix)
+                == Some(app_core::app::queue::WaitingTarget::Pending(id))
+        });
         let body = div()
             .flex()
             .flex_col()
@@ -348,18 +354,18 @@ impl ApolloRoot {
                 }
                 .render(palette, window),
             )
-            .children(self.core.source_workspace_error().map(|error| {
-                components::inline_message(
-                    format!("Could not inspect file: {error}. Reopen the source to retry."),
-                    palette,
-                )
-            }))
             .children(
                 self.core
-                    .discovery()
-                    .ready()
-                    .is_none()
-                    .then(|| self.discovery_notice(palette, window, cx)),
+                    .source_workspace_error()
+                    .filter(|_| !footer_owns_source)
+                    .map(|error| {
+                        self.inspection_recovery(
+                            format!("Could not inspect file: {error}"),
+                            palette,
+                            window,
+                            cx,
+                        )
+                    }),
             )
             .children((!editable_name).then(|| {
                 components::inline_message(
@@ -380,7 +386,8 @@ impl ApolloRoot {
             .children(
                 self.core
                     .source_readiness_error()
-                    .map(|error| components::inline_message(error.to_owned(), palette)),
+                    .filter(|_| !footer_owns_source)
+                    .map(|error| self.inspection_recovery(error.to_owned(), palette, window, cx)),
             )
             .children(error.map(|error| {
                 components::inline_message(
@@ -418,7 +425,12 @@ impl ApolloRoot {
                 if root.operation_session(operation) == Some(session)
                     && root.focus.is_focused(window)
                 {
-                    root.focus_output(window, cx);
+                    // A changed or missing source is fixed by Retry, not by an edit.
+                    if root.core.source_workspace_can_retry_inspection() {
+                        window.focus(&root.queue_ui.fix_focus, cx);
+                    } else {
+                        root.focus_output(window, cx);
+                    }
                 }
             });
         }

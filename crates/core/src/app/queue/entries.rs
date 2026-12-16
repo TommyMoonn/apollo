@@ -44,6 +44,8 @@ pub struct PendingEntryRow {
     pub status: String,
     pub editable: bool,
     pub duplicable: bool,
+    /// Shared with execution: `Application::retry_inspection` applies the same rule.
+    pub retry_inspection: bool,
 }
 
 struct QueueEntry {
@@ -54,6 +56,13 @@ struct QueueEntry {
     readiness_check: Option<ReadinessCheck>,
     state: EntryState,
     provisional: Option<Box<ProvisionalDrafts>>,
+    /// The only inspection attempt allowed to settle this entry. Every retry
+    /// allocates a new value, so an obsolete worker result can never apply.
+    /// A draft holds an attempt only while its changed source is re-inspected.
+    attempt: Option<u64>,
+    /// Failure of the latest re-inspection of an established draft. It is shown
+    /// only while the source still cannot be confirmed.
+    inspection_error: Option<String>,
 }
 
 enum EntryState {
@@ -99,6 +108,7 @@ pub(crate) struct QueueEntries {
     entries: Vec<QueueEntry>,
     next_id: u64,
     readiness_worker: ReadinessWorker,
+    next_attempt: u64,
     pub(super) admission_revision: u64,
     pub(super) readiness_revision: u64,
     merged: Vec<(QueueEntryId, QueueEntryId)>,
@@ -112,6 +122,14 @@ impl QueueEntries {
             .expect("entry revision exhausted");
     }
 
+    fn allocate_attempt(&mut self) -> u64 {
+        let attempt = self.next_attempt;
+        self.next_attempt = attempt
+            .checked_add(1)
+            .expect("inspection attempt identifiers exhausted");
+        attempt
+    }
+
     pub(crate) fn import(
         &mut self,
         path: PathBuf,
@@ -122,6 +140,7 @@ impl QueueEntries {
             .next_id
             .checked_add(1)
             .ok_or("Queue entry identifiers are exhausted.")?;
+        let attempt = self.allocate_attempt();
         self.revise_admission();
         self.entries.push(QueueEntry {
             id,
@@ -131,6 +150,8 @@ impl QueueEntries {
             probe_identity: None,
             readiness_check: None,
             state: EntryState::Inspecting(seed),
+            attempt: Some(attempt),
+            inspection_error: None,
         });
         Ok(id)
     }
@@ -142,30 +163,74 @@ impl QueueEntries {
         path: PathBuf,
         seed: EntrySeed,
     ) -> Result<(QueueEntryId, bool), String> {
-        if let Some(entry) = self.entries.iter_mut().rev().find(|entry| {
-            entry.path == path
-                && matches!(
-                    &entry.state,
-                    EntryState::Inspecting(_) | EntryState::Failed { .. }
-                )
+        if let Some((id, failed)) = self.entries.iter().rev().find_map(|entry| {
+            (entry.path == path).then_some(())?;
+            match &entry.state {
+                EntryState::Inspecting(_) => Some((entry.id, false)),
+                EntryState::Failed { .. } => Some((entry.id, true)),
+                _ => None,
+            }
         }) {
-            let id = entry.id;
-            let EntryState::Failed { seed: previous, .. } = &entry.state else {
-                return Ok((id, false));
-            };
-            entry.state = EntryState::Inspecting(previous.clone());
-            entry.readiness_check = None;
-            self.revise_admission();
-            return Ok((id, true));
+            // Reopening a failed path is the same in-place retry as Retry inspection.
+            return Ok((id, failed && self.begin_inspection(id).is_some()));
         }
         self.import(path, seed).map(|id| (id, true))
+    }
+
+    /// Recovery applies to a failed inspection, or to an unadmitted draft whose
+    /// source could not be confirmed. Never to admitted work or finished jobs.
+    pub(crate) fn can_retry_inspection(&self, id: QueueEntryId) -> bool {
+        self.entry(id).is_some_and(|entry| match &entry.state {
+            EntryState::Failed { .. } => true,
+            EntryState::Draft { admitted: None, .. } => {
+                entry.attempt.is_none() && entry.source_unconfirmed()
+            }
+            _ => false,
+        })
+    }
+
+    /// Start a fresh attempt on the same entry, session and drafts. Returns the
+    /// path for the inspection owner; a second request while one is pending is
+    /// not eligible and returns None.
+    pub(crate) fn begin_inspection(&mut self, id: QueueEntryId) -> Option<PathBuf> {
+        if !self.can_retry_inspection(id) {
+            return None;
+        }
+        let attempt = self.allocate_attempt();
+        let entry = self.entry_mut(id)?;
+        if let EntryState::Failed { seed, .. } = &entry.state {
+            entry.state = EntryState::Inspecting(seed.clone());
+        }
+        entry.attempt = Some(attempt);
+        entry.inspection_error = None;
+        entry.readiness_check = None;
+        let path = entry.path.clone();
+        self.revise_admission();
+        Some(path)
+    }
+
+    /// The current attempt for an entry still waiting on inspection.
+    pub(super) fn inspection_attempt(&self, id: QueueEntryId) -> Option<u64> {
+        let entry = self.entry(id)?;
+        match &entry.state {
+            EntryState::Inspecting(_) | EntryState::Draft { admitted: None, .. } => entry.attempt,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_reinspecting(&self, id: QueueEntryId) -> bool {
+        self.entry(id).is_some_and(|entry| {
+            entry.attempt.is_some() && matches!(&entry.state, EntryState::Draft { .. })
+        })
     }
 
     pub(super) fn reusable_candidates(&self) -> Vec<InspectionCandidate> {
         self.entries
             .iter()
             .filter_map(|entry| {
-                if !matches!(&entry.state, EntryState::Draft { admitted: None, .. }) {
+                if !matches!(&entry.state, EntryState::Draft { admitted: None, .. })
+                    || entry.attempt.is_some()
+                {
                     return None;
                 }
                 Some(InspectionCandidate {
@@ -189,6 +254,7 @@ impl QueueEntries {
         };
         self.entries.iter().any(|entry| {
             matches!(&entry.state, EntryState::Draft { admitted: None, .. })
+                && entry.attempt.is_none()
                 && !checked.contains(&entry.id.get())
                 && entry
                     .probe_identity
@@ -237,6 +303,7 @@ impl QueueEntries {
             .find(|entry| {
                 entry.id.get() == retained
                     && matches!(&entry.state, EntryState::Draft { admitted: None, .. })
+                    && entry.attempt.is_none()
                     && entry
                         .identity
                         .as_ref()
@@ -326,6 +393,8 @@ impl QueueEntries {
                 editor: Box::new(editor),
                 admitted: None,
             },
+            attempt: None,
+            inspection_error: None,
         };
         self.revise_admission();
         self.entries.push(entry);
@@ -488,9 +557,32 @@ impl QueueEntries {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return false;
         };
+        if let EntryState::Draft {
+            editor,
+            admitted: None,
+        } = &mut entry.state
+        {
+            if entry.attempt.take().is_none() {
+                return false;
+            }
+            // Keep the draft, its session and edits. Only metadata-bound
+            // selections are reconciled against the newly inspected streams.
+            match result {
+                Ok(inspected) => {
+                    editor.reconcile_media(inspected.media, &inspected.source_identity);
+                    entry.identity = Some(inspected.source_identity);
+                    entry.probe_identity = probe_identity;
+                }
+                Err(reason) => entry.inspection_error = Some(reason),
+            }
+            entry.readiness_check = None;
+            self.revise_admission();
+            return true;
+        }
         let EntryState::Inspecting(seed) = &entry.state else {
             return false;
         };
+        entry.attempt = None;
         entry.state = match result {
             Ok(inspected) => {
                 let identity = inspected.source_identity;
@@ -810,6 +902,9 @@ impl QueueEntry {
                 admitted: Some(job),
                 ..
             } => Err(EntryReadiness::Admitted(*job)),
+            EntryState::Draft { admitted: None, .. } if self.attempt.is_some() => {
+                Err(EntryReadiness::Inspecting)
+            }
             EntryState::Draft {
                 editor,
                 admitted: None,

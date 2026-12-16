@@ -715,6 +715,7 @@ fn removing_active_inspection_requests_cancellation_before_releasing_ownership()
     let token = pool.submit(0, path, Vec::new(), None).unwrap();
     session.active[0] = Some(ActiveInspection {
         id,
+        attempt: app.queue.entries.inspection_attempt(id).unwrap(),
         cancellation: token,
     });
     session.pool = Some(pool);
@@ -805,6 +806,7 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         .unwrap();
     session.active[0] = Some(ActiveInspection {
         id: pending[0],
+        attempt: app.queue.entries.inspection_attempt(pending[0]).unwrap(),
         cancellation,
     });
     session
@@ -972,7 +974,12 @@ fn start_validation_failure_on_last_entry_preserves_every_draft_and_job_id() {
     let completed = request_start(&mut app);
     completed.recv_timeout(ADMISSION_TIMEOUT).unwrap();
     assert!(app.poll_media_queue(|| panic!("failed set must not launch")));
-    assert!(app.queue_action_error().unwrap().contains("second.mkv"));
+    // The rejected source is reported through its own refreshed evidence.
+    app.queue.entries.settle_readiness_for_test();
+    assert!(
+        app.start_blocker()
+            .is_some_and(|reason| reason.contains("second.mkv: Source changed"))
+    );
     assert!(app.queue.scheduler().jobs().is_empty());
     assert!(app.queue.entry_is_editable(first) && app.queue.entry_is_editable(second));
     assert!(!directory.path().join("first-output.mkv").exists());
@@ -1485,3 +1492,5 @@ fn inspection_cache_survives_idle_sessions_without_reusing_drafts_or_stale_tool_
     );
     assert_eq!(std::fs::read(&count).unwrap(), b"xx");
 }
+
+mod inspection_retry;

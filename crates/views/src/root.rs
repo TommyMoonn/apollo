@@ -62,6 +62,7 @@ struct ApolloRoot {
     whole_page_scroll: Rc<Cell<bool>>,
     dialog_focus: FocusHandle,
     retry_focus: FocusHandle,
+    inspection_retry_focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     queue_ui: QueuePresentation,
     open_focus: FocusHandle,
@@ -110,6 +111,7 @@ impl ApolloRoot {
             whole_page_scroll: Rc::new(Cell::new(true)),
             dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             retry_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            inspection_retry_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             previous_focus: None,
             queue_ui: QueuePresentation::new(cx),
         };
@@ -196,7 +198,9 @@ impl Render for ApolloRoot {
             NavigationState::NoSource => (
                 div().flex().justify_center().child(file_intake::wordmark()),
                 match landing_content(self.core.discovery().state()) {
-                    LandingContent::ToolsUnavailable => self.discovery_view(palette, window, cx),
+                    LandingContent::ToolsUnavailable => {
+                        self.tools_unavailable_landing(has_source, palette, window, cx)
+                    }
                     LandingContent::Ready => match self.core.source_error() {
                         Some(error) => components::centered_state(
                             components::StateIcon::Error,
@@ -337,7 +341,9 @@ impl Render for ApolloRoot {
                             components::StateIcon::Error,
                             "Could not inspect file",
                             error,
-                            None,
+                            self.core
+                                .source_workspace_can_retry_inspection()
+                                .then(|| self.inspection_retry_button(window, cx, palette)),
                             palette,
                         ),
                         div(),

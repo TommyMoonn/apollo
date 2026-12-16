@@ -328,9 +328,9 @@ impl fmt::Display for QueueEnqueueError {
                     "operation source does not match the probed media"
                 )
             }
-            Self::SourceChanged => formatter.write_str(
-                "source changed or could not be verified after inspection; reopen the file",
-            ),
+            Self::SourceChanged => {
+                formatter.write_str("source changed or could not be verified after inspection")
+            }
             Self::InvalidRequest(error) => write!(formatter, "invalid queued operation: {error}"),
             Self::Output(error) => write!(formatter, "queue output is invalid: {error}"),
         }
