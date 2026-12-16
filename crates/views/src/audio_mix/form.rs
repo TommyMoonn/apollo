@@ -19,7 +19,7 @@ struct MixerTrackControl {
 pub(super) struct MixerControls {
     session: u64,
     tracks: Vec<MixerTrackControl>,
-    tracks_resolved: bool,
+    streams: Option<Vec<::media::media::model::AudioStream>>,
     targets: Vec<(
         gpui::Entity<::ui::text_input::TextInput>,
         gpui::Subscription,
@@ -34,8 +34,10 @@ impl ApolloRoot {
         let Some((session, media, draft)) = self.core.audio_mix_context() else {
             return;
         };
+        // A successful re-inspection can change stream identities in the same session.
+        let streams = media.map(|media| media.audio_streams.as_slice());
         if self.mixer_controls.as_ref().is_none_or(|controls| {
-            controls.session != session || controls.tracks_resolved != media.is_some()
+            controls.session != session || controls.streams.as_deref() != streams
         }) {
             let tracks = media
                 .into_iter()
@@ -129,7 +131,7 @@ impl ApolloRoot {
             self.mixer_controls = Some(MixerControls {
                 session,
                 tracks,
-                tracks_resolved: media.is_some(),
+                streams: streams.map(<[_]>::to_vec),
                 targets,
             });
         }
@@ -142,7 +144,6 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use app_core::app::audio_mix::MixerAction;
-        self.ensure_mixer_controls(window, cx);
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return components::inline_message("The source is no longer available.", palette);
         };
@@ -284,7 +285,7 @@ impl ApolloRoot {
             .child(header)
             .when(rows.is_empty(), |body| {
                 body.child(components::inline_message(
-                    if controls.tracks_resolved {
+                    if controls.streams.is_some() {
                         "No audio tracks."
                     } else {
                         "Audio tracks pending inspection."
@@ -303,7 +304,6 @@ impl ApolloRoot {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use app_core::app::audio_mix::MixerAction;
-        self.ensure_mixer_controls(window, cx);
         let Some((session, _, draft)) = self.core.audio_mix_context() else {
             return div();
         };
@@ -421,11 +421,12 @@ impl ApolloRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [Div; 4] {
+        self.ensure_mixer_controls(window, cx);
         [
+            components::separator(palette),
             self.mixer_tracks(palette, window, cx),
             components::separator(palette),
             self.mixer_normalization(palette, window, cx),
-            components::separator(palette),
         ]
     }
 

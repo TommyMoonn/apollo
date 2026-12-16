@@ -339,8 +339,6 @@ impl ApolloRoot {
             .gap(ui_px(M.related))
             .w_full()
             .min_w_0()
-            .children(mixer_sections.into_iter().flatten())
-            .children(extract_sections.into_iter().flatten())
             .children(upscale_sections)
             .children(frame_sections)
             .child(
@@ -354,6 +352,10 @@ impl ApolloRoot {
                 }
                 .render(palette, window),
             )
+            // Inspection can add dozens of rows. Keep the live output controls
+            // ahead of that growth in both visual and keyboard order.
+            .children(mixer_sections.into_iter().flatten())
+            .children(extract_sections.into_iter().flatten())
             .children(
                 self.core
                     .source_workspace_error()
