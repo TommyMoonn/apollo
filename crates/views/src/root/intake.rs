@@ -279,10 +279,22 @@ impl ApolloRoot {
         }
         let entry_id = self.core.source_workspace_entry_id();
         let returns_to_queue = self.core.source_workspace_return_to().is_some();
+        let from_fix = self.core.fix_origin().is_some();
         self.core.close_source();
         self.resume_frame_position(cx);
         self.invalidate_drag();
-        if returns_to_queue
+        if from_fix {
+            let focus = if self
+                .core
+                .start_status()
+                .is_some_and(|status| status.first_fix.is_some())
+            {
+                &self.queue_ui.fix_focus
+            } else {
+                &self.queue_ui.primary_focus
+            };
+            window.focus(focus, cx);
+        } else if returns_to_queue
             && let Some(focus) = entry_id.and_then(|id| self.queue_ui.pending_edit_focus(id))
         {
             window.focus(focus, cx);

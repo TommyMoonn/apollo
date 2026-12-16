@@ -168,33 +168,37 @@ impl OperationEditorState {
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
     ) -> Option<QueuedOperation> {
-        self.validated_request_with_reason(capabilities).ok()
+        self.validated_request_with_reason(capabilities)
+            .ok()
+            .flatten()
     }
 
     pub(crate) fn validated_request_with_reason(
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Result<QueuedOperation, String> {
+    ) -> Result<Option<QueuedOperation>, String> {
         use ::media::{
             audio_extract::draft::AudioExtractReadyError,
             frame_capture::draft::FrameCaptureReadyError,
         };
         let media = &self.media;
-        match self.active_operation {
+        let request = match self.active_operation {
             Operation::AudioMix => self
                 .audio_mix
                 .validated_request(media)
                 .map(QueuedOperation::AudioMix)
                 .map_err(|error| error.to_string()),
-            Operation::VideoUpscale => self
-                .upscale
-                .validated_request(
-                    media,
-                    capabilities.ok_or("Encoder capabilities are unavailable.")?,
-                )
-                .ok_or("Checking NVIDIA NVENC...")?
-                .map(QueuedOperation::Upscale)
-                .map_err(|error| error.to_string()),
+            Operation::VideoUpscale => {
+                return self
+                    .upscale
+                    .validated_request(
+                        media,
+                        capabilities.ok_or("Encoder capabilities are unavailable.")?,
+                    )
+                    .map(|result| result.map(QueuedOperation::Upscale))
+                    .transpose()
+                    .map_err(|error| error.to_string());
+            }
             Operation::Remux => self
                 .remux
                 .validated_request(media)
@@ -218,6 +222,7 @@ impl OperationEditorState {
                     FrameCaptureReadyError::Timestamp(error) => error.to_string(),
                     FrameCaptureReadyError::Request(error) => error.to_string(),
                 }),
-        }
+        };
+        request.map(Some)
     }
 }

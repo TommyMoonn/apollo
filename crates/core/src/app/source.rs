@@ -4,6 +4,7 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 pub(crate) struct SourceEntrySelection {
     pub(crate) entry: Option<super::queue::entries::QueueEntryId>,
+    pub(crate) fix_origin: Option<super::queue::FixOrigin>,
     pub(crate) return_to: Option<super::ShellOrigin>,
 }
 

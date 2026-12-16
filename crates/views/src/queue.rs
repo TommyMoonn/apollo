@@ -14,7 +14,10 @@ use ::media::media::{
 use app_core::{
     app::{
         Application, QueueAction,
-        queue::{QueueProjectionRevision, QueueWorkflow, WaitingTarget, entries::PendingEntryRow},
+        queue::{
+            QueueProjectionRevision, QueueWorkflow, StartBlocker, WaitingTarget,
+            entries::PendingEntryRow,
+        },
     },
     queue::{JobId, MediaQueue, QueueJobFailure, QueueJobState, QueueRunState, QueuedJob},
 };
@@ -225,7 +228,9 @@ pub(crate) enum SchedulerStatus {
     Running,
     CheckingEncoders,
     CheckingAdmission,
-    StartUnavailable,
+    Attention,
+    Checking,
+    Finalizing,
     Finishing,
     Cancelling,
 }
@@ -238,7 +243,9 @@ impl SchedulerStatus {
             Self::Running => "Running",
             Self::CheckingEncoders => "Checking encoders",
             Self::CheckingAdmission => "Checking queue",
-            Self::StartUnavailable => "Start unavailable",
+            Self::Attention => "Needs attention",
+            Self::Checking => "Checking",
+            Self::Finalizing => "Finalizing",
             Self::Finishing => "Finishing current job",
             Self::Cancelling => "Cancelling",
         }
@@ -246,9 +253,10 @@ impl SchedulerStatus {
 
     fn color(self, palette: ::ui::design::Palette) -> u32 {
         match self {
-            Self::Idle => palette.faint(),
+            Self::Idle | Self::Checking => palette.faint(),
+            Self::Finalizing => palette.status_pending,
             Self::Running => palette.status_positive,
-            Self::StartUnavailable => palette.status_negative,
+            Self::Attention => palette.status_negative,
             Self::CheckingEncoders
             | Self::CheckingAdmission
             | Self::Finishing
@@ -266,7 +274,7 @@ pub(crate) struct Controls {
     pub status: SchedulerStatus,
     pub cancel_job: Option<JobId>,
     pub cancel_queue: bool,
-    pub start_blocker: Option<String>,
+    pub start_blocker: Option<StartBlocker>,
 }
 
 #[cfg(any(windows, test))]
@@ -287,7 +295,7 @@ impl Controls {
     fn for_counts(app: &Application, admitted: usize, pending: usize) -> Self {
         let queue = app.queue().scheduler();
         let blocker = if queue.can_edit() && admitted + pending > 0 {
-            app.start_blocker()
+            app.start_status()
         } else {
             None
         };
@@ -310,7 +318,11 @@ impl Controls {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(queue: &MediaQueue, pending: usize, start_blocker: Option<String>) -> Self {
+    pub(crate) fn new(
+        queue: &MediaQueue,
+        pending: usize,
+        start_blocker: Option<StartBlocker>,
+    ) -> Self {
         Self::from_counts(queue, queue.pending_count(), pending, start_blocker)
     }
 
@@ -318,7 +330,7 @@ impl Controls {
         queue: &MediaQueue,
         admitted: usize,
         pending: usize,
-        start_blocker: Option<String>,
+        start_blocker: Option<StartBlocker>,
     ) -> Self {
         let mut controls = Self::project(
             queue.run_state(),
@@ -331,6 +343,7 @@ impl Controls {
         );
         if queue.is_finalizing() {
             controls.cancel_job = None;
+            controls.status = SchedulerStatus::Finalizing;
         }
         controls
     }
@@ -342,7 +355,7 @@ impl Controls {
         can_edit: bool,
         admitted: usize,
         pending: usize,
-        start_blocker: Option<String>,
+        start_blocker: Option<StartBlocker>,
     ) -> Self {
         let count = admitted + pending;
         let unfinished = count > 0;
@@ -381,8 +394,12 @@ impl Controls {
                 QueueRunState::Stopped => (
                     start_label,
                     (unfinished && start_blocker.is_none()).then_some(QueueAction::Start),
-                    if unfinished && start_blocker.is_some() {
-                        SchedulerStatus::StartUnavailable
+                    if let Some(blocker) = &start_blocker {
+                        if blocker.attention > 0 {
+                            SchedulerStatus::Attention
+                        } else {
+                            SchedulerStatus::Checking
+                        }
                     } else {
                         SchedulerStatus::Idle
                     },
@@ -397,6 +414,24 @@ impl Controls {
             cancel_queue: !can_edit && admitted > 0 && !cancelling,
             start_blocker,
         }
+    }
+
+    pub(crate) fn explanation(&self) -> String {
+        if let Some(blocker) = &self.start_blocker {
+            return blocker.message();
+        }
+        match self.status {
+            SchedulerStatus::CheckingAdmission => "Checking queue",
+            SchedulerStatus::Finalizing => {
+                "Finalizing output. This job can no longer be cancelled."
+            }
+            SchedulerStatus::Finishing => "Stopping after the current job",
+            SchedulerStatus::Cancelling => "Cancelling",
+            SchedulerStatus::Running => "Processing queue",
+            SchedulerStatus::CheckingEncoders => "Checking encoders",
+            _ => "",
+        }
+        .to_owned()
     }
 
     pub(crate) fn allows(&self, action: QueueAction, expected_job: Option<JobId>) -> bool {
@@ -430,6 +465,16 @@ impl WaitingAction {
         Self::Duplicate,
         Self::Remove,
     ];
+    #[cfg(windows)]
+    fn unavailable(self) -> &'static str {
+        match self {
+            Self::Earlier => "Unavailable. Already first in this group.",
+            Self::Later => "Unavailable. Already last in this group.",
+            Self::Duplicate | Self::Edit => "Unavailable. A successful inspection is required.",
+            Self::Remove => "Unavailable",
+        }
+    }
+
     #[cfg(windows)]
     fn pending_label_id(self) -> &'static str {
         match self {
@@ -806,6 +851,7 @@ mod view {
         pub back: Stateful<Div>,
         pub add: Stateful<Div>,
         pub scheduler_actions: Div,
+        pub explanation: Div,
         pub controls: Controls,
     }
 
@@ -817,6 +863,7 @@ mod view {
             back,
             add,
             scheduler_actions,
+            explanation,
             controls,
         } = state;
         let status = div()
@@ -871,7 +918,7 @@ mod view {
                     ),
                 palette,
             ),
-            None,
+            Some(explanation),
             palette,
         )
     }
@@ -1222,7 +1269,7 @@ mod view {
                                             if let Some(focus) = focus {
                                                 element.track_focus(&focus)
                                             } else {
-                                                element
+                                                element.aria_description(action.unavailable())
                                             }
                                         });
                                         let actions = components::selector(actions).justify_end();
@@ -1418,7 +1465,9 @@ mod view {
                 name,
                 job.operation().display_name()
             ));
-            let description = if action == WaitingAction::Edit {
+            let description = if !controls.allows(action) {
+                format!("{} Destination: {output}", action.unavailable())
+            } else if action == WaitingAction::Edit {
                 format!("Edit this job for the next start. Destination: {output}")
             } else {
                 format!("Destination: {output}")
@@ -1477,7 +1526,7 @@ mod view {
             job.operation().display_name()
         ));
         if checking {
-            element = element.aria_description("Checking");
+            element = element.aria_description("Unavailable while checking");
         }
         if action == FinishedAction::Details {
             element = element.aria_description(if expanded == Some(job.id()) {
@@ -1893,10 +1942,31 @@ pub(crate) mod tests {
         let multiple = Controls::new(&queue, 2, None);
         assert_eq!(multiple.primary_label, "Start queue");
         assert_eq!(multiple.primary, Some(QueueAction::Start));
-        let blocked = Controls::new(&queue, 2, Some("two.mkv: invalid output".into()));
+        let checking = Controls::new(
+            &queue,
+            2,
+            Some(StartBlocker {
+                checking: 2,
+                attention: 0,
+                first_fix: None,
+                reason: "Checking 2 files".into(),
+            }),
+        );
+        assert_eq!(checking.status, SchedulerStatus::Checking);
+        assert!(!checking.allows(QueueAction::Start, None));
+        let blocked = Controls::new(
+            &queue,
+            2,
+            Some(StartBlocker {
+                checking: 1,
+                attention: 1,
+                first_fix: None,
+                reason: "two.mkv: invalid output".into(),
+            }),
+        );
         assert_eq!(blocked.primary, None);
-        assert_eq!(blocked.status, SchedulerStatus::StartUnavailable);
-        assert!(blocked.start_blocker.unwrap().contains("two.mkv"));
+        assert_eq!(blocked.status, SchedulerStatus::Attention);
+        assert!(blocked.explanation().contains("two.mkv"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Pre-admission entries, separate from executable scheduler requests.
-use super::{Operation, OperationEditorState, QueueWorkflow};
+use super::{Operation, OperationEditorState, QueueWorkflow, StartBlocker, WaitingTarget};
 use crate::app::editor::ProvisionalDrafts;
 use crate::{
     queue::{BatchEnqueueError, JobId, MediaQueue, QueuedOperation},
@@ -786,32 +786,6 @@ impl QueueEntries {
     }
 }
 
-fn validate_waiting_readiness(
-    scheduler: &MediaQueue,
-    capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-) -> Result<(), EntryAdmissionError> {
-    for job in scheduler.waiting_jobs() {
-        let mut operation = job.operation().clone();
-        if operation.requires_encoder_capabilities() {
-            let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities else {
-                return Err(EntryAdmissionError::Waiting(
-                    job.id(),
-                    "Waiting for encoder capabilities before starting this job.".to_owned(),
-                ));
-            };
-            operation
-                .refresh_encoder_capabilities(Some(caps))
-                .map_err(|error| EntryAdmissionError::Waiting(job.id(), error.to_string()))?;
-        }
-        operation
-            .validate(job.media())
-            .map_err(|error| EntryAdmissionError::Waiting(job.id(), error.to_string()))?;
-        ::media::media::output::validate_output_path(operation.output())
-            .map_err(|error| EntryAdmissionError::Waiting(job.id(), error.to_string()))?;
-    }
-    Ok(())
-}
-
 impl QueueEntry {
     fn admitted_job(&self) -> Option<JobId> {
         match self.state {
@@ -849,14 +823,13 @@ impl QueueEntry {
                 if editor.active_operation == Operation::FrameCapture
                     && editor.frame_capture.pending_step.is_some()
                 {
-                    return Err(EntryReadiness::NotReady(
-                        "Frame selection is still settling.".to_owned(),
-                    ));
+                    return Err(EntryReadiness::Checking);
                 }
                 editor
                     .validated_request_with_reason(capabilities)
+                    .map_err(EntryReadiness::NotReady)?
                     .map(|request| (&editor.media, request))
-                    .map_err(EntryReadiness::NotReady)
+                    .ok_or(EntryReadiness::Checking)
             }
         }
     }
@@ -885,10 +858,7 @@ impl QueueWorkflow {
     pub(crate) fn pending_start_blocker(
         &self,
         capabilities: Option<UpscaleEncoderCapabilities<'_>>,
-    ) -> Option<String> {
-        if !self.scheduler.can_edit() {
-            return Some("Wait for the current run to finish before starting again.".to_owned());
-        }
+    ) -> Option<StartBlocker> {
         self.readiness_projection(capabilities).blocker.clone()
     }
 
@@ -904,10 +874,7 @@ impl QueueWorkflow {
             .is_none_or(|cached| cached.revision != revision);
         if stale {
             let readiness = self.entries.readiness(&self.scheduler, capabilities);
-            let blocker = validate_waiting_readiness(&self.scheduler, capabilities)
-                .err()
-                .map(|error| self.admission_error_message(&error))
-                .or_else(|| self.project_start_blocker(&readiness));
+            let blocker = self.project_start_blocker(&readiness, capabilities);
             *self.readiness_projection.borrow_mut() = Some(super::ReadinessProjection {
                 revision,
                 readiness,
@@ -922,17 +889,71 @@ impl QueueWorkflow {
     fn project_start_blocker(
         &self,
         readiness: &[(QueueEntryId, EntryReadiness)],
-    ) -> Option<String> {
-        readiness.iter().find_map(|(id, state)| match state {
-            EntryReadiness::Ready | EntryReadiness::Admitted(_) | EntryReadiness::Cancelled => None,
-            EntryReadiness::Inspecting => Some("Wait for media inspection to finish.".to_owned()),
-            EntryReadiness::Checking => Some(format!(
-                "{}: checking source and output availability.",
-                self.entries.path(*id)?.display()
-            )),
-            EntryReadiness::NotReady(reason) => {
-                Some(format!("{}: {reason}", self.entries.path(*id)?.display()))
+        capabilities: Option<UpscaleEncoderCapabilities<'_>>,
+    ) -> Option<StartBlocker> {
+        let mut checking = 0;
+        let mut attention = 0;
+        let mut first = None;
+        for job in self.scheduler.waiting_jobs() {
+            let mut operation = job.operation().clone();
+            let encoder = if operation.requires_encoder_capabilities() {
+                let Some(UpscaleEncoderCapabilities::Ready(caps)) = capabilities else {
+                    checking += 1;
+                    continue;
+                };
+                operation
+                    .refresh_encoder_capabilities(Some(caps))
+                    .map_err(|error| error.to_string())
+            } else {
+                Ok(())
+            };
+            if let Err(reason) = encoder
+                .and_then(|_| {
+                    operation
+                        .validate(job.media())
+                        .map_err(|error| error.to_string())
+                })
+                .and_then(|_| {
+                    ::media::media::output::validate_output_path(operation.output())
+                        .map_err(|error| error.to_string())
+                })
+            {
+                attention += 1;
+                first.get_or_insert_with(|| {
+                    (
+                        WaitingTarget::Admitted(job.id()),
+                        EntryAdmissionError::Waiting(job.id(), reason),
+                    )
+                });
             }
+        }
+        for (id, state) in readiness {
+            match state {
+                EntryReadiness::Inspecting | EntryReadiness::Checking => checking += 1,
+                EntryReadiness::NotReady(_) => {
+                    attention += 1;
+                    first.get_or_insert_with(|| {
+                        (
+                            WaitingTarget::Pending(*id),
+                            EntryAdmissionError::Entry(*id, state.clone()),
+                        )
+                    });
+                }
+                EntryReadiness::Ready | EntryReadiness::Admitted(_) | EntryReadiness::Cancelled => {
+                }
+            }
+        }
+        let (first_fix, reason) = match first {
+            Some((target, error)) => (Some(target), self.admission_error_message(&error)),
+            None if checking == 0 => return None,
+            None if checking == 1 => (None, "Checking 1 file".to_owned()),
+            None => (None, format!("Checking {checking} files")),
+        };
+        Some(StartBlocker {
+            first_fix,
+            reason,
+            attention,
+            checking,
         })
     }
 

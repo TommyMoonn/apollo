@@ -228,11 +228,14 @@ impl Render for ApolloRoot {
                     .child(queue.render(palette, window)),
             ),
             NavigationState::SourceWorkspace { active_operation } => {
-                let close_label = if self.core.source_workspace_return_to().is_some() {
-                    "Back to queue"
-                } else {
-                    "Back to file selection"
-                };
+                let close_label =
+                    if self.core.fix_origin() == Some(app_core::app::queue::FixOrigin::Source) {
+                        "Back to previous file"
+                    } else if self.core.source_workspace_return_to().is_some() {
+                        "Back to queue"
+                    } else {
+                        "Back to file selection"
+                    };
                 let selector = components::selector(Operation::ALL.map(|operation| {
                     let mut button =
                         Button::new(operation.label(), operation.label(), Tone::Standard);

@@ -34,6 +34,37 @@ pub enum WaitingTarget {
     Admitted(JobId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixOrigin {
+    Queue,
+    Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartBlocker {
+    pub reason: String,
+    pub first_fix: Option<WaitingTarget>,
+    pub checking: usize,
+    pub attention: usize,
+}
+
+impl StartBlocker {
+    pub fn message(&self) -> String {
+        match (self.attention, self.checking) {
+            (0, _) => self.reason.clone(),
+            (1, 0) => format!("1 needs attention \u{b7} {}", self.reason),
+            (n, 0) => format!("{n} need attention \u{b7} {}", self.reason),
+            (n, checking) => {
+                let verb = if n == 1 { "needs" } else { "need" };
+                format!(
+                    "{n} {verb} attention \u{b7} {checking} checking \u{b7} {}",
+                    self.reason
+                )
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueRemoval {
     One(WaitingTarget),
@@ -215,6 +246,35 @@ impl Application {
         !self.is_closing() && self.queue_origin().is_some() && self.queue.confirm_removal(removal)
     }
 
+    pub fn fix_origin(&self) -> Option<FixOrigin> {
+        self.source_entry_return?;
+        self.source_entry_stack.last()?.fix_origin
+    }
+
+    /// Recheck the displayed target before withdrawing a waiting job or changing routes.
+    pub fn open_start_fix(&mut self, target: WaitingTarget) -> bool {
+        if self.start_status().and_then(|status| status.first_fix) != Some(target) {
+            return false;
+        }
+        let origin = if self.queue_origin().is_some() {
+            FixOrigin::Queue
+        } else if self.active_operation().is_some() && self.enter_queue() {
+            FixOrigin::Source
+        } else {
+            return false;
+        };
+        let opened = match target {
+            WaitingTarget::Pending(id) => {
+                self.queue.entries.error(id).is_none() && self.open_queue_entry(id)
+            }
+            WaitingTarget::Admitted(id) => self.open_waiting_job(id),
+        };
+        if opened && let Some(selection) = self.source_entry_stack.last_mut() {
+            selection.fix_origin = Some(origin);
+        }
+        opened
+    }
+
     pub fn open_waiting_job(&mut self, id: JobId) -> bool {
         if self.is_closing() || self.queue_origin().is_none() {
             return false;
@@ -330,7 +390,7 @@ impl QueueProjectionRevision {
 struct ReadinessProjection {
     revision: QueueProjectionRevision,
     readiness: Vec<(entries::QueueEntryId, entries::EntryReadiness)>,
-    blocker: Option<String>,
+    blocker: Option<StartBlocker>,
 }
 
 pub struct QueueWorkflow {
@@ -1029,10 +1089,20 @@ impl Application {
     }
 
     pub fn start_blocker(&self) -> Option<String> {
-        self.start_gate().err().map(str::to_owned).or_else(|| {
-            self.queue
-                .pending_start_blocker(self.discovery.upscale_capabilities())
-        })
+        self.start_status().map(|blocker| blocker.message())
+    }
+
+    pub fn start_status(&self) -> Option<StartBlocker> {
+        if let Err(reason) = self.start_gate() {
+            return Some(StartBlocker {
+                reason: reason.to_owned(),
+                first_fix: None,
+                checking: 0,
+                attention: 0,
+            });
+        }
+        self.queue
+            .pending_start_blocker(self.discovery.upscale_capabilities())
     }
 
     fn poll_admission(&mut self, mut wake: impl FnMut() -> MediaProcessWake) -> bool {

@@ -435,7 +435,7 @@ fn encoder_readiness_does_not_admit_auto_before_discovery_or_reset_the_draft() {
     assert!(queue.entries.settle(id, Ok(inspected(&media))));
     assert!(matches!(
         readiness(&queue, id),
-        Some(EntryReadiness::NotReady(_))
+        Some(EntryReadiness::Checking)
     ));
     assert!(queue.admit_pending(CHECKING).is_err());
     assert_eq!(

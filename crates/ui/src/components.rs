@@ -223,9 +223,20 @@ impl<'a> Button<'a> {
                 .whitespace_nowrap(),
         );
         element = element.min_w(width.unwrap_or(ui_px(M.spinner_size + 2. * (padding + M.rule))));
+        if !enabled {
+            // GPUI has no aria_disabled setter. Its subtree hook exposes this button's
+            // own AccessKit node, so UI Automation can report IsEnabled accurately.
+            element = element.a11y_synthetic_children(move |tree| {
+                let button = tree.parent_node();
+                button.set_disabled();
+                if busy {
+                    button.set_busy();
+                }
+            });
+        }
         if busy {
             return element
-                .aria_description("In progress")
+                .aria_description("Unavailable while in progress")
                 .child(spinner_icon("busy-icon", foreground));
         }
         let element = if let Some(icon) = icon_only {
@@ -264,7 +275,7 @@ impl<'a> Button<'a> {
                 )
         };
         let Some(click) = click else {
-            return element;
+            return element.aria_description("Unavailable");
         };
         let hover = if primary {
             palette.primary_hover()

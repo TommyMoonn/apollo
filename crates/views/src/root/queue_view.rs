@@ -6,7 +6,7 @@ use crate::queue::{
 };
 use ::ui::{
     components::{self, ActionState, Button, ProgressState, Tone},
-    design::Palette,
+    design::{METRICS as M, Palette, TextRole, ui_px},
 };
 use app_core::{
     app::{
@@ -61,6 +61,9 @@ pub(super) struct QueuePresentation {
     queue_removal: Option<(QueueRemoval, String, Option<usize>)>,
     queue_cancel_focus: FocusHandle,
     queue_back_focus: FocusHandle,
+    pub(super) primary_focus: FocusHandle,
+    pub(super) fix_focus: FocusHandle,
+    pub(super) focus_fix: Option<QueueEntryId>,
     waiting_focus: HashMap<(JobId, WaitingAction), FocusHandle>,
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
     pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
@@ -80,6 +83,9 @@ impl QueuePresentation {
             clear_finished_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             queue_removal: None,
             queue_cancel_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            primary_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            fix_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            focus_fix: None,
             queue_back_focus: cx.focus_handle().tab_stop(true).tab_index(0),
             waiting_focus: HashMap::new(),
             finished_focus: HashMap::new(),
@@ -231,6 +237,101 @@ impl ApolloRoot {
                     break;
                 }
             }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_explanation(
+        &self,
+        message: String,
+        target: Option<WaitingTarget>,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut row = div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .h(gpui::px(2. * TextRole::Status.resolve().line_height).max(ui_px(M.primary_height)))
+            .gap(ui_px(M.action_gap))
+            .child(
+                TextRole::Status
+                    .apply(div())
+                    .flex_1()
+                    .min_w_0()
+                    .id("start-explanation")
+                    .role(gpui::Role::Status)
+                    .aria_label(message.clone())
+                    .line_clamp(2)
+                    .text_color(gpui::rgba(if target.is_some() {
+                        palette.status_negative
+                    } else {
+                        palette.foreground
+                    }))
+                    .child(message),
+            );
+        if let Some(target) = target {
+            let mut fix = Button::new("first-fix", "Fix first", Tone::Standard);
+            if self.can_navigate() {
+                fix.state =
+                    ActionState::Enabled(Box::new(cx.listener(move |root, _, window, cx| {
+                        root.open_first_fix(target, window, cx);
+                    })));
+            }
+            row = row.child(
+                fix.render(palette, window)
+                    .track_focus(&self.queue_ui.fix_focus),
+            );
+        }
+        row
+    }
+
+    fn open_first_fix(
+        &mut self,
+        target: WaitingTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_navigate()
+            || self.core.start_status().and_then(|status| status.first_fix) != Some(target)
+        {
+            return;
+        }
+        let source = self
+            .core
+            .active_operation()
+            .and_then(|_| self.core.source_workspace_entry_id());
+        if let WaitingTarget::Pending(id) = target
+            && source == Some(id)
+            && self.core.source_workspace_error().is_none()
+        {
+            self.focus_output(window, cx);
+            return;
+        }
+        let opened = self.core.open_start_fix(target);
+        self.invalidate_drag();
+        self.resume_frame_position(cx);
+        if opened && let Some(id) = self.core.source_workspace_entry_id() {
+            self.queue_ui.focus_fix = Some(id);
+            window.focus(&self.focus, cx);
+        } else {
+            // Failed probes have no editable draft. Offer removal on the actual row.
+            cx.on_next_frame(window, move |root, window, cx| {
+                if root.core.queue_origin().is_some() && root.can_navigate() {
+                    let focus = match target {
+                        WaitingTarget::Pending(id) => root
+                            .queue_ui
+                            .pending_entry_focus
+                            .get(&(id, WaitingAction::Remove)),
+                        WaitingTarget::Admitted(id) => {
+                            root.queue_ui.waiting_focus.get(&(id, WaitingAction::Edit))
+                        }
+                    };
+                    window.focus(focus.unwrap_or(root.queue_ui.back_focus()), cx);
+                }
+            });
         }
         cx.notify();
     }
@@ -947,12 +1048,30 @@ impl ApolloRoot {
                     root.dispatch_queue_action(action, None, cx);
                 }));
         }
-        let primary = primary.render(palette, window);
-        let primary = if let Some(reason) = controls.start_blocker.as_deref() {
-            components::with_tooltip(primary, reason, palette)
-        } else {
-            primary
-        };
+        let mut message = controls.explanation();
+        if message.is_empty()
+            && self.queue_ui.projection.admitted_count() + self.queue_ui.projection.pending.len()
+                == 1
+        {
+            message = "Move up and Move down require another waiting file.".to_owned();
+        }
+        let explanation = self.start_explanation(
+            message.clone(),
+            controls
+                .start_blocker
+                .as_ref()
+                .and_then(|blocker| blocker.first_fix),
+            palette,
+            window,
+            cx,
+        );
+        let primary = primary
+            .render(palette, window)
+            .track_focus(&self.queue_ui.primary_focus)
+            .tab_stop(controls.primary.is_some() && self.can_navigate())
+            .when(!message.is_empty(), |button| {
+                button.aria_description(message)
+            });
         let active_cancel = scheduler.active_job().map(|id| {
             let mut cancel = Button::new(("cancel-active", id.get()), "Cancel job", Tone::Standard);
             if controls.cancel_job == Some(id) && self.can_navigate() {
@@ -970,7 +1089,7 @@ impl ApolloRoot {
             if controls.cancel_job == Some(id) && self.can_navigate() {
                 cancel.track_focus(&self.queue_ui.active_cancel_focus)
             } else if scheduler.is_finalizing() {
-                components::with_tooltip(cancel, "Output is already finalizing", palette)
+                cancel.aria_description("Unavailable. Output is already finalizing.")
             } else {
                 cancel
             }
@@ -1047,6 +1166,7 @@ impl ApolloRoot {
                     )
                     .justify_end(),
                     controls,
+                    explanation,
                 },
                 palette,
                 window,

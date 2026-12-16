@@ -297,6 +297,53 @@ fn start_uses_the_entire_intended_set_from_either_route() {
 }
 
 #[test]
+fn known_failures_outweigh_earlier_inspection_and_follow_queue_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = start_test_app(directory.path());
+    app.queue
+        .entries
+        .import(
+            directory.path().join("pending.mkv"),
+            entries::EntrySeed {
+                session_id: 1,
+                operation: Operation::Remux,
+                defaults: Default::default(),
+                output_directory: None,
+            },
+        )
+        .unwrap();
+    let second = add_start_entry(&mut app, directory.path(), "second", 2);
+    let third = add_start_entry(&mut app, directory.path(), "third", 3);
+    for id in [second, third] {
+        app.queue
+            .entry_editor_mut(id)
+            .unwrap()
+            .remux
+            .set_custom_output_path(directory.path().join(format!("missing/{}.mkv", id.get())));
+    }
+    app.queue.entries.settle_readiness_for_test();
+    let blocked = app.start_status().unwrap();
+    assert_eq!((blocked.attention, blocked.checking), (2, 1));
+    assert_eq!(blocked.first_fix, Some(WaitingTarget::Pending(second)));
+    assert!(blocked.message().contains("second.mkv"));
+    app.source_entry = Some(third);
+    app.show_workspace(Operation::Remux);
+    assert!(app.open_start_fix(WaitingTarget::Pending(second)));
+    assert_eq!(app.fix_origin(), Some(FixOrigin::Source));
+    assert_eq!(app.source_workspace_entry_id(), Some(second));
+    app.close_source();
+    assert_eq!(app.active_operation(), Some(Operation::Remux));
+    assert_eq!(app.source_workspace_entry_id(), Some(third));
+    assert!(app.enter_queue());
+    assert!(app.move_pending_entry(third, true));
+    assert!(!app.open_start_fix(WaitingTarget::Pending(second)));
+    assert_eq!(
+        app.start_status().unwrap().first_fix,
+        Some(WaitingTarget::Pending(third))
+    );
+}
+
+#[test]
 fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = start_test_app(directory.path());
@@ -309,6 +356,8 @@ fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
         .unwrap()
         .remux
         .set_custom_output_path(directory.path().join("missing/invalid.mkv"));
+    assert_eq!(app.start_status().unwrap().checking, 1);
+    app.queue.entries.settle_readiness_for_test();
     assert!(app.start_blocker().unwrap().contains("second.mkv"));
     assert!(matches!(
         app.queue_action(QueueAction::Start, || panic!("invalid set must not launch")),
@@ -322,6 +371,7 @@ fn start_rejects_unready_entries_without_consuming_ids_or_admitting_a_subset() {
         .unwrap()
         .remux
         .set_custom_output_path(directory.path().join("second-output.mkv"));
+    app.queue.entries.settle_readiness_for_test();
     assert!(app.start_blocker().is_none());
     let completed = request_start(&mut app);
     settle_start(&mut app, completed);
@@ -355,7 +405,7 @@ fn start_includes_retained_waiting_jobs_but_never_admits_while_inspection_is_pen
         .unwrap();
     assert!(app.enter_queue());
     assert_eq!(app.start_label(), "Start queue");
-    assert!(app.start_blocker().unwrap().contains("inspection"));
+    assert_eq!(app.start_blocker().as_deref(), Some("Checking 1 file"));
     assert!(matches!(
         app.queue_action(QueueAction::Start, || panic!("inspection must block Start")),
         QueueEffect::Handled(false)

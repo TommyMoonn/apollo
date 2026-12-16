@@ -406,19 +406,60 @@ impl ApolloRoot {
         if operation == Operation::FrameCapture {
             actions.push(self.frame_copy_button(session, palette, window, cx));
         }
-        if self.core.source_workspace_entry_id().is_some()
-            && self.core.source_workspace_is_editable()
-            && self.core.queue().scheduler().can_edit()
+        if self.core.source_workspace_entry_id().is_none()
+            || !self.core.source_workspace_is_editable()
         {
-            let blocker = self.core.start_blocker();
-            let mut start = Button::new("start-processing", self.core.start_label(), Tone::Primary);
-            start.alternate_labels = &[
-                "Start processing",
-                "Start queue",
-                "Checking queue",
-                "Cancelling",
-            ];
-            if ready && blocker.is_none() {
+            return (body, components::action_bar(palette, actions));
+        }
+        if self.queue_ui.focus_fix.is_some()
+            && self.queue_ui.focus_fix.take() == self.core.source_workspace_entry_id()
+        {
+            cx.on_next_frame(window, move |root, window, cx| {
+                if root.operation_session(operation) == Some(session)
+                    && root.focus.is_focused(window)
+                {
+                    root.focus_output(window, cx);
+                }
+            });
+        }
+        let controls = crate::queue::Controls::for_app(&self.core);
+        let next_run = !self.core.queue().scheduler().can_edit();
+        let label = if next_run {
+            "View queue"
+        } else {
+            controls.primary_label
+        };
+        let mut start = Button::new("start-processing", label, Tone::Primary);
+        start.alternate_labels = &[
+            "Start processing",
+            "Start queue",
+            "Cancel start",
+            "Cancelling",
+            "View queue",
+        ];
+        let mut message = controls.explanation();
+        if next_run {
+            message = "This file is for the next run.".into();
+            if self.can_navigate() {
+                start.state = ActionState::Enabled(Box::new(cx.listener(|root, _, window, cx| {
+                    root.navigate(app_core::app::Application::enter_queue, window, cx);
+                })));
+            }
+        } else if controls.primary == Some(QueueAction::CancelAdmission) && self.can_navigate() {
+            start.state = ActionState::Enabled(self.shortcut_click(
+                Command::StopAfterCurrent,
+                cx,
+                |root, _, cx| {
+                    if root.can_navigate() && root.core.admission_active() {
+                        root.core.queue_action(QueueAction::CancelAdmission, || {
+                            root.lifecycle.progress_wake.begin()
+                        });
+                        cx.notify();
+                    }
+                },
+            ));
+        } else if controls.primary == Some(QueueAction::Start) {
+            if ready {
                 start.state = ActionState::Enabled(self.shortcut_click(
                     Command::Start,
                     cx,
@@ -426,18 +467,41 @@ impl ApolloRoot {
                         root.start_source_workspace(operation, session, window, cx)
                     },
                 ));
-            }
-            let start = start.render(palette, window);
-            let tooltip = blocker.or_else(|| {
-                (!ready).then(|| "Complete the operation settings before processing.".to_owned())
-            });
-            actions.push(if let Some(tooltip) = tooltip {
-                components::with_tooltip(start, tooltip, palette)
             } else {
-                start
-            });
+                message = "Complete the operation settings before processing.".into();
+            }
         }
-        (body, components::action_bar(palette, actions))
+        let enabled = matches!(start.state, ActionState::Enabled(_));
+        actions.push(
+            start
+                .render(palette, window)
+                .track_focus(&self.queue_ui.primary_focus)
+                .tab_stop(enabled)
+                .when(!message.is_empty(), |button| {
+                    button.aria_description(message.clone())
+                }),
+        );
+        let explanation = self.start_explanation(
+            message,
+            controls.start_blocker.and_then(|blocker| blocker.first_fix),
+            palette,
+            window,
+            cx,
+        );
+        (
+            body,
+            div()
+                .flex()
+                .flex_col()
+                .child(explanation)
+                .child(components::action_bar(palette, actions)),
+        )
+    }
+
+    pub(super) fn focus_output(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = &self.operation_ui.output_controls {
+            window.focus(&field.input.read(cx).focus_handle(), cx);
+        }
     }
 
     pub(super) fn output_composing(&self, session: u64, cx: &App) -> bool {
@@ -475,7 +539,7 @@ impl ApolloRoot {
                 *self.core.queue_action_error_mut() = queue_action_error;
                 self.invalidate_drag();
                 self.resume_frame_position(cx);
-                window.focus(self.queue_ui.back_focus(), cx);
+                window.focus(&self.queue_ui.primary_focus, cx);
             } else {
                 *self.core.queue_action_error_mut() = queue_action_error;
             }

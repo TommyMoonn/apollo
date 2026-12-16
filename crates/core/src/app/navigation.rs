@@ -168,6 +168,7 @@ impl Application {
         self.source_entry_stack
             .push(super::source::SourceEntrySelection {
                 entry: self.source_entry,
+                fix_origin: None,
                 return_to: self.source_entry_return,
             });
         self.source_entry = Some(id);
@@ -274,7 +275,13 @@ impl Application {
             if self.source_entry.is_none() {
                 self.source_error = None;
             }
-            self.show_queue(origin);
+            if previous.and_then(|selection| selection.fix_origin)
+                == Some(super::queue::FixOrigin::Source)
+            {
+                self.restore_shell_origin(origin);
+            } else {
+                self.show_queue(origin);
+            }
         } else {
             self.source_entry = None;
             self.source_entry_stack.clear();
