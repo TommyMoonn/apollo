@@ -334,11 +334,16 @@ impl ApolloRoot {
             let custom_changed =
                 cx.subscribe(&custom_step, move |root, _, change: &Changed, cx| {
                     if !root.can_navigate()
-                        || !root.core.frame_context().is_some_and(|(_, editor)| {
-                            editor.session_id == session
-                                && matches!(editor.selection.step(), FrameStep::Custom(_))
-                                && editor.pending_step.is_none()
-                        })
+                        || !root
+                            .core
+                            .frame_draft_context()
+                            .is_some_and(|(id, _, draft)| {
+                                id == session && matches!(draft.step(), FrameStep::Custom(_))
+                            })
+                        || root
+                            .core
+                            .frame_context()
+                            .is_some_and(|(_, editor)| editor.pending_step.is_some())
                     {
                         return;
                     }
@@ -437,13 +442,17 @@ impl ApolloRoot {
         controls.input.update(cx, |input, _| {
             input.sync(&text, timestamp_enabled && !playing, palette)
         });
+        // The step size is a preference, so it stays editable before metadata and tools.
+        let step_enabled = timestamp_enabled
+            && !stepping
+            && media.is_none_or(|media| !media.video_streams.is_empty());
         controls.step.update(cx, |dropdown, cx| {
-            dropdown.sync(step_index, enabled && tools_ready && !stepping, palette, cx)
+            dropdown.sync(step_index, step_enabled, palette, cx)
         });
         controls.custom_step.update(cx, |input, _| {
             input.sync(
                 &controls.custom_text,
-                enabled && tools_ready && !stepping && custom_selected,
+                step_enabled && custom_selected,
                 palette,
             )
         });
@@ -514,22 +523,14 @@ impl ApolloRoot {
         let preview_state = editor.map_or(&empty_preview, |editor| &editor.preview);
         let busy = if media.is_none() && self.core.source_workspace_is_inspecting() && tools_ready {
             Some("Checking file")
-        } else if self.core.copy_active() {
-            Some(
-                if editor.is_some_and(|editor| {
-                    editor.copy_status == app_core::app::frame_capture::FrameCopyStatus::Copying
-                }) {
-                    "Copying frame"
-                } else {
-                    "Finishing clipboard work"
-                },
-            )
-        } else if preview_state.retained_image().is_none() && stepping {
-            Some("Seeking frame")
+        } else if stepping || crate::frame_preview::loading(preview_state) {
+            Some(if preview_state.retained_image().is_some() {
+                "Updating preview"
+            } else {
+                "Seeking frame"
+            })
         } else if preview_state.retained_image().is_none() && playing {
             Some("Starting playback")
-        } else if crate::frame_preview::loading(preview_state) {
-            Some("Seeking frame")
         } else {
             None
         };
@@ -722,8 +723,8 @@ impl ApolloRoot {
     pub(super) fn frame_fields_ready(&self, session: u64, cx: &App) -> bool {
         self.frame_position_committed(session, cx)
             && self.core.frame_context().is_some_and(|(media, editor)| {
+                // Start pauses playback itself and captures the displayed frame.
                 editor.session_id == session
-                    && !self.core.playback_active()
                     && editor.pending_step.is_none()
                     && editor.selection.can_capture(media)
             })
@@ -772,12 +773,22 @@ impl ApolloRoot {
             Tone::Standard,
         );
         copy.alternate_labels = &["Copy frame", "Copied"];
-        if !self.core.copy_active()
-            && self.can_navigate()
-            && !self.core.source_workspace_is_inspecting()
-            && self.frame_position_committed(session, cx)
-            && self.core.frame_copy_allowed(session)
+        let disabled_reason = if self.core.copy_active() {
+            Some("Copying frame")
+        } else if self.core.playback_active() {
+            Some("Pause playback to copy")
+        } else if self.core.admission_active() || self.core.queue().scheduler().is_started() {
+            Some("Wait for processing to finish")
+        } else if self.core.source_workspace_is_inspecting() {
+            Some("Wait for inspection")
+        } else if !self.frame_position_committed(session, cx)
+            || !self.core.frame_copy_allowed(session)
         {
+            Some("Select a valid frame")
+        } else {
+            None
+        };
+        if disabled_reason.is_none() && self.can_navigate() {
             copy.state = ActionState::Enabled(self.shortcut_click(
                 Command::CopyFrame,
                 cx,
@@ -797,8 +808,12 @@ impl ApolloRoot {
         }
         copy.render_leading_icon(components::IconRole::Copy, palette, window)
             .aria_label("Copy frame")
-            .when(status == FrameCopyStatus::Copied, |button| {
-                button.aria_description("Copied")
+            .when_some(disabled_reason, |button, reason| {
+                button.aria_description(reason)
             })
+            .when(
+                status == FrameCopyStatus::Copied && disabled_reason.is_none(),
+                |button| button.aria_description("Copied"),
+            )
     }
 }

@@ -122,6 +122,7 @@ impl Application {
 
     pub(crate) fn clipboard_start_allowed(&self) -> bool {
         !self.is_closing()
+            && !self.admission_active()
             && !self.frame_work.copy_active()
             && !self.queue.scheduler().is_started()
             && !self.queue.scheduler().is_running()

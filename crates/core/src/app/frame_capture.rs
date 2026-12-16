@@ -432,6 +432,10 @@ impl FrameCaptureEditorState {
 }
 
 impl FrameCaptureWork {
+    pub(crate) fn playback_settled(&mut self) -> bool {
+        self.playback.settled()
+    }
+
     pub fn playback_active(&self) -> bool {
         self.playback.active()
     }
@@ -887,22 +891,35 @@ impl super::Application {
         )
     }
 
+    /// The step size is a provisional preference: it needs neither metadata nor
+    /// tools, only a source that can have video and no jump in flight.
     pub fn select_frame_step(&mut self, session: u64, step: FrameStep) -> bool {
-        if self.is_closing()
-            || self.source_workspace_is_inspecting()
-            || !self.frame_context().is_some_and(|(media, editor)| {
-                editor.session_id == session
-                    && !media.video_streams.is_empty()
-                    && editor.pending_step.is_none()
-            })
-        {
+        let editable = match self.frame_draft_context() {
+            Some((id, None, _)) => id == session,
+            Some((id, Some(_), _)) => {
+                id == session
+                    && self.frame_context().is_some_and(|(media, editor)| {
+                        !media.video_streams.is_empty() && editor.pending_step.is_none()
+                    })
+            }
+            None => false,
+        };
+        if self.is_closing() || !editable {
             return false;
         }
-        self.clear_frame_action_feedback();
-        let Some((_, editor, _)) = self.frame_parts_mut() else {
+        // The step is not part of the request, so a ready editor keeps its
+        // admission revision; a pending entry cannot be admitted yet.
+        if self.frame_context().is_some() {
+            self.clear_frame_action_feedback();
+            let Some((_, editor, _)) = self.frame_parts_mut() else {
+                return false;
+            };
+            editor.selection.set_step(step);
+        } else if let Some(draft) = self.frame_draft_mut(session) {
+            draft.set_step(step);
+        } else {
             return false;
-        };
-        editor.selection.set_step(step);
+        }
         true
     }
 
@@ -1218,6 +1235,7 @@ impl super::Application {
 
     pub fn frame_playback_allowed(&self, session: u64) -> bool {
         !self.is_closing()
+            && !self.admission_active()
             && !self.source_workspace_is_inspecting()
             && self.discovery.ready().is_some()
             && !self.frame_work.copy_active()
@@ -1228,6 +1246,32 @@ impl super::Application {
                     && editor.selection.valid_position(media).is_some()
                     && !media.video_streams.is_empty()
             })
+    }
+
+    /// Stop playback at the displayed frame and settle its preview there.
+    /// Playback events after the stop are retired with the playback worker.
+    pub(crate) fn pause_frame_playback(&mut self, now: Instant) -> bool {
+        if !self.frame_work.playback.active() {
+            return false;
+        }
+        if let Some((media, editor, work)) = self.frame_parts_mut() {
+            editor.retain_playback_history(media, work.playback.recent_history(), false);
+        }
+        self.frame_work.playback.stop();
+        if let Some((media, editor, _)) = self.frame_parts_mut()
+            && matches!(
+                editor.preview.state(),
+                ::media::frame_capture::preview::PreviewState::Idle
+            )
+        {
+            editor.schedule_preview(
+                media,
+                editor.selection.valid_position(media),
+                PositionSettle::Immediate,
+                now,
+            );
+        }
+        true
     }
 
     pub fn toggle_frame_playback(
@@ -1242,24 +1286,7 @@ impl super::Application {
         {
             return false;
         }
-        if self.frame_work.playback.active() {
-            if let Some((media, editor, work)) = self.frame_parts_mut() {
-                editor.retain_playback_history(media, work.playback.recent_history(), false);
-            }
-            self.frame_work.playback.stop();
-            if let Some((media, editor, _)) = self.frame_parts_mut()
-                && matches!(
-                    editor.preview.state(),
-                    ::media::frame_capture::preview::PreviewState::Idle
-                )
-            {
-                editor.schedule_preview(
-                    media,
-                    editor.selection.valid_position(media),
-                    PositionSettle::Immediate,
-                    now,
-                );
-            }
+        if self.pause_frame_playback(now) {
             return true;
         }
         if !self.frame_playback_allowed(session) {

@@ -865,6 +865,54 @@ fn hold_admission(
 }
 
 #[test]
+fn start_pauses_playback_and_rechecks_the_frame_draft_after_decoder_exit() {
+    for edit in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = start_test_app(directory.path());
+        let path = directory.path().join("clip.mkv");
+        std::fs::write(&path, b"source fixture").unwrap();
+        let media = ::media::media::probe::parse_ffprobe_json(
+            &path,
+            include_bytes!("../../../../../tests/fixtures/ffprobe/complete_inventory.json"),
+        )
+        .unwrap();
+        app.open_test_source(
+            SourceIdentity::read(&path).unwrap(),
+            media,
+            Operation::FrameCapture,
+        );
+        app.queue.entries.settle_readiness_for_test();
+        let session = app.frame_context().unwrap().1.session_id;
+        let (tx, rx) = mpsc::channel();
+        assert!(
+            app.toggle_frame_playback(session, std::time::Instant::now(), move || {
+                let _ = tx.send(());
+            })
+        );
+        assert!(app.playback_active());
+        let completed = request_start(&mut app);
+        assert!(!app.playback_active());
+        assert!(!app.frame_playback_allowed(session));
+        assert!(!app.frame_copy_allowed(session));
+        if edit {
+            app.frame_draft_mut(session)
+                .unwrap()
+                .set_output_filename_stem("changed".into());
+        }
+        assert!(app.enter_queue());
+        while !app.frame_work.playback_settled() {
+            rx.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+        }
+        settle_start(&mut app, completed);
+        assert_eq!(app.queue.scheduler().jobs().len(), usize::from(!edit));
+        if edit {
+            assert!(app.queue_action_error().unwrap().contains("start again"));
+            assert_eq!(app.queue.pending_entry_count(), 1);
+        }
+    }
+}
+
+#[test]
 fn held_admission_blocks_double_start_but_allows_navigation_and_commits_once() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = start_test_app(directory.path());

@@ -609,6 +609,7 @@ fn clipboard_capture_is_exact_independent_and_retires_until_settlement() {
         .unwrap();
     assert!(!app.frame_copy_allowed(session));
     assert!(!app.queue_start_allowed());
+    assert_eq!(app.start_blocker().as_deref(), Some("Copying frame."));
     assert!(!app.start_frame_copy(
         session,
         MediaProcessWake::new(|_| panic!("repeated copy must not launch"))

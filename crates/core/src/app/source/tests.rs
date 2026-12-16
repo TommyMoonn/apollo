@@ -735,6 +735,9 @@ fn provisional_frame_capture_keeps_edits_and_defers_media_work() {
     app.show_workspace(Operation::FrameCapture);
     let now = Instant::now();
     assert!(app.source_workspace_is_editable());
+    let step = FrameStep::custom(37).unwrap();
+    assert!(!app.select_frame_step(session + 1, step));
+    assert!(app.select_frame_step(session, step));
     let text = "00:00:04.125";
     app.frame_draft_mut(session)
         .unwrap()
@@ -807,6 +810,7 @@ fn provisional_frame_capture_keeps_edits_and_defers_media_work() {
     let (metadata, editor) = app.frame_context().unwrap();
     let position = FrameTimestamp::from_milliseconds(4125).into();
     assert_eq!(editor.session_id, session);
+    assert_eq!(editor.selection.step(), step);
     assert_eq!(editor.selection.timestamp_text(), text);
     assert_eq!(editor.selection.format(), FrameCaptureFormat::Jpeg);
     assert_eq!(editor.selection.output_path(), final_output);

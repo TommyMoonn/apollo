@@ -1129,8 +1129,9 @@ impl Application {
         if !self.queue.scheduler().can_edit() {
             return Err("Wait for the current run to finish before starting again.");
         }
-        if self.frame_work.copy_active() || self.frame_work.playback_active() {
-            return Err("Finish the current frame operation before starting.");
+        // Clipboard work and execution are exclusive; playback is paused by Start.
+        if self.frame_work.copy_active() {
+            return Err("Copying frame.");
         }
         if self.discovery.ready().is_none() {
             return Err(
@@ -1169,6 +1170,11 @@ impl Application {
 
     fn poll_admission(&mut self, mut wake: impl FnMut() -> MediaProcessWake) -> bool {
         use entries::admission::Settlement;
+        // Validate concurrently with decoder cancellation, but leave the result
+        // in its worker until the decoder's final wake. Then compare revisions.
+        if self.admission_active() && !self.frame_work.playback_settled() {
+            return false;
+        }
         let Some(settlement) = self.queue.admission.poll() else {
             return false;
         };
@@ -1276,6 +1282,9 @@ impl Application {
                     self.queue_action_error = Some(reason);
                     return Handled(false);
                 }
+                // The paused frame is the displayed one. The snapshot below
+                // captures it, and admission rejects any later draft change.
+                self.pause_frame_playback(std::time::Instant::now());
                 let snapshot = match entries::admission::Snapshot::capture(
                     &self.queue,
                     self.discovery.upscale_capabilities(),
