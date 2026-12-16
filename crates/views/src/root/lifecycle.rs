@@ -91,6 +91,7 @@ impl ApolloRoot {
         });
         self.poll_file_dialog(window, cx);
         let theme_changed = self.settle_theme_work();
+        let finished_changed = self.settle_finished();
         let wake = self.lifecycle.wake.clone();
         let settings_changed =
             self.settings_file
@@ -100,6 +101,7 @@ impl ApolloRoot {
         let progress = &mut self.lifecycle.progress_wake;
         if self.core.is_closing() {
             if self.core.poll_shutdown(|| progress.begin())
+                && !self.checking_finished()
                 && !self.intake.is_pending()
                 && !self.appearance.theme_work.is_pending()
                 && self.settings_file.close_status() != CloseStatus::Pending
@@ -122,7 +124,12 @@ impl ApolloRoot {
                 self.persist_settings();
             }
             let frame_changed = self.settle_frame_work(window, cx);
-            if !changed && !frame_changed && !settings_changed && !theme_changed {
+            if !changed
+                && !frame_changed
+                && !settings_changed
+                && !theme_changed
+                && !finished_changed
+            {
                 return;
             }
             if previous_queue_revision.is_some_and(|before| {

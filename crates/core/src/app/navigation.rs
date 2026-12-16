@@ -78,7 +78,7 @@ impl Application {
         self.navigation
     }
 
-    pub(crate) fn navigation_revision(&self) -> u64 {
+    pub fn navigation_revision(&self) -> u64 {
         self.navigation_revision
     }
 

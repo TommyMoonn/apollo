@@ -25,6 +25,43 @@ use ::media::media::{
     process::{MediaProcessCommand, MediaProcessStartError},
 };
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct RetrySnapshot {
+    revision: u64,
+    run_state: QueueRunState,
+    identity: SourceIdentity,
+    media: MediaFile,
+    operation: QueuedOperation,
+    reservations: Vec<(JobId, std::path::PathBuf)>,
+}
+
+impl RetrySnapshot {
+    pub(crate) fn validate(&self) -> Result<(), QueueMutationError> {
+        MediaQueue::validate_admission(&self.identity, &self.media, &self.operation)?;
+        let output = self.operation.output();
+        let destination =
+            normalized_output_destination(output).map_err(QueueMutationError::Output)?;
+        for (id, path) in &self.reservations {
+            let reserved =
+                normalized_output_destination(path).map_err(QueueMutationError::Output)?;
+            if same_destination(&destination, &reserved) {
+                return Err(QueueMutationError::DestinationReserved(*id));
+            }
+        }
+        require_vacant_destination(output).map_err(QueueMutationError::Output)?;
+        Ok(())
+    }
+
+    pub(crate) fn append(self, queue: &mut MediaQueue) -> Result<JobId, QueueMutationError> {
+        Ok(queue.append_validated(
+            self.identity,
+            self.media,
+            self.operation,
+            OutputCollisionPolicy::Exact,
+        )?)
+    }
+}
+
 pub struct MediaQueue {
     jobs: Vec<QueuedJob>,
     next_job_id: Option<u64>,
@@ -490,11 +527,11 @@ impl MediaQueue {
         Ok(())
     }
 
-    pub fn retry(
-        &mut self,
+    pub(crate) fn retry_snapshot(
+        &self,
         id: JobId,
         capabilities: Option<&VideoEncoderCapabilities>,
-    ) -> Result<JobId, QueueMutationError> {
+    ) -> Result<RetrySnapshot, QueueMutationError> {
         let job = self
             .jobs
             .iter()
@@ -510,10 +547,31 @@ impl MediaQueue {
         let media = job.media().clone();
         let mut operation = job.operation().clone();
         operation.refresh_encoder_capabilities(capabilities)?;
-        Self::validate_admission(&identity, &media, &operation)?;
-        Self::validate_unreserved_destination(operation.output(), self.pending_jobs())?;
-        require_vacant_destination(operation.output()).map_err(QueueMutationError::Output)?;
-        Ok(self.append_validated(identity, media, operation, OutputCollisionPolicy::Exact)?)
+        Ok(RetrySnapshot {
+            revision: self.projection_revision,
+            run_state: self.run_state,
+            identity,
+            media,
+            operation,
+            reservations: self
+                .pending_jobs()
+                .flat_map(|pending| {
+                    Self::requested_and_selected(pending)
+                        .map(move |path| (pending.id(), path.to_owned()))
+                })
+                .collect(),
+        })
+    }
+
+    #[cfg(test)]
+    fn retry(
+        &mut self,
+        id: JobId,
+        capabilities: Option<&VideoEncoderCapabilities>,
+    ) -> Result<JobId, QueueMutationError> {
+        let snapshot = self.retry_snapshot(id, capabilities)?;
+        snapshot.validate()?;
+        snapshot.append(self)
     }
 
     fn pending_jobs(&self) -> impl Iterator<Item = &QueuedJob> {
@@ -526,15 +584,18 @@ impl MediaQueue {
     }
 
     /// The requested destination and, for an active job, the selected publication name.
-    fn job_destinations(job: &QueuedJob) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+    fn requested_and_selected(job: &QueuedJob) -> impl Iterator<Item = &std::path::Path> {
         let active = match job.state() {
             QueueJobState::Starting { output }
             | QueueJobState::Running { output }
             | QueueJobState::Finalizing { output } => Some(output.as_path()),
             _ => None,
         };
-        std::iter::once(job.operation().output())
-            .chain(active)
+        std::iter::once(job.operation().output()).chain(active)
+    }
+
+    fn job_destinations(job: &QueuedJob) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+        Self::requested_and_selected(job)
             .filter_map(|path| normalized_output_destination(path).ok())
     }
 

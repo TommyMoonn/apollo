@@ -274,11 +274,35 @@ pub enum OutputAction {
     Reveal,
 }
 
+#[derive(PartialEq, Eq)]
+pub struct RetryCheck {
+    id: JobId,
+    entries: u64,
+    snapshot: crate::queue::execution::RetrySnapshot,
+}
+
+pub struct CheckedRetry {
+    check: Box<RetryCheck>,
+    result: Result<(), QueueMutationError>,
+}
+
+impl RetryCheck {
+    /// Filesystem work only. The foreground must settle both success and failure.
+    pub fn validate(self: Box<Self>) -> CheckedRetry {
+        let result = self.snapshot.validate();
+        CheckedRetry {
+            check: self,
+            result,
+        }
+    }
+}
+
 /// Native and presentation work stays in the adapter.
 pub enum QueueEffect {
     Handled(bool),
     AddFiles,
     Output(OutputAction, PathBuf),
+    CheckRetry(Box<RetryCheck>),
     Returned,
 }
 
@@ -1155,17 +1179,13 @@ impl Application {
                 if self.queue_origin().is_none() {
                     return Handled(false);
                 }
-                if self.discovery.ready().is_none() {
-                    self.queue_action_error =
-                        Some("Media tools are unavailable. Restore them before retrying.".into());
-                    return Handled(false);
+                match self.retry_check(id) {
+                    Ok(check) => CheckRetry(Box::new(check)),
+                    Err(error) => {
+                        self.queue_action_error = Some(error);
+                        Handled(false)
+                    }
                 }
-                let result = self
-                    .queue
-                    .scheduler
-                    .retry(id, self.discovery.settled_capabilities())
-                    .map(|_| true);
-                Handled(self.record_queue_mutation(result))
             }
             QueueAction::ClearFinished => {
                 Handled(self.confirm_queue_action(self.queue.finished_targets()))
@@ -1174,14 +1194,7 @@ impl Application {
                 if self.queue_origin().is_none() {
                     return Handled(false);
                 }
-                let Some(output) = self
-                    .queue
-                    .scheduler
-                    .jobs()
-                    .iter()
-                    .find(|job| job.id() == id)
-                    .and_then(|job| completed_output(job.state()))
-                else {
+                let Some(output) = self.published_output(id) else {
                     self.queue_action_error = Some("This job has no completed output.".into());
                     return Handled(false);
                 };
@@ -1207,6 +1220,59 @@ impl Application {
         effect
     }
 
+    pub fn published_output(&self, id: JobId) -> Option<&Path> {
+        self.queue
+            .scheduler
+            .jobs()
+            .iter()
+            .find(|job| job.id() == id)
+            .and_then(|job| completed_output(job.state()))
+    }
+
+    fn retry_check(&self, id: JobId) -> Result<RetryCheck, String> {
+        if self.discovery.ready().is_none() {
+            return Err("Media tools are unavailable. Restore them before retrying.".into());
+        }
+        Ok(RetryCheck {
+            id,
+            entries: self.queue.entries.admission_revision,
+            snapshot: self
+                .queue
+                .scheduler
+                .retry_snapshot(id, self.discovery.settled_capabilities())
+                .map_err(|error| error.to_string())?,
+        })
+    }
+
+    pub fn settle_retry(&mut self, checked: CheckedRetry) -> Result<(), String> {
+        let CheckedRetry { check, result } = checked;
+        if self.is_closing()
+            || !self
+                .queue
+                .scheduler
+                .jobs()
+                .iter()
+                .any(|job| job.id() == check.id)
+        {
+            return Ok(());
+        }
+        // Compare only in-memory facts, including the active publication name.
+        if self.retry_check(check.id).as_ref().ok() != Some(&*check) {
+            return Err(
+                "The queue changed during validation. Check the queue and retry this job.".into(),
+            );
+        }
+        result.map_err(|error| error.to_string())?;
+        check
+            .snapshot
+            .append(&mut self.queue.scheduler)
+            .map_err(|error| error.to_string())?;
+        self.queue
+            .entries
+            .reconcile_scheduler(&self.queue.scheduler);
+        Ok(())
+    }
+
     fn record_queue_mutation(&mut self, result: Result<bool, QueueMutationError>) -> bool {
         match result {
             Ok(changed) => changed,
@@ -1216,27 +1282,18 @@ impl Application {
             }
         }
     }
+}
 
-    pub fn settle_output_action(
-        &mut self,
-        action: OutputAction,
-        output: &Path,
-        result: std::io::Result<()>,
-    ) -> bool {
-        match result {
-            Ok(()) => true,
-            Err(error) => {
-                self.queue_action_error = Some(format!(
-                    "{} failed for {}: {error}. Check that the output still exists and can be opened.",
-                    match action {
-                        OutputAction::Open => "Open output",
-                        OutputAction::Reveal => "Show in folder",
-                    },
-                    output.display()
-                ));
-                false
-            }
-        }
+impl OutputAction {
+    pub fn failure(self, output: &Path, error: std::io::Error) -> String {
+        format!(
+            "{} failed for {}: {error}. Check that the output still exists and can be opened.",
+            match self {
+                Self::Open => "Open output",
+                Self::Reveal => "Show in folder",
+            },
+            output.display()
+        )
     }
 }
 

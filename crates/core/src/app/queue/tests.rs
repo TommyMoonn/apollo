@@ -57,24 +57,17 @@ fn queue_wakes_are_observable_before_notification_and_retired_events_are_drained
 fn output_action_failure_preserves_the_recorded_path_in_feedback() {
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("numbered (1).mkv");
-    let mut app = Application::default();
     for action in [OutputAction::Open, OutputAction::Reveal] {
-        assert!(!app.settle_output_action(
-            action,
+        let message = action.failure(
             &output,
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "missing output"
-            ))
-        ));
-        let message = app.queue_action_error.take().unwrap();
+            std::io::Error::new(std::io::ErrorKind::NotFound, "missing output"),
+        );
         assert!(message.contains(match action {
             OutputAction::Open => "Open output failed",
             OutputAction::Reveal => "Show in folder failed",
         }));
         assert!(message.contains(output.to_string_lossy().as_ref()));
-        assert!(app.settle_output_action(action, &output, Ok(())));
-        assert!(app.queue_action_error.is_none());
+        assert!(message.contains("missing output"));
     }
 }
 
@@ -109,6 +102,118 @@ fn add_start_entry(
     let id = app.queue.entries.insert_ready(identity, editor).unwrap();
     app.queue.entries.settle_readiness_for_test();
     id
+}
+
+fn retry_fixture(directory: &Path) -> (Application, JobId) {
+    let mut app = start_test_app(directory);
+    add_start_entry(&mut app, directory, "original", 1);
+    let id = app
+        .queue
+        .admit_pending(app.discovery.upscale_capabilities())
+        .unwrap()[0]
+        .1;
+    assert!(app.queue.scheduler.cancel_queue());
+    assert!(app.enter_queue());
+    (app, id)
+}
+
+fn begin_retry(app: &mut Application, id: JobId) -> Box<RetryCheck> {
+    let QueueEffect::CheckRetry(check) = app.queue_action(QueueAction::Retry(id), || {
+        panic!("retry must not start processing")
+    }) else {
+        panic!("expected a background check")
+    };
+    check
+}
+
+#[test]
+fn retry_reads_only_on_validation_and_settles_once_across_navigation() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, id) = retry_fixture(directory.path());
+    let original = app.queue.scheduler.jobs()[0].clone();
+    let output = original.operation().output();
+    std::fs::write(output, b"occupied").unwrap();
+    let first = begin_retry(&mut app, id);
+    let duplicate = begin_retry(&mut app, id);
+    let (release, held) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        held.recv_timeout(ADMISSION_TIMEOUT).unwrap();
+        first.validate()
+    });
+    assert!(app.enter_settings());
+    std::fs::remove_file(output).unwrap();
+    app.return_from_settings();
+    release.send(()).unwrap();
+    let first = worker.join().unwrap();
+    let duplicate = duplicate.validate();
+    app.settle_retry(first).unwrap();
+    assert!(
+        app.settle_retry(duplicate)
+            .unwrap_err()
+            .contains("queue changed")
+    );
+    assert_eq!(app.queue.scheduler.jobs()[0], original);
+    assert_eq!(app.queue.scheduler.jobs().len(), 2);
+    assert_eq!(
+        app.queue.scheduler.jobs()[1].state(),
+        &QueueJobState::Waiting
+    );
+    assert_eq!(app.queue.scheduler.run_state(), QueueRunState::Stopped);
+}
+
+#[test]
+fn retry_reports_a_source_removed_after_the_click() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, id) = retry_fixture(directory.path());
+    let check = begin_retry(&mut app, id);
+    std::fs::remove_file(app.queue.scheduler.jobs()[0].media().path.clone()).unwrap();
+    assert!(
+        app.settle_retry(check.validate())
+            .unwrap_err()
+            .contains("unavailable")
+    );
+    assert_eq!(app.queue.scheduler.jobs().len(), 1);
+}
+
+#[test]
+fn retry_discards_both_success_and_failure_after_queue_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, id) = retry_fixture(directory.path());
+    let success = begin_retry(&mut app, id).validate();
+    let output = app.queue.scheduler.jobs()[0]
+        .operation()
+        .output()
+        .to_owned();
+    std::fs::write(&output, b"occupied").unwrap();
+    let failure = begin_retry(&mut app, id).validate();
+    assert!(failure.result.is_err());
+    add_start_entry(&mut app, directory.path(), "another", 2);
+    for result in [success, failure] {
+        assert!(
+            app.settle_retry(result)
+                .unwrap_err()
+                .contains("queue changed")
+        );
+    }
+    assert_eq!(app.queue.scheduler.jobs().len(), 1);
+    assert_eq!(std::fs::read(output).unwrap(), b"occupied");
+}
+
+#[test]
+fn retry_cannot_restore_cleared_history_or_append_during_shutdown() {
+    for shutdown in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, id) = retry_fixture(directory.path());
+        let checked = begin_retry(&mut app, id).validate();
+        if shutdown {
+            assert!(app.begin_shutdown());
+        } else {
+            assert!(app.confirm_queue_action(app.queue.finished_targets()));
+        }
+        let before = app.queue.scheduler.jobs().to_vec();
+        app.settle_retry(checked).unwrap();
+        assert_eq!(app.queue.scheduler.jobs(), before);
+    }
 }
 
 const ADMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

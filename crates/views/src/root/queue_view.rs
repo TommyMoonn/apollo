@@ -1,8 +1,8 @@
 //! Queue controls, row focus, native action dispatch and confirmation presentation.
+mod finished;
 use super::ApolloRoot;
-use crate::{
-    platform::native,
-    queue::{self, FinishedAction, QueueDrag, QueueDragItem, WaitingAction, WaitingControls},
+use crate::queue::{
+    self, FinishedAction, QueueDrag, QueueDragItem, WaitingAction, WaitingControls,
 };
 use ::ui::{
     components::{self, ActionState, Button, ProgressState, Tone},
@@ -65,8 +65,8 @@ pub(super) struct QueuePresentation {
     finished_focus: HashMap<(JobId, FinishedAction), FocusHandle>,
     pending_entry_focus: HashMap<(QueueEntryId, WaitingAction), FocusHandle>,
     expanded_failure: Option<JobId>,
-    finished_error: Option<(JobId, String)>,
-    output_action: Option<gpui::Task<()>>,
+    finished: finished::FinishedWork,
+    deferred_finished_wake: bool,
 }
 
 impl QueuePresentation {
@@ -85,8 +85,8 @@ impl QueuePresentation {
             finished_focus: HashMap::new(),
             pending_entry_focus: HashMap::new(),
             expanded_failure: None,
-            finished_error: None,
-            output_action: None,
+            finished: finished::FinishedWork::default(),
+            deferred_finished_wake: false,
         }
     }
 
@@ -534,6 +534,31 @@ impl ApolloRoot {
             .render(title, message, keep, remove, palette, window)
     }
 
+    pub(super) fn resume_finished_checks(&mut self) {
+        if self.queue_ui.deferred_finished_wake && self.can_navigate() {
+            self.queue_ui.deferred_finished_wake = false;
+            app_core::app::background::notify(&self.lifecycle.wake);
+        }
+    }
+
+    pub(super) fn settle_finished(&mut self) -> bool {
+        // A confirmation or native picker temporarily owns focus. Keep the result
+        // until dismissal, or drain it without effects once shutdown starts.
+        if !self.core.is_closing() && !self.can_navigate() && self.core.queue_origin().is_some() {
+            self.queue_ui.deferred_finished_wake = self.checking_finished();
+            return false;
+        }
+        self.queue_ui.finished.settle(
+            &mut self.core,
+            &self.lifecycle.wake,
+            crate::platform::native::ValidatedOutput::launch,
+        )
+    }
+
+    pub(super) fn checking_finished(&self) -> bool {
+        self.queue_ui.finished.active()
+    }
+
     fn dispatch_finished_action(
         &mut self,
         id: JobId,
@@ -544,8 +569,10 @@ impl ApolloRoot {
         if !self.can_navigate() || self.core.queue_origin().is_none() {
             return;
         }
-        if matches!(action, FinishedAction::Open | FinishedAction::Reveal)
-            && self.queue_ui.output_action.is_some()
+        if self
+            .queue_ui
+            .finished
+            .checking((id, action), self.core.navigation_revision())
         {
             return;
         }
@@ -583,46 +610,14 @@ impl ApolloRoot {
                 let Some(command) = action.command(id) else {
                     return;
                 };
-                self.queue_ui.finished_error = None;
                 let progress = &mut self.lifecycle.progress_wake;
-                match self.core.queue_action(command, || progress.begin()) {
-                    QueueEffect::Handled(true) => {}
-                    QueueEffect::Output(action, output) => {
-                        let path = output.clone();
-                        let validation = cx
-                            .background_executor()
-                            .spawn(async move { native::ValidatedOutput::check(path) });
-                        self.queue_ui.output_action = Some(cx.spawn_in(window, async move |root, cx| {
-                            let result = validation.await;
-                            let _ = root.update_in(cx, |root, _, cx| {
-                                root.queue_ui.output_action.take();
-                                let current = root.core.queue().scheduler().jobs().iter().any(|job| {
-                                    job.id() == id && matches!(job.state(), app_core::queue::QueueJobState::Completed { output: path } if path == &output)
-                                });
-                                if root.can_navigate() && root.core.queue_origin().is_some() && current {
-                                    let result = result.and_then(|validated| validated.launch(action));
-                                    if result.is_err() {
-                                        let previous = root.core.queue_action_error_mut().take();
-                                        root.core.settle_output_action(action, &output, result);
-                                        root.queue_ui.finished_error = root.core.queue_action_error_mut().take().map(|error| (id, error));
-                                        *root.core.queue_action_error_mut() = previous;
-                                    }
-                                }
-                                cx.notify();
-                            });
-                        }));
-                        cx.notify();
-                        return;
-                    }
-                    _ => {
-                        self.core.queue_action_error_mut().get_or_insert_with(|| "The job action is no longer available. Check the queue and try again.".into());
-                    }
-                }
-                self.queue_ui.finished_error = self
-                    .core
-                    .queue_action_error_mut()
-                    .take()
-                    .map(|error| (id, error));
+                let effect = self.core.queue_action(command, || progress.begin());
+                self.queue_ui.finished.request(
+                    (id, action),
+                    effect,
+                    &mut self.core,
+                    &self.lifecycle.wake,
+                );
             }
         }
         cx.notify();
@@ -747,14 +742,7 @@ impl ApolloRoot {
                     {
                         self.queue_ui.expanded_failure = None;
                     }
-                    if self
-                        .queue_ui
-                        .finished_error
-                        .as_ref()
-                        .is_some_and(|(id, _)| !scheduler.jobs().iter().any(|job| job.id() == *id))
-                    {
-                        self.queue_ui.finished_error = None;
-                    }
+                    self.queue_ui.finished.prune(&self.core);
                 }
             } else {
                 let scheduler = self.core.queue().scheduler();
@@ -1074,11 +1062,7 @@ impl ApolloRoot {
                         expanded: self.queue_ui.expanded_failure,
                         drag: &self.queue_ui.drag,
                         reorder_enabled: self.can_navigate(),
-                        row_error: self
-                            .queue_ui
-                            .finished_error
-                            .as_ref()
-                            .map(|(id, error)| (*id, error.as_str())),
+                        row_errors: &self.queue_ui.finished.errors,
                     },
                     palette,
                     window,
@@ -1114,6 +1098,14 @@ impl ApolloRoot {
                         )
                     },
                     |id, action| {
+                        let focus = self.queue_ui.finished_focus.get(&(id, action)).cloned();
+                        if self
+                            .queue_ui
+                            .finished
+                            .checking((id, action), self.core.navigation_revision())
+                        {
+                            return (ActionState::Busy, focus);
+                        }
                         if !self.can_navigate() {
                             return (ActionState::Disabled, None);
                         }
@@ -1122,10 +1114,7 @@ impl ApolloRoot {
                                 root.dispatch_finished_action(id, action, window, cx);
                             },
                         )));
-                        (
-                            state,
-                            self.queue_ui.finished_focus.get(&(id, action)).cloned(),
-                        )
+                        (state, focus)
                     },
                 );
                 if matches!(

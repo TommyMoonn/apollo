@@ -116,6 +116,7 @@ impl ApolloRoot {
         // Root notifications follow foreground mutations and worker settlements.
         // Pump readiness here, never while constructing the render tree.
         cx.observe_self(|root, cx| {
+            root.resume_finished_checks();
             let wake = root.lifecycle.wake.clone();
             if root
                 .core

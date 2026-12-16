@@ -882,7 +882,7 @@ mod view {
         pub clear_finished: Option<Stateful<Div>>,
         pub action_error: Option<&'a str>,
         pub expanded: Option<JobId>,
-        pub row_error: Option<(JobId, &'a str)>,
+        pub row_errors: &'a std::collections::HashMap<(JobId, FinishedAction), String>,
         pub drag: &'a QueueDrag,
         pub reorder_enabled: bool,
     }
@@ -905,7 +905,7 @@ mod view {
             clear_finished,
             action_error,
             expanded,
-            row_error,
+            row_errors,
             drag,
             reorder_enabled,
         } = state;
@@ -959,7 +959,7 @@ mod view {
         let finished_actions_width =
             (measure_actions(&["Open"]) + icon_width).max(measure_actions(&[
                 FinishedAction::Details.label(),
-                FinishedAction::Retry.label(),
+                "Checking",
             ]));
         let finished_width = status_width + ui_px(M.related) + finished_actions_width;
         let stacked = |section| {
@@ -1160,8 +1160,10 @@ mod view {
                                                 ),
                                             ));
                                         }
-                                        if let Some((id, error)) = row_error
-                                            && id == job.id()
+                                        for error in
+                                            FinishedAction::ALL.into_iter().filter_map(|action| {
+                                                row_errors.get(&(job.id(), action))
+                                            })
                                         {
                                             content = content.child(components::inline_message(
                                                 error.to_owned(),
@@ -1439,16 +1441,23 @@ mod view {
         action_state: &mut impl FnMut(JobId, FinishedAction) -> (ActionState, Option<FocusHandle>),
     ) -> Stateful<Div> {
         let (state, focus) = action_state(job.id(), action);
+        let checking = matches!(state, ActionState::Busy);
         let mut button = Button::new(
             (action.label(), job.id().get()),
-            if action == FinishedAction::Open {
+            if checking && action == FinishedAction::Retry {
+                "Checking"
+            } else if action == FinishedAction::Open {
                 "Open"
             } else {
                 action.label()
             },
             Tone::Standard,
         );
+        if action == FinishedAction::Retry {
+            button.alternate_labels = &["Checking", "Retry"];
+        }
         button.state = match state {
+            ActionState::Busy if action == FinishedAction::Retry => ActionState::Disabled,
             ActionState::Enabled(callback)
                 if action == FinishedAction::Details && expanded == Some(job.id()) =>
             {
@@ -1467,6 +1476,9 @@ mod view {
             file_name(job.operation().input()),
             job.operation().display_name()
         ));
+        if checking {
+            element = element.aria_description("Checking");
+        }
         if action == FinishedAction::Details {
             element = element.aria_description(if expanded == Some(job.id()) {
                 "Collapse failure details"
@@ -1652,7 +1664,7 @@ mod view {
 pub(crate) use view::{BodyState, HeaderState, body, header};
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ::media::{
         media::{
@@ -1664,7 +1676,7 @@ mod tests {
     };
     use app_core::queue::{QueuedOperation, WaitingJobMove};
 
-    fn enqueue(queue: &mut MediaQueue, directory: &Path, name: &str) -> JobId {
+    pub(crate) fn enqueue(queue: &mut MediaQueue, directory: &Path, name: &str) -> JobId {
         let path = directory.join("source.mkv");
         if !path.exists() {
             std::fs::write(&path, b"source").unwrap();
