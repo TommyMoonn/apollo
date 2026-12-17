@@ -1,0 +1,54 @@
+# Windows performance decisions
+
+Measured 17 December 2026 on Windows x64 with disposable inputs. These observations guide the cache, clipboard and Settings choices. They are not CI timing thresholds.
+
+## Frame Capture preview history
+
+Keep the full 48-image history for the selected source only. On a source change, keep the last valid image of the previous editor and discard its neighboring pixels. This bounds extra history to 47 images across editors. Total memory still grows with one required image per visited source. Opening Settings or switching operations on the same source preserves the warm history.
+
+| Policy | Working set after warm-up / revisit, KiB | Return time, upper median / max, microseconds | Cache hits |
+| --- | ---: | ---: | ---: |
+| 48 per file | 1,100,284 / 1,100,340 | 13.7 / 89.5 | 20 of 20 |
+| Last image per inactive file | 28,424 / 28,480 | 2.2 / 34.2 | 20 of 20 |
+
+A debug media harness opened 20 distinct temporary source identities, scheduled 48 positions per file at 40 ms intervals and settled each with a unique 720 x 405 BGRA allocation. It kept all editors alive and revisited 1,880 ms on each after all were inactive. The Windows process started at about 4,800 KiB in both runs. The roughly 1,047 MiB reduction closely matches 940 released buffers. The return measurement covers scheduling and pixel availability. It excludes GPUI, GPU textures and actual media decoding. One pass per policy establishes the memory difference and preserved hits, not a reliable speedup. A neighboring step after reopening can require decoding again. The application regression reopens a queue entry, checks retained pixels and submillisecond selection, then steps using the cached irregular timing index.
+
+## Copy frame
+
+Use PNG compression level 1 for the clipboard pipe. Leave file export unchanged. On a release harness using FFmpeg 7.0.2 and Apollo's full-resolution decoder, level 1 saved 196 ms at 4K and 694 ms at 8K on the median run. The larger intermediate PNG is discarded after decoding.
+
+| Source | Compression | Median / slowest ms | PNG bytes | Peak harness working set, bytes |
+| --- | --- | ---: | ---: | ---: |
+| 3840 x 2160 | default | 584 / 599 | 583,013 | 73,072,640 |
+| 3840 x 2160 | 1 | 388 / 404 | 738,790 | 72,056,832 |
+| 7680 x 4320 | default | 2,236 / 2,446 | 2,237,408 | 275,308,544 |
+| 7680 x 4320 | 1 | 1,542 / 1,777 | 2,819,418 | 275,283,968 |
+
+Three runs per setting in interleaved order timed process launch through PNG decode. Peak working set excludes the FFmpeg child and native clipboard publication. Each input was a one-frame ARGB test pattern with alpha 128 and a 90-degree display matrix. Both settings yielded swapped dimensions, matching Apollo RGBA hashes and byte-for-byte equality against direct FFmpeg RGBA output, including alpha. All outputs fit the existing pipe allowance and the 256 MiB decoded limit. Content complexity affects compression. This does not measure native paste or predict results for every codec.
+
+## Startup and Settings
+
+Keep selected-theme enumeration and eager Settings controls. A temporary direct lookup validated a known custom ID, checked the canonical filename and parsed the selected file. It saved at most half a millisecond in median warm resolution and did not consistently improve first draw or Settings. Enumeration preserves exact case, reserved names and warnings. Control construction took under 0.5 ms at the median and is included in root time. Deferring it would add work to the first interaction for little potential startup benefit. No lazy control implementation was shipped or timed.
+
+The release app launched with Geist, a saved custom dark variant, the built-in light slot, standard bounds and 4 or 1,000 valid custom files. The probe invoked the Settings navigation handler after initial placement. All values are milliseconds. Launch includes process creation through initial draw. Draw spans first root render through window open completion. Settings spans navigation to the next frame callback after rendering Settings. Gallery spans the same navigation through a frame after background catalog settlement. Font setup overlaps preference and theme resolution.
+
+| Files | Lookup | Launch | Fonts | Saved theme | Root | Controls | Draw | Settings | Gallery |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | scan | 218.48 | 13.39 | 0.75 | 0.70 | 0.25 | 13.08 | 13.91 | 20.90 |
+| 4 | direct | 228.68 | 11.77 | 0.59 | 1.20 | 0.48 | 15.40 | 17.94 | 29.08 |
+| 1,000 | scan | 111.78 | 6.03 | 0.99 | 0.40 | 0.19 | 7.68 | 11.87 | 195.56 |
+| 1,000 | direct | 132.93 | 6.03 | 0.49 | 0.63 | 0.23 | 6.23 | 13.04 | 199.00 |
+
+Warm medians use three launches per cell after one initial launch per combination. The first process took 1,351 ms to first draw. The first large catalog took 254 ms to draw and 5,849 ms to populate. To reduce order bias, a second series used a newly copied profile per launch, alternating lookup order. These are cold-profile proxies. Windows file and font caches were not flushed.
+
+| Fresh files | Lookup | Launch median / max | Saved theme median | Settings median / max | Gallery median / max |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 4 | scan | 202 / 235 | 2.24 | 31 / 44 | 44 / 44 |
+| 4 | direct | 228 / 264 | 3.36 | 29 / 38 | 54 / 78 |
+| 1,000 | scan | 231 / 426 | 6.21 | 22 / 29 | 8,321 / 14,502 |
+| 1,000 | direct | 306 / 607 | 3.57 | 27 / 33 | 7,383 / 9,974 |
+
+Three samples per cell, on a shared machine with substantial variability. Compare within each catalog size. Frame callbacks are proxies for presentation and exclude physical input latency. The direct prototype covered valid files only. Both paths still loaded the complete gallery asynchronously. The slow first gallery load remains. The measurements precede the change to show reload progress inside the existing Reload button.
+
+
+On Windows, verify automatic and manual theme reload with a slow catalog. The existing Reload button should show its busy spinner, keep its accessible name and recover on completion. Keep the system switch and theme rails in place. Preserve genuine warnings and action failures. In a 1,000-file native check, the button stayed 71 x 30 px and the switch stayed 48 x 30 px with zero displacement as the catalog populated.
