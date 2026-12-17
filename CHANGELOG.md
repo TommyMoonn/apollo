@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- Single-file imports open the source workspace immediately. You can edit output settings, Upscale options and Frame Capture timestamps and step counts while Apollo inspects the file. Track selection and preview still require media details.
+- Retry a failed inspection from the workspace or Queue without adding the file again.
+- In Frame Capture, Copy frame changes to Retry copy after a clipboard failure.
+- Queue explains why Start is unavailable and identifies the jobs that need attention.
+
+### Changed
+
+- Apollo reuses valid inspection results, cancels obsolete checks and starts the next file as soon as an inspection slot opens.
+- Queue checks files and output folders, prepares jobs and finalizes outputs in the background. Retry, Open output and Show in folder also check files in the background.
+- Large queues update changed rows and skip drawing offscreen controls while preserving keyboard navigation.
+- Apollo discovers media tools and saves settings in the background. The theme reload button shows progress while themes load.
+- Frame Capture releases cached neighboring frames when switching sources and uses faster PNG compression for clipboard copies.
+
+### Fixed
+
+- Processing percentages use complete FFmpeg progress reports. Audio Extract uses the selected track’s duration when it differs from the file’s duration.
+- Audio output controls stay in place as tracks load, and Upscale settings remain editable when the selected format blocks export.
+- Frame Capture waits for playback to stop before admitting a job to the queue.
+
 ## [0.8.1] - 2026-12-11
 
 Apollo 0.8.1 refines Queue reordering, startup and Home interactions.
@@ -249,7 +272,8 @@ Apollo 0.1.0 is the first public Windows release, bringing focused Audio Mix and
 - Missing optional FFprobe metadata falls back to usable media and track labels instead of preventing intake or selection.
 - Upscale sizing preserves the source aspect ratio within the selected target boundary without default cropping, stretching, or black padding.
 
-[Unreleased]: https://github.com/TommyMoonn/apollo/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/TommyMoonn/apollo/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/TommyMoonn/apollo/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/TommyMoonn/apollo/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/TommyMoonn/apollo/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/TommyMoonn/apollo/compare/v0.6.0...v0.7.0
