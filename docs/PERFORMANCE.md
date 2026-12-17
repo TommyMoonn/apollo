@@ -65,8 +65,31 @@ On 17 December 2026, Apollo 0.8.1 at `ba6ee39` ran with isolated profiles, the W
 | CPU Upscale MP4 | 3840 × 2160 H.264, 49 frames and both mono AAC tracks | 2.043 |
 | Frame Capture PNG at zero | One 320 × 180 PNG frame | — |
 
-The 4K encode had one more decoded frame than the source. These checks establish stream layout and decodability. They do not establish frame-for-frame equivalence. Four Remux runs produced the base name and suffixes (1) through (3), all with three streams. A separate run preserved the SHA-256 of a file occupying the requested name and published a playable three-stream (1) instead.
+The 4K encode had one more decoded frame than the source. The input audio starts 23 ms before video. A standalone FFmpeg encode reproduced 49 frames at 24 fps and reported one duplicate and zero drops. Apollo leaves frame synchronization to FFmpeg. Four Remux runs produced the base name and suffixes (1) through (3), all with three streams. A separate run preserved the SHA-256 of a file occupying the requested name and published a three-stream (1) instead.
 
 At 420 × 680, a two-file picker selection opened Queue. Start became available after inspection. The first Move up and last Move down exposed neither enabled state nor Invoke. Both mixes completed after explicit Start, each with H.264 and one AAC stream. At 1040 × 680, a broken replacement blocked the batch and left the original Remux draft editable. A valid subsequent selection did not clear the failed entry. Retry after a held FFprobe timed out exposed both tracks without another picker visit.
 
 With the pair absent, Home offered Retry and Settings opened. Adding the pair and retrying recovered Home. On Intel UHD Graphics both one-frame NVENC probes failed to load nvcuda.dll. Explicit NVIDIA disabled Start with guidance to choose Auto or CPU. Auto exposed CRF and explicit CPU completed the 4K export. **The earlier on-demand discovery change remains rolled back by request.** The launch log showed one inventory and both codec probes on Home before audio intake. CPU and audio sessions still incur this work. The zero-query and independent codec goals remain exceptions. A working NVIDIA encode and a build with NVENC omitted remain unverified.
+
+A separate release session used a disposable wrapper that advertised only libx264 and forwarded encoding to the pinned FFmpeg. Its log showed one inventory call, zero NVENC probes and one libx264 encode. Auto completed, and FFprobe confirmed 3840 × 2160 H.264 and both AAC tracks. This simulated CPU-only inventory without changing the encoder binary.
+
+### Responsiveness and settlement
+
+Three paired runs used the same 1040 × 680 release executable on a USB SSD. Each pair used a fresh profile and new copies of the clip, then immediately relaunched with that profile and those files. This approximates cold profile access. Windows caches stayed intact, so true cold boot remains unmeasured. The table gives median / slowest milliseconds unless marked otherwise. Measurements include UI Automation delivery and polling. The controls are proxies for actionable frames, with no measurement of physical input or display latency.
+
+| Observation | Fresh profile | Warm relaunch |
+| --- | ---: | ---: |
+| Launch to enabled Open files | 798 / 906 | 542 / 612 |
+| Picker item invocation to editable Filename stem | 875 / 923 | 530 / 779 |
+| Picker item invocation to enabled Start | 1,032 / 1,128 | 654 / 1,104 |
+| Editable filename to enabled Start | 157 / 205 | 124 / 325 |
+| 4K Upscale Start to active Cancel job | 55 / 69 | 42 / 57 |
+| Start to first determinate Job progress | 4,845 / 6,641 | 4,287 / 6,526 |
+| Tab and Enter from Keep to Cancelled | 661 / 1,263 | 445 / 631 |
+| Apollo peak working set before close, MiB | 121.61 / 121.62 | 121.18 / 121.59 |
+
+The picker measurements include dialog dismissal and inspection. The editable interval isolates the remaining wait after the form appears. Switching to Upscale used Auto with CPU fallback. The active control appeared several seconds before measured progress. Standalone FFmpeg also emitted several progress updates at frame zero. Peak working set excludes child processes. All six cancellations left only the two inputs. Confirming Exit during processing also left only inputs and no matching FFmpeg child. Allowing processing to finish while the dialog was open preserved the published file.
+
+The original audit at `711e409` measured only the optional inventory and two runtime probes. Repeating those commands five times gave 1,293 / 1,351 ms warm versus 1,307 / 1,841 ms originally. These are separate process timings. The earlier startup experiment measured initial draw with custom catalogs, and the preview experiment measured retained debug harness memory. Neither gives a comparable baseline for the controls or whole-app peaks above. Treat these observations as a baseline for future runs.
+
+One separate Audio Mix run during verification took 3,290 ms to Open files and 4,848 ms from selection to Start. This outlier is outside the paired sample. Seven optimized readiness tests exercised held reads, independent progress, stale results, removal and shutdown. No mapped network share was available to repeat the stalled-folder scenario in a native window. Multiple display scales, live IME composition, screen reader speech and simultaneous shell launches during a network stall remain unverified.
