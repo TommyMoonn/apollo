@@ -53,6 +53,7 @@ pub(super) fn queue_progress_state(
 
 pub(super) struct QueuePresentation {
     drag: QueueDrag,
+    viewport: queue::RowViewport,
     projection: queue::QueueProjection,
     drag_scroll_armed: bool,
     queue_confirmation: Option<(QueueConfirmation, String)>,
@@ -77,6 +78,7 @@ impl QueuePresentation {
     pub(super) fn new(cx: &Context<ApolloRoot>) -> Self {
         Self {
             drag: QueueDrag::new(cx.entity_id()),
+            viewport: queue::RowViewport::new(cx.entity_id()),
             projection: queue::QueueProjection::default(),
             drag_scroll_armed: false,
             queue_confirmation: None,
@@ -1085,6 +1087,12 @@ impl ApolloRoot {
         if focus_changed {
             self.sync_queue_focus_handles(cx);
         }
+        self.queue_ui.viewport.sync(
+            self.page_scroll.handle(),
+            window,
+            focus_changed,
+            self.queue_ui.drag.active(),
+        );
         let has_finished = self.queue_ui.projection.has_finished();
         let mut add = Button::new("queue-add-files", "Add files", Tone::Standard);
         if self.intake.is_pending() {
@@ -1254,7 +1262,7 @@ impl ApolloRoot {
             ),
             {
                 let mut retry_inspection = |id| {
-                    if !self.can_navigate() || !self.core.can_retry_inspection(id) {
+                    if !self.can_navigate() {
                         return (ActionState::Disabled, None);
                     }
                     let state =
@@ -1275,6 +1283,7 @@ impl ApolloRoot {
                         action_error: self.core.queue_action_error().map(String::as_str),
                         expanded: self.queue_ui.expanded_failure,
                         drag: &self.queue_ui.drag,
+                        viewport: &self.queue_ui.viewport,
                         reorder_enabled: self.can_navigate(),
                         row_errors: &self.queue_ui.finished.errors,
                         retry_inspection: &mut retry_inspection,

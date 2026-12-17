@@ -2,8 +2,12 @@
 
 #[cfg(any(windows, test))]
 mod drag;
+#[cfg(any(windows, test))]
+mod viewport;
 #[cfg(windows)]
 pub(crate) use drag::{QueueDrag, QueueDragItem};
+#[cfg(windows)]
+pub(crate) use viewport::RowViewport;
 
 #[cfg(any(windows, test))]
 use ::media::media::{
@@ -680,6 +684,9 @@ pub(crate) enum FinishedAction {
 
 #[cfg(any(windows, test))]
 impl FinishedAction {
+    #[cfg(windows)]
+    const ROW: [Self; 4] = [Self::Reveal, Self::Open, Self::Details, Self::Retry];
+
     pub(crate) const ALL: [Self; 5] = [
         Self::Open,
         Self::Reveal,
@@ -941,6 +948,7 @@ mod view {
         pub expanded: Option<JobId>,
         pub row_errors: &'a std::collections::HashMap<(JobId, FinishedAction), String>,
         pub drag: &'a QueueDrag,
+        pub viewport: &'a RowViewport,
         pub reorder_enabled: bool,
         /// Present only for rows whose failed or changed source can be inspected again.
         pub retry_inspection: &'a mut dyn FnMut(QueueEntryId) -> (ActionState, Option<FocusHandle>),
@@ -966,6 +974,7 @@ mod view {
             expanded,
             row_errors,
             drag,
+            viewport,
             reorder_enabled,
             retry_inspection,
         } = state;
@@ -1071,6 +1080,44 @@ mod view {
                             }))
                             .children(projection.sections.jobs(section, jobs).enumerate().map(
                                 |(index, job)| {
+                                    let key = WaitingTarget::Admitted(job.id());
+                                    let variable = section == Section::Processing
+                                        || expanded == Some(job.id())
+                                        || FinishedAction::ALL.iter().any(|action| {
+                                            row_errors.contains_key(&(job.id(), *action))
+                                        });
+                                    if !variable
+                                        && let Some(height) = viewport.offscreen(key, window)
+                                    {
+                                        let handles = match section {
+                                            Section::Waiting => WaitingAction::ALL
+                                                .into_iter()
+                                                .filter(|action| {
+                                                    WaitingControls { index, count }.allows(*action)
+                                                })
+                                                .filter_map(|action| {
+                                                    waiting_action(job.id(), action).1
+                                                })
+                                                .collect(),
+                                            Section::Finished => FinishedAction::ROW
+                                                .into_iter()
+                                                .filter(|action| action.allows(job))
+                                                .filter_map(|action| {
+                                                    finished_action(job.id(), action).1
+                                                })
+                                                .collect(),
+                                            Section::Processing => Vec::new(),
+                                        };
+                                        if let Some(slot) =
+                                            viewport.placeholder(key, height, handles, window)
+                                        {
+                                            return if section == Section::Waiting {
+                                                drag.measure(key, slot)
+                                            } else {
+                                                slot
+                                            };
+                                        }
+                                    }
                                     let active = queue.active_job() == Some(job.id());
                                     let cancelling = active && queue.cancellation_pending();
                                     let progress = job_progress(queue, job.id());
@@ -1111,24 +1158,19 @@ mod view {
                                             &mut waiting_action,
                                         ),
                                         Section::Finished => {
-                                            let buttons = [
-                                                FinishedAction::Reveal,
-                                                FinishedAction::Open,
-                                                FinishedAction::Details,
-                                                FinishedAction::Retry,
-                                            ]
-                                            .into_iter()
-                                            .filter(|action| action.allows(job))
-                                            .map(|action| {
-                                                finished_button(
-                                                    job,
-                                                    action,
-                                                    expanded,
-                                                    palette,
-                                                    window,
-                                                    &mut finished_action,
-                                                )
-                                            });
+                                            let buttons = FinishedAction::ROW
+                                                .into_iter()
+                                                .filter(|action| action.allows(job))
+                                                .map(|action| {
+                                                    finished_button(
+                                                        job,
+                                                        action,
+                                                        expanded,
+                                                        palette,
+                                                        window,
+                                                        &mut finished_action,
+                                                    )
+                                                });
                                             let status_icon = match job.state() {
                                                 QueueJobState::Completed { .. } => {
                                                     Some(StatusIcon::Completed)
@@ -1232,6 +1274,7 @@ mod view {
                                             ));
                                         }
                                     }
+                                    let content = viewport.measure(key, content, variable);
                                     if section == Section::Waiting {
                                         drag.wrap(
                                             WaitingTarget::Admitted(job.id()),
@@ -1250,22 +1293,59 @@ mod view {
                                     .iter()
                                     .enumerate()
                                     .map(|(index, entry)| {
+                                        let allowed = |action| match action {
+                                            WaitingAction::Earlier => index > 0,
+                                            WaitingAction::Later => {
+                                                index + 1 < pending_entries.len()
+                                            }
+                                            WaitingAction::Edit => entry.editable,
+                                            WaitingAction::Duplicate => entry.duplicable,
+                                            WaitingAction::Remove => true,
+                                        };
+                                        let stacked_row = stacked(section)
+                                            || (entry.retry_inspection
+                                                && shell::content_width(window)
+                                                    < waiting_width
+                                                        + retry_width
+                                                        + ui_px(M.related + 140.));
+                                        let key = WaitingTarget::Pending(entry.id);
+                                        if let Some(height) =
+                                            viewport.offscreen(key, window).or_else(|| {
+                                                (!stacked_row)
+                                                    .then(|| {
+                                                        viewport
+                                                            .initial_pending_height(index, window)
+                                                    })
+                                                    .flatten()
+                                            })
+                                        {
+                                            let handles = entry
+                                                .retry_inspection
+                                                .then(|| retry_inspection(entry.id).1)
+                                                .flatten()
+                                                .into_iter()
+                                                .chain(
+                                                    WaitingAction::ALL
+                                                        .into_iter()
+                                                        .filter(|action| allowed(*action))
+                                                        .filter_map(|action| {
+                                                            pending_action(entry.id, action).1
+                                                        }),
+                                                )
+                                                .collect();
+                                            if let Some(slot) =
+                                                viewport.placeholder(key, height, handles, window)
+                                            {
+                                                return drag.measure(key, slot);
+                                            }
+                                        }
                                         let actions = WaitingAction::ALL.map(|action| {
                                             let mut button = Button::new(
                                                 (action.pending_label_id(), entry.id.get()),
                                                 action.label(),
                                                 Tone::Standard,
                                             );
-                                            let allowed = match action {
-                                                WaitingAction::Earlier => index > 0,
-                                                WaitingAction::Later => {
-                                                    index + 1 < pending_entries.len()
-                                                }
-                                                WaitingAction::Edit => entry.editable,
-                                                WaitingAction::Duplicate => entry.duplicable,
-                                                WaitingAction::Remove => true,
-                                            };
-                                            let focus = if allowed {
+                                            let focus = if allowed(action) {
                                                 let (state, focus) =
                                                     pending_action(entry.id, action);
                                                 button.state = state;
@@ -1314,12 +1394,6 @@ mod view {
                                             .gap(ui_px(M.compact))
                                             .children(retry)
                                             .child(components::selector(actions).justify_end());
-                                        let stacked_row = stacked(section)
-                                            || (entry.retry_inspection
-                                                && shell::content_width(window)
-                                                    < waiting_width
-                                                        + retry_width
-                                                        + ui_px(M.related + 140.));
                                         let identity =
                                             RowIdentity::for_pending(entry, queue.can_edit());
                                         let content = div().flex().flex_col().child(
@@ -1363,8 +1437,8 @@ mod view {
                                                 ),
                                         );
                                         drag.wrap(
-                                            WaitingTarget::Pending(entry.id),
-                                            content,
+                                            key,
+                                            viewport.measure(key, content, false),
                                             palette,
                                             index,
                                             count > 0,
@@ -1376,6 +1450,17 @@ mod view {
                                     .iter()
                                     .enumerate()
                                     .map(|(index, entry)| {
+                                        let key = WaitingTarget::Pending(entry.id);
+                                        if let Some(height) = viewport.offscreen(key, window)
+                                            && let Some(slot) = viewport.placeholder(
+                                                key,
+                                                height,
+                                                Vec::new(),
+                                                window,
+                                            )
+                                        {
+                                            return slot;
+                                        }
                                         let content = div().flex().flex_col().child(
                                             div()
                                                 .id(("cancelled-entry", entry.id.get()))
@@ -1451,7 +1536,11 @@ mod view {
                                                         ),
                                                 ),
                                         );
-                                        with_row_separator(content, palette, index > 0 || count > 0)
+                                        with_row_separator(
+                                            viewport.measure(key, content, false),
+                                            palette,
+                                            index > 0 || count > 0,
+                                        )
                                     })
                                     .collect::<Vec<_>>()
                             } else {

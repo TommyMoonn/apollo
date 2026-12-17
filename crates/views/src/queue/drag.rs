@@ -287,14 +287,11 @@ mod native {
             enabled: bool,
             stacked: bool,
         ) -> Option<Stateful<Div>> {
-            if !enabled
-                || !self
-                    .state
-                    .borrow()
-                    .groups
-                    .iter()
-                    .any(|group| group.len() > 1 && group.contains(&id))
-            {
+            let group = match id {
+                WaitingTarget::Admitted(_) => 0,
+                WaitingTarget::Pending(_) => 1,
+            };
+            if !enabled || self.state.borrow().groups[group].len() < 2 {
                 return None;
             }
             let drag = self.clone();
@@ -345,6 +342,23 @@ mod native {
             Some(components::with_tooltip(handle, "Drag to reorder", palette))
         }
 
+        pub(in crate::queue) fn measure(&self, id: WaitingTarget, row: Div) -> Div {
+            let measure = self.state.clone();
+            row.relative().w_full().flex_shrink_0().child(
+                canvas(
+                    move |bounds, _, _| {
+                        measure.borrow_mut().bounds.insert(id, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0(),
+            )
+        }
+
         pub(crate) fn wrap(
             &self,
             id: WaitingTarget,
@@ -358,7 +372,9 @@ mod native {
                 .session
                 .as_ref()
                 .and_then(|session| {
-                    let index = session.ids.iter().position(|candidate| *candidate == id)?;
+                    if session.ids.get(index) != Some(&id) {
+                        return None;
+                    }
                     Some((
                         shift(&session.rows, session.source, session.target, index),
                         (index == session.source).then(|| px(session.rows[index].height)),
@@ -369,7 +385,7 @@ mod native {
                 .unwrap_or((0., None, false, index));
             let placeholder = placeholder_height.is_some();
             drop(state);
-            let measure = self.state.clone();
+
             let duration = effective_motion().detail_ms;
             let frequency = 6. / (duration.max(1) as f32 / 1000.);
             let spring =
@@ -382,24 +398,8 @@ mod native {
                     } else {
                         SpringPlayback::Running
                     });
-            div()
-                .relative()
-                .w_full()
-                .flex_shrink_0()
+            self.measure(id, div())
                 .when_some(placeholder_height, |slot, height| slot.h(height))
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            measure.borrow_mut().bounds.insert(id, bounds);
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .right_0(),
-                )
                 .child(
                     with_row_separator(
                         div()
