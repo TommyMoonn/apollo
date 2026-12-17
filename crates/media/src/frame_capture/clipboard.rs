@@ -507,6 +507,10 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["-map", "0:7"]));
         assert!(args.windows(2).any(|pair| pair == ["-frames:v", "1"]));
         assert!(args.windows(2).any(|pair| pair == ["-an", "-c:v"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-compression_level", "1"])
+        );
         assert!(args.windows(2).any(|pair| pair == ["-f", "image2pipe"]));
         assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
         assert!(!args.iter().any(|argument| argument == "-vf"));

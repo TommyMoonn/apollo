@@ -83,6 +83,8 @@ pub(crate) fn build_copy_frame_invocation(request: &CopyFrameRequest) -> FfmpegI
     args.extend([
         OsString::from("-c:v"),
         OsString::from("png"),
+        OsString::from("-compression_level"),
+        OsString::from("1"),
         OsString::from("-nostats"),
         OsString::from("-f"),
         OsString::from("image2pipe"),
