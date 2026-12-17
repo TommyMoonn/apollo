@@ -349,6 +349,13 @@ impl<Image: Clone> FramePreview<Image> {
         self.cache.back().map(|(key, image)| (key.position, image))
     }
 
+    /// Only the most recently displayed image is needed when reopening an inactive file.
+    pub fn discard_history(&mut self) {
+        while self.cache.len() > 1 {
+            self.cache.pop_front();
+        }
+    }
+
     pub fn schedule(
         &mut self,
         source_identity: &SourceIdentity,

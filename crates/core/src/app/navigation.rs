@@ -171,7 +171,7 @@ impl Application {
                 fix_origin: None,
                 return_to: self.source_entry_return,
             });
-        self.source_entry = Some(id);
+        self.select_source_entry(Some(id));
         self.source_entry_return = Some(origin);
 
         self.queue_action_error = None;
@@ -227,7 +227,7 @@ impl Application {
                     .source_entry
                     .is_some_and(|id| !self.queue.entry_exists(id))
                 {
-                    self.source_entry = None;
+                    self.select_source_entry(None);
                     self.source_entry_return = None;
                     self.source_entry_stack.clear();
                     self.source_error = None;
@@ -270,7 +270,7 @@ impl Application {
     pub fn close_source(&mut self) {
         if let Some(origin) = self.source_entry_return {
             let previous = self.source_entry_stack.pop();
-            self.source_entry = previous.and_then(|selection| selection.entry);
+            self.select_source_entry(previous.and_then(|selection| selection.entry));
             self.source_entry_return = previous.and_then(|selection| selection.return_to);
             if self.source_entry.is_none() {
                 self.source_error = None;
@@ -283,7 +283,7 @@ impl Application {
                 self.show_queue(origin);
             }
         } else {
-            self.source_entry = None;
+            self.select_source_entry(None);
             self.source_entry_stack.clear();
             self.source_error = None;
             self.show_no_source();

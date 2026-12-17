@@ -259,6 +259,26 @@ fn direct_frame_steps_use_exact_cached_positions_and_retire_pending_work_on_seek
     let (_, editor, _) = app.frame_parts_mut().unwrap();
     let index = editor.schedule_index(&media, exact(0)).unwrap().unwrap();
     assert!(editor.settle_index(session, index, Ok(bytes)));
+    // Returning to an inactive file keeps the exact selection and timing index,
+    // but stepping to a neighbor must fetch its pixels again.
+    editor.selection.set_position(&media, exact(1001));
+    editor.schedule_preview(&media, Some(exact(1001)), PositionSettle::Immediate, now);
+    let request = editor.preview.take_due_request(now).unwrap();
+    let image = PreviewImage::from_rgba([1, 1], vec![255; 4]).unwrap();
+    assert!(editor.settle_preview(session, request.clone(), Ok(image.clone())));
+    editor.preview.warm(&request, exact(1002), image.clone());
+    assert!(editor.preview.has_cached_position(exact(1002)));
+    let entry = app.source_entry.unwrap();
+    app.close_source();
+    assert!(app.enter_queue());
+    assert!(app.open_queue_entry(entry));
+    let (_, editor, _) = app.frame_parts_mut().unwrap();
+    assert_eq!(editor.selection.valid_position(&media), Some(exact(1001)));
+    let (position, retained) = editor.preview.retained_image().unwrap();
+    assert_eq!(position, exact(1001));
+    assert!(retained.shares_pixels(&image));
+    assert!(!editor.preview.has_cached_position(exact(1002)));
+    editor.selection.set_position(&media, exact(0));
     assert!(app.select_frame_step(session, FrameStep::Two));
     assert!(!app.select_frame_step(session + 1, FrameStep::Five));
     for (direction, step, expected) in [

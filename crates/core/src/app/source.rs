@@ -21,6 +21,18 @@ impl SessionIds {
 }
 
 impl super::Application {
+    pub(super) fn select_source_entry(
+        &mut self,
+        next: Option<super::queue::entries::QueueEntryId>,
+    ) {
+        if self.source_entry != next {
+            if let Some(editor) = self.source_workspace_editor_any_mut() {
+                editor.frame_capture.preview.discard_history();
+            }
+            self.source_entry = next;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn open_test_source(
         &mut self,
@@ -39,7 +51,7 @@ impl super::Application {
             editor.seed_output_directory(&directory);
         }
         let id = self.queue.entries.insert_ready(identity, editor).unwrap();
-        self.source_entry = Some(id);
+        self.select_source_entry(Some(id));
         self.show_workspace(operation);
         id
     }
@@ -160,7 +172,7 @@ impl super::Application {
             if self.source_entry != Some(retired) {
                 continue;
             }
-            self.source_entry = Some(retained);
+            self.select_source_entry(Some(retained));
             let Some(operation) = self.queue.entries.operation(retained) else {
                 continue;
             };
@@ -289,7 +301,7 @@ impl super::Application {
             self.frame_work.cancel_preview();
             self.frame_work.cancel_index();
         }
-        self.source_entry = Some(id);
+        self.select_source_entry(Some(id));
         self.show_workspace(operation);
         self.settings.remember_operation(operation);
         let selected = self.inspection_priority();
