@@ -45,7 +45,7 @@ jobs:
           done
           workflow=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml")
           jq -e --argjson id "$CI_WORKFLOW_ID" \
-            '.id == $id and .path == ".github/workflows/ci.yml" and .name == "ci"' <<<"$workflow" >/dev/null
+            '.id == $id and .path == ".github/workflows/ci.yml" and .name == "CI"' <<<"$workflow" >/dev/null
           run=$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT")
           jq -e --arg sha "$CANDIDATE_SHA" --argjson run "$CI_RUN_ID" \
             --argjson attempt "$CI_ATTEMPT" --argjson workflow "$CI_WORKFLOW_ID" --argjson repo "$REPOSITORY_ID" \
