@@ -172,11 +172,18 @@ function Get-LocalReleaseCandidate([string]$ProjectRoot, [string]$Commit, [strin
     if ($previous.Name -cne 'apollo') { throw 'First-parent manifest does not identify Apollo.' }
     Assert-StableReleaseVersion $previous.Version
     $comparison = ([version]$current).CompareTo([version]$previous.Version)
-    if ($comparison -eq 0) {
-        return [ordered]@{ candidate = $false; version = $current; sha = $Commit; reason = 'Application version is unchanged.' }
-    }
     if ($comparison -lt 0) { throw "Application version decreased: $($previous.Version) -> $current." }
     $tag = "v$current"
+    if ($comparison -eq 0) {
+        # An unchanged version is still pending while its tag is absent. This lets a later main
+        # commit (typically a release-pipeline fix) publish it. GitHub refused GITHUB_TOKEN tag and
+        # release creation at a candidate whose workflow files differed from main's (v0.9.0).
+        # A tag at this commit is an interrupted publication of it; elsewhere, another commit owns it.
+        $target = Get-CandidateRemoteTag $root $tag
+        if ($null -ne $target -and $target -cne $Commit) {
+            return [ordered]@{ candidate = $false; version = $current; sha = $Commit; reason = "Application version is unchanged and $tag is already tagged." }
+        }
+    }
     Assert-CandidateTrackedFiles $root $Commit @('CHANGELOG.md', "release-notes/$tag.md") -CheckWorktree
     $null = Invoke-ReleaseValidation -ProjectRoot $root -Tag $tag -RequireChangelog
     return [ordered]@{ candidate = $true; version = $current; sha = $Commit; reason = '' }
@@ -212,8 +219,9 @@ Options:
   -p, --project <path>          Checkout root.
   -h, --help                    Show this help.
 
-Requires complete Git history and authenticated GitHub CLI access for a version
-increase. Emits JSON and, when set, GITHUB_OUTPUT. No remote writes or CI authorization.
+Requires complete Git history, origin access and authenticated GitHub CLI access
+for an unpublished version. Emits JSON and, when set, GITHUB_OUTPUT. No remote
+writes or CI authorization.
 '@
         return
     }

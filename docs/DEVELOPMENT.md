@@ -86,7 +86,7 @@ The `ci gate` check succeeds only when all four jobs succeed. It records their r
 
 `just verify` runs the same checks locally, stopping at the first failure. `just test-scripts` runs both tooling fixture suites and is included in `just verify`. Coverage diagnostics, native artifact fixtures, `just test-media` and `just smoke-installer` remain outside the required gate. See [Testing](TESTING.md#windows-artifact-acceptance) for runtime acceptance and [Releasing](RELEASING.md) for the shared packaging workflow.
 
-For branch protection or rulesets, require the GitHub Actions check named `ci gate`. First observe a hosted run of the updated workflow, add the new required check and confirm it is enforced on a pull request. Only then remove superseded required checks, including the previous `CI Gate` name if configured. Repository settings are owner-managed. The automatic release workflow requires successful push-triggered CI for the exact main commit and publishes only validated version increases. See [Releasing](RELEASING.md) for version preparation and the current publication procedure.
+For branch protection or rulesets, require the GitHub Actions check named `ci gate`. First observe a hosted run of the updated workflow, add the new required check and confirm it is enforced on a pull request. Only then remove superseded required checks, including the previous `CI Gate` name if configured. Repository settings are owner-managed. The automatic release workflow requires successful push-triggered CI for the exact main commit and publishes only validated, untagged versions. See [Releasing](RELEASING.md) for version preparation and the current publication procedure.
 
 ## Rust coverage diagnostics
 

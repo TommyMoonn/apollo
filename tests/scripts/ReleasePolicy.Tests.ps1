@@ -62,6 +62,21 @@ try {
     $null = Invoke-ReleaseValidation -ProjectRoot $repo -Tag "v$($current.Version)" -RequireChangelog
     Write-Host 'PASS current repository metadata and canonical note'
 
+    # Release triggers and CI evidence lookups match display names, so a rename silently stops releases.
+    $workflowDirectory = Join-Path $repo '.github/workflows'
+    $ciWorkflow = [IO.File]::ReadAllText((Join-Path $workflowDirectory 'ci.yml'))
+    $releaseWorkflow = [IO.File]::ReadAllText((Join-Path $workflowDirectory 'release.yml'))
+    $ciName = [regex]::Match($ciWorkflow, '(?m)\Aname:[ \t]*(?<name>\S[^\r\n]*?)[ \t]*\r?$').Groups['name'].Value
+    Assert-Check ($ciName.Length -gt 0) 'CI workflow has no top-level name.'
+    Assert-Check ($releaseWorkflow -cmatch ('(?m)^\s+workflows:[ \t]*\[' + [regex]::Escape($ciName) + '\][ \t]*\r?$')) "Release does not trigger on the '$ciName' workflow."
+    Assert-Check ([regex]::Matches($ciWorkflow, '(?m)^\s+name:[ \t]*ci gate[ \t]*\r?$').Count -eq 1) "CI has no single 'ci gate' job."
+    foreach ($name in @('release.yml', 'windows-build.yml')) {
+        $text = [IO.File]::ReadAllText((Join-Path $workflowDirectory $name))
+        $gateNames = @([regex]::Matches($text, 'select\(\.name == "(?<job>[^"]+)"') | ForEach-Object { $_.Groups['job'].Value })
+        Assert-Check ($gateNames.Count -gt 0 -and @($gateNames | Where-Object { $_ -cne 'ci gate' }).Count -eq 0) "$name does not look up the 'ci gate' job."
+    }
+    Write-Host 'PASS release workflow references to CI names'
+
     $null = New-Item -ItemType Directory -Path $fixture, (Join-Path $fixture 'crates/apollo/src'), (Join-Path $fixture 'release-notes') -Force
     Copy-Item -LiteralPath (Join-Path $repo 'rust-toolchain.toml') -Destination $fixture
     $manifestPath = Join-Path $fixture 'Cargo.toml'
@@ -224,6 +239,9 @@ edition = "2024"
         $rootCommit = Commit-Fixture 'root'
         Assert-Rejected { Find-ReleaseCandidate $history $rootCommit $identity } 'root commit'
         $ordinary = Commit-Fixture 'ordinary change'
+        # Without its tag, 0.9.0 is still pending and must carry complete release metadata.
+        Assert-Rejected { Find-ReleaseCandidate $history $ordinary $identity } 'unpublished version without release metadata'
+        $null = GitFixture @('tag', 'v0.9.0', $rootCommit)
         $outputPath = Join-Path $fixture 'candidate-output.txt'
         $oldOutput = $env:GITHUB_OUTPUT
         try {
@@ -518,7 +536,9 @@ edition = "2024"
             Assert-PublisherNoWrites { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixturePreviousSha $publisherFixtureVersion $publisherFixtureRepository $publisherFixtureArtifacts } 'wrong SHA'
             Assert-PublisherNoWrites { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixtureSha '0.10.1' $publisherFixtureRepository $publisherFixtureArtifacts } 'wrong version'
             $null = GitFixture @('checkout','--detach',$publisherFixturePreviousSha)
-            Assert-PublisherNoWrites { Invoke-ReleasePublication $publisherFixtureHistory $publisherFixturePreviousSha '0.9.0' $publisherFixtureRepository $publisherFixtureArtifacts } 'unchanged version'
+            # A pending commit whose version another commit already tagged has nothing to publish.
+            Invoke-ReleasePublication $publisherFixtureHistory $publisherFixturePreviousSha '0.9.0' $publisherFixtureRepository $publisherFixtureArtifacts
+            Assert-Check ($publisherFixtureRemote.writes.Count -eq 0) 'Superseded pending candidate wrote remote state.'
             $null = GitFixture @('checkout','main')
             [IO.File]::WriteAllText($sumPath, 'bad checksum')
             Assert-PublisherNoWrites $publish 'invalid checksums'
@@ -619,6 +639,23 @@ edition = "2024"
             Reset-PublisherFixture
             Write-Host 'PASS publisher state transitions, interrupted operations, asset reconciliation and no-write conflicts'
         }
+
+        # A failed publication followed by a later main commit (such as a workflow fix) at the
+        # same version: the later commit publishes the pending version unless another commit owns its tag.
+        $pending = Commit-Fixture 'release pipeline fix'
+        $detectPending = { Find-ReleaseCandidate $history $pending $identity }
+        $result = & $detectPending
+        Assert-Check ($result.candidate -and $result.version -ceq '0.10.0' -and $result.sha -ceq $pending) 'Unpublished unchanged version was not a candidate.'
+        $null = GitFixture @('tag', 'v0.10.0', $pending)
+        Assert-Check ((& $detectPending).candidate) 'Interrupted pending publication at its own tag was not resumable.'
+        $null = GitFixture @('tag', '-d', 'v0.10.0')
+        $null = GitFixture @('tag', 'v0.10.0', $sha)
+        $calls = $candidateFixtureState.calls
+        $result = & $detectPending
+        Assert-Check (-not $result.candidate -and $result.version -ceq '0.10.0' -and $result.reason) 'Version tagged at another commit was not skipped.'
+        Assert-Check ($candidateFixtureState.calls -eq $calls) 'Version tagged at another commit contacted GitHub.'
+        $null = GitFixture @('tag', '-d', 'v0.10.0')
+        Write-Host 'PASS pending unchanged version publishes from a later commit until tagged'
 
         Write-FixtureVersion '0.9.0'
         $down = Commit-Fixture 'downgrade'
@@ -789,8 +826,13 @@ edition.workspace = true
     }
     Write-Host 'PASS workspace inheritance, real Cargo local dependency update, external records and rollback'
 
-    # Only local candidate detection is needed here: no GitHub or remote tag calls.
+    # Only local candidate detection is needed here: no GitHub calls. Each fixture
+    # repository answers its own remote tag lookups.
     . (Join-Path $repo 'scripts/detect-release-candidate.ps1')
+    function Read-CandidateGit([string]$ProjectRoot, [string[]]$Arguments) {
+        if ($Arguments[0] -ceq 'ls-remote') { $Arguments = @($Arguments[0], $Arguments[1], $ProjectRoot) + $Arguments[3..($Arguments.Count - 1)] }
+        (Invoke-RepositoryGit -ProjectRoot $ProjectRoot -Arguments (@('--no-optional-locks', '--no-replace-objects') + $Arguments)).StdOut
+    }
     function WorkspaceGit([string[]]$Arguments) {
         (Invoke-RepositoryGit -ProjectRoot $workspaceRoot -Arguments $Arguments).StdOut.Trim()
     }
@@ -805,7 +847,8 @@ edition.workspace = true
     $updatedWorkspaceLock = [IO.File]::ReadAllText($workspaceLockPath)
     [IO.File]::WriteAllText($workspaceManifestPath, "[package]`nname = `"apollo`"`nversion = `"1.2.4`"`n")
     [IO.File]::WriteAllText($workspaceLockPath, "version = 4`n`n[[package]]`nname = `"apollo`"`nversion = `"1.2.4`"`n")
-    $null = Commit-WorkspaceFixture 'historical single package'
+    $historical = Commit-WorkspaceFixture 'historical single package'
+    $null = WorkspaceGit @('tag', 'v1.2.4', $historical)
     [IO.File]::WriteAllText($workspaceManifestPath, $updatedWorkspaceManifest)
     [IO.File]::WriteAllText($workspaceLockPath, $updatedWorkspaceLock)
     $migration = Commit-WorkspaceFixture 'same-version workspace migration'
@@ -832,7 +875,8 @@ edition.workspace = true
     Write-Host 'PASS historical package parent, unchanged workspace migration, member tracking and later version transitions'
 
     # Exercise the actual checked-in manifest and lockfile in a disposable Git
-    # history with the previous root-package shape. No remote operation is needed.
+    # history with the previous root-package shape. The fixture's own tag marks the
+    # current version as released, so no GitHub operation is needed.
     $actualMigrationRoot = Join-Path $fixture 'actual-migration'
     [void][IO.Directory]::CreateDirectory($actualMigrationRoot)
     function ActualMigrationGit([string[]]$Arguments) {
@@ -843,6 +887,7 @@ edition.workspace = true
     Copy-Item -LiteralPath (Join-Path $repo 'Cargo.lock') -Destination $actualMigrationRoot
     $null = ActualMigrationGit @('add', '-A')
     $null = ActualMigrationGit @('commit', '-m', 'pre-workspace root package')
+    $null = ActualMigrationGit @('tag', "v$($current.Version)", 'HEAD')
     foreach ($relative in $current.Manifest.ManifestPaths) {
         $destination = Join-Path $actualMigrationRoot $relative
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))

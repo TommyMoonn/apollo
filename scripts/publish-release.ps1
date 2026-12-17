@@ -96,7 +96,12 @@ function Invoke-ReleasePublication {
     $root = Resolve-RepositoryRoot $ProjectRoot
     Assert-StableReleaseVersion $Version
     $candidate = Get-LocalReleaseCandidate $root $Commit $Repository
-    if (-not $candidate.candidate -or $candidate.version -cne $Version) { throw 'Publication requires an exact version-increase candidate.' }
+    if ($candidate.version -cne $Version) { throw 'Publication requires an exact release candidate.' }
+    if (-not $candidate.candidate) {
+        # Another pending commit for the same version won the publication slot and tagged first.
+        Write-CliSuccess "$($candidate.reason) No writes required."
+        return
+    }
     $tag = "v$Version"
     # Candidate validation already checked the note; publish the Git blob rather than
     # worktree text, which may have platform-specific line endings.
