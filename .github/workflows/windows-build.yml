@@ -1,4 +1,4 @@
-name: windows installer build
+name: Windows Installers
 
 on:
   workflow_dispatch:

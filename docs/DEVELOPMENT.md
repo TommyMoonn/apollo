@@ -80,7 +80,7 @@ See [Testing](TESTING.md) for focused tests, `just verify`, tooling checks and n
 
 ## Continuous integration
 
-The `ci` workflow runs the same complete validation for every pull request and every push to `main`. Four independent Windows jobs check formatting, strict Clippy, locked Rust tests followed by a real application build, and read-only release metadata plus tooling fixtures. Lint and test/build use separate Cargo-aware caches keyed by job, Rust compiler and dependency inputs. The test and build steps share a job and Cargo target directory. Formatting and the release metadata job do not restore a compilation cache. The latter installs the pinned minimal Rust toolchain and runs both PowerShell fixture suites without fetching Cargo dependencies, media archives or contacting GitHub release endpoints.
+The `CI` workflow runs the same complete validation for every pull request and every push to `main`. Four independent Windows jobs check formatting, strict Clippy, locked Rust tests followed by a real application build, and read-only release metadata plus tooling fixtures. Lint and test/build use separate Cargo-aware caches keyed by job, Rust compiler and dependency inputs. The test and build steps share a job and Cargo target directory. Formatting and the release metadata job do not restore a compilation cache. The latter installs the pinned minimal Rust toolchain and runs both PowerShell fixture suites without fetching Cargo dependencies, media archives or contacting GitHub release endpoints.
 
 The `ci gate` check succeeds only when all four jobs succeed. It records their results in the run summary, including failed, cancelled or skipped jobs. Superseded pull request runs may be cancelled; each main-push run is kept separate so release validation can find the exact commit's CI result.
 
@@ -103,7 +103,7 @@ The command runs the same non-ignored Rust tests as `just test`, targeting `x86_
 
 Coverage shows which code was exercised, not whether its behavior was tested well. Use unexercised paths to identify meaningful missing regressions. Ignored real-media tests and platform-inapplicable code are outside the measured run. There is no percentage threshold.
 
-The separate `coverage diagnostics` workflow runs only by manual dispatch from GitHub Actions. It does not run on pull requests or a schedule. It uses the same script and uploads available reports for seven days. Instrumentation or test failures fail that workflow, not the required CI gate.
+The separate `Coverage Diagnostics` workflow runs only by manual dispatch from GitHub Actions. It does not run on pull requests or a schedule. It uses the same script and uploads available reports for seven days. Instrumentation or test failures fail that workflow, not the required CI gate.
 
 ## Workspace commands
 

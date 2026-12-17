@@ -1,4 +1,4 @@
-name: coverage diagnostics
+name: Coverage Diagnostics
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   rust-coverage:
-    name: rust coverage
+    name: rust
     runs-on: windows-latest
     timeout-minutes: 45
 

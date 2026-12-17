@@ -1,4 +1,4 @@
-name: ci
+name: CI
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   formatting:
-    name: rust formatting
+    name: fmt
     runs-on: windows-latest
     timeout-minutes: 10
 
@@ -55,7 +55,7 @@ jobs:
         run: cargo fmt --all --check
 
   lint:
-    name: rust lint
+    name: clippy
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -101,7 +101,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   test-build:
-    name: rust tests and build
+    name: tests and build
     runs-on: windows-latest
     timeout-minutes: 45
 
@@ -211,9 +211,9 @@ jobs:
             echo '## Required validation'
             echo '| Job | Result |'
             echo '| --- | --- |'
-            printf '| rust formatting | %s |\n' "${FORMATTING_RESULT:-missing}"
-            printf '| rust lint | %s |\n' "${LINT_RESULT:-missing}"
-            printf '| rust tests and build | %s |\n' "${TEST_BUILD_RESULT:-missing}"
+            printf '| fmt | %s |\n' "${FORMATTING_RESULT:-missing}"
+            printf '| clippy | %s |\n' "${LINT_RESULT:-missing}"
+            printf '| tests and build | %s |\n' "${TEST_BUILD_RESULT:-missing}"
             printf '| release metadata | %s |\n' "${RELEASE_METADATA_RESULT:-missing}"
           } >> "$GITHUB_STEP_SUMMARY"
 
