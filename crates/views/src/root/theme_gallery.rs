@@ -231,7 +231,7 @@ impl ApolloRoot {
     }
 
     pub(super) fn reload_themes(&mut self) {
-        self.start_theme_action(ThemeAction::Reload, "Loading themes…");
+        self.start_theme_action(ThemeAction::Reload);
     }
 
     fn can_manage_themes(&self) -> bool {
@@ -299,14 +299,11 @@ impl ApolloRoot {
                 self.settings_ui.theme_message = Some(format!("Theme action failed: {error}"));
             }
             (DialogTarget::ThemeImport, DialogOutcome::Selected(path)) => {
-                self.start_theme_action(ThemeAction::Import(path), "Importing theme…");
+                self.start_theme_action(ThemeAction::Import(path));
             }
             (DialogTarget::ThemeExport, DialogOutcome::Selected(destination)) => {
                 if let Some(id) = export {
-                    self.start_theme_action(
-                        ThemeAction::Export { id, destination },
-                        "Exporting theme…",
-                    );
+                    self.start_theme_action(ThemeAction::Export { id, destination });
                 } else {
                     self.settings_ui.theme_message =
                         Some("No theme was selected for export.".into());
@@ -316,12 +313,19 @@ impl ApolloRoot {
         }
     }
 
-    fn start_theme_action(&mut self, action: ThemeAction, pending_message: &str) {
+    fn start_theme_action(&mut self, action: ThemeAction) {
         if self.appearance.theme_work.is_pending() || self.core.is_closing() {
             return;
         }
         let _ = self.settings_file.ensure_path(settings::settings_path);
         let wake = self.lifecycle.wake.clone();
+        let pending_message = match &action {
+            ThemeAction::Reload => None,
+            ThemeAction::Import(_) => Some("Importing theme…"),
+            ThemeAction::Export { .. } => Some("Exporting theme…"),
+            ThemeAction::Reveal => Some("Opening themes folder…"),
+            ThemeAction::Remove(_) => Some("Removing theme…"),
+        };
         let result = self.appearance.theme_work.start(
             action,
             Arc::clone(&self.appearance.themes),
@@ -329,10 +333,10 @@ impl ApolloRoot {
             self.settings_file.path().map(std::path::Path::to_owned),
             move || app_core::app::background::notify(&wake),
         );
-        self.settings_ui.theme_message = Some(match result {
-            Ok(()) => pending_message.into(),
-            Err(error) => format!("Theme action failed: {error}"),
-        });
+        self.settings_ui.theme_message = match result {
+            Ok(()) => pending_message.map(String::from),
+            Err(error) => Some(format!("Theme action failed: {error}")),
+        };
     }
 
     pub(super) fn settle_theme_work(&mut self) -> bool {
@@ -369,7 +373,7 @@ impl ApolloRoot {
         if !self.can_manage_themes() {
             return;
         }
-        self.start_theme_action(ThemeAction::Reveal, "Opening themes folder…");
+        self.start_theme_action(ThemeAction::Reveal);
         cx.notify();
     }
 
@@ -400,7 +404,7 @@ impl ApolloRoot {
             return;
         };
         if confirmed {
-            self.start_theme_action(ThemeAction::Remove(id), "Removing theme…");
+            self.start_theme_action(ThemeAction::Remove(id));
         }
         let previous = self.previous_focus.take();
         window.focus(
@@ -461,6 +465,10 @@ impl ApolloRoot {
                 root.reload_themes();
                 cx.notify();
             })));
+        } else if self.appearance.theme_work.is_pending()
+            && self.settings_ui.theme_message.is_none()
+        {
+            reload.state = ActionState::Busy;
         }
         gallery = gallery
             .child(components::section_header(
