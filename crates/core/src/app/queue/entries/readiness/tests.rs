@@ -54,7 +54,8 @@ fn held_check_does_not_block_edits_and_superseded_revisions_cannot_enable_start(
     let (started, running) = mpsc::channel();
     let (release, blocked) = mpsc::channel();
     let (wake, notified) = mpsc::channel();
-    queue.entries.refresh_readiness_with(
+    queue.entries.dispatch_readiness(
+        None,
         move || wake.send(()).unwrap(),
         move |request| {
             let result = request.validate();
@@ -74,11 +75,11 @@ fn held_check_does_not_block_edits_and_superseded_revisions_cannot_enable_start(
     output(&mut queue, id, root.join("missing/output.mp4"));
     queue
         .entries
-        .refresh_readiness_with(|| {}, |_| panic!("second worker while first is held"));
+        .dispatch_readiness(None, || {}, |_| panic!("same entry dispatched twice"));
     output(&mut queue, id, root.join("new-name.mp4"));
     queue
         .entries
-        .refresh_readiness_with(|| {}, |_| panic!("second worker while first is held"));
+        .dispatch_readiness(None, || {}, |_| panic!("same entry dispatched twice"));
     assert_eq!(status(&queue, id), Some(EntryReadiness::Checking));
     release.send(()).unwrap();
     notified.recv_timeout(TIMEOUT).unwrap();
@@ -91,7 +92,7 @@ fn held_check_does_not_block_edits_and_superseded_revisions_cannot_enable_start(
     assert!(
         !queue
             .entries
-            .refresh_readiness(|| panic!("unchanged parent must not check"))
+            .refresh_readiness(None, || panic!("unchanged parent must not check"))
     );
     assert!(!queue.entries.readiness_active());
     assert_eq!(status(&queue, id), Some(EntryReadiness::Ready));
@@ -108,7 +109,7 @@ fn held_check_does_not_block_edits_and_superseded_revisions_cannot_enable_start(
     assert!(
         !queue
             .entries
-            .refresh_readiness(|| panic!("empty stem must not change parent"))
+            .refresh_readiness(None, || panic!("empty stem must not change parent"))
     );
     assert!(!queue.entries.readiness_active());
     queue
@@ -129,7 +130,8 @@ fn removed_entry_cannot_settle_and_next_entry_is_checked() {
     let second = entry(&mut queue, temp.path(), "second", 2);
     let (release, blocked) = mpsc::channel();
     let (wake, notified) = mpsc::channel();
-    queue.entries.refresh_readiness_with(
+    queue.entries.dispatch_readiness(
+        None,
         move || wake.send(()).unwrap(),
         move |request| {
             blocked.recv_timeout(TIMEOUT).unwrap();
@@ -164,7 +166,7 @@ fn filesystem_failures_settle_and_explicit_retry_rechecks_same_parent() {
     assert!(
         !queue
             .entries
-            .refresh_readiness(|| panic!("no implicit retry loop"))
+            .refresh_readiness(None, || panic!("no implicit retry loop"))
     );
     assert!(!queue.entries.readiness_active());
     queue.entries.retry_readiness(id);
@@ -186,9 +188,11 @@ fn worker_panic_is_actionable_and_retry_can_settle() {
     let mut queue = QueueWorkflow::default();
     let id = entry(&mut queue, temp.path(), "first", 1);
     let (wake, notified) = mpsc::channel();
-    queue
-        .entries
-        .refresh_readiness_with(move || wake.send(()).unwrap(), |_| panic!("worker failure"));
+    queue.entries.dispatch_readiness(
+        None,
+        move || wake.send(()).unwrap(),
+        |_| panic!("worker failure"),
+    );
     notified.recv_timeout(TIMEOUT).unwrap();
     assert!(queue.entries.poll_readiness());
     assert!(
@@ -241,7 +245,8 @@ fn shutdown_retires_pending_checks_and_waits_for_active_read() {
     let second = entry(&mut app.queue, temp.path(), "second", 2);
     let (release, blocked) = mpsc::channel();
     let (wake, notified) = mpsc::channel();
-    app.queue.entries.refresh_readiness_with(
+    app.queue.entries.dispatch_readiness(
+        None,
         move || wake.send(()).unwrap(),
         move |request| {
             blocked.recv_timeout(TIMEOUT).unwrap();
@@ -286,7 +291,61 @@ fn admitted_destination_evidence_reserves_alias_until_job_is_removed() {
         crate::app::queue::WaitingTarget::Admitted(job)
     )));
     assert_eq!(status(&queue, second), Some(EntryReadiness::Ready));
-    assert!(!queue.entries.refresh_readiness(|| panic!(
+    assert!(!queue.entries.refresh_readiness(None, || panic!(
         "reservation removal does not invalidate filesystem evidence"
     )));
+}
+
+#[test]
+fn stalled_parent_leaves_a_slot_for_independent_work_and_selection_yields_to_fifo() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut queue = QueueWorkflow::default();
+    let root = temp.path();
+    let first = entry(&mut queue, root, "first", 1);
+    let sibling = entry(&mut queue, root, "sibling", 2);
+    let local = entry(&mut queue, root, "local", 3);
+    let selected = entry(&mut queue, root, "selected", 4);
+    for id in [first, sibling] {
+        output(&mut queue, id, root.join(format!("slow/{}.mp4", id.get())));
+    }
+    let (release, blocked) = mpsc::channel();
+    let (wake, notified) = mpsc::channel();
+    let signal = wake.clone();
+    queue.entries.dispatch_readiness(
+        Some(selected),
+        move || signal.send(()).unwrap(),
+        Request::validate,
+    );
+    queue.entries.dispatch_readiness(
+        Some(local),
+        move || wake.send(()).unwrap(),
+        move |request| {
+            assert_eq!(request.entry, first);
+            blocked.recv_timeout(TIMEOUT).unwrap();
+            request.validate()
+        },
+    );
+    notified.recv_timeout(TIMEOUT).unwrap();
+    queue.entries.poll_readiness();
+    assert_eq!(status(&queue, selected), Some(EntryReadiness::Ready));
+    let (done, ready) = mpsc::channel();
+    queue
+        .entries
+        .refresh_readiness(None, move || done.send(()).unwrap());
+    ready.recv_timeout(TIMEOUT).unwrap();
+    queue.entries.poll_readiness();
+    assert_eq!(status(&queue, local), Some(EntryReadiness::Ready));
+    assert_eq!(status(&queue, sibling), Some(EntryReadiness::Checking));
+    release.send(()).unwrap();
+    notified.recv_timeout(TIMEOUT).unwrap();
+    queue.entries.poll_readiness();
+    assert!(matches!(
+        status(&queue, first),
+        Some(EntryReadiness::NotReady(_))
+    ));
+    queue.entries.settle_readiness_for_test();
+    assert!(matches!(
+        status(&queue, sibling),
+        Some(EntryReadiness::NotReady(_))
+    ));
 }

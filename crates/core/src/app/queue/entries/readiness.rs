@@ -1,9 +1,13 @@
-//! Advisory filesystem evidence. One in-flight check; newer keys replace pending work.
+//! Advisory filesystem evidence. Bounded workers share parent evidence only within a batch.
 use super::{EntryReadiness, EntryState, QueueEntries, QueueEntry, QueueEntryId};
 use ::media::media::{intake::SourceIdentity, output::preflight_output_parent};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, TryRecvError},
+    },
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +52,7 @@ struct Request {
     revision: u64,
     key: ReadinessKey,
     identity: SourceIdentity,
+    parent: Arc<OnceLock<ReadinessResult>>,
 }
 
 impl Request {
@@ -59,26 +64,66 @@ impl Request {
                 "Source changed after inspection.".into(),
             ));
         }
-        preflight_output_parent(&self.key.parent).map_err(|error| {
-            ReadinessFailure::Output(format!(
-                "Output folder: {error}. Choose an available folder."
-            ))
-        })
+        self.parent
+            .get_or_init(|| {
+                preflight_output_parent(&self.key.parent).map_err(|error| {
+                    ReadinessFailure::Output(format!(
+                        "Output folder: {error}. Choose an available folder."
+                    ))
+                })
+            })
+            .clone()
     }
 }
 
 struct ActiveCheck {
     entry: QueueEntryId,
     revision: u64,
+    parent: PathBuf,
     completion: Receiver<ReadinessResult>,
+}
+
+type Task = Box<dyn FnOnce() + Send>;
+const SLOTS: usize = 2;
+
+#[derive(Default)]
+struct Slot {
+    sender: Option<mpsc::SyncSender<Task>>,
+    active: Option<ActiveCheck>,
+}
+
+impl Slot {
+    fn submit(&mut self, task: Task) -> std::io::Result<()> {
+        if self.sender.is_none() {
+            let (sender, work) = mpsc::sync_channel::<Task>(1);
+            std::thread::Builder::new()
+                .name("apollo-readiness".into())
+                .spawn(move || {
+                    while let Ok(task) = work.recv() {
+                        task();
+                    }
+                })?;
+            self.sender = Some(sender);
+        }
+        self.sender
+            .as_ref()
+            .expect("initialized")
+            .try_send(task)
+            .map_err(|error| {
+                self.sender = None;
+                std::io::Error::other(error.to_string())
+            })
+    }
 }
 
 #[derive(Default)]
 pub(super) struct ReadinessWorker {
     next_revision: u64,
-    active: Option<ActiveCheck>,
+    slots: [Slot; SLOTS],
+    parents: HashMap<PathBuf, Arc<OnceLock<ReadinessResult>>>,
+    owe_fifo: bool,
     reconciled_revision: Option<u64>,
-    needs_dispatch: bool,
+    pending: std::collections::VecDeque<usize>,
 }
 
 impl QueueEntry {
@@ -177,86 +222,132 @@ impl QueueEntries {
 
     pub(in crate::app) fn refresh_readiness(
         &mut self,
-        wake: impl FnOnce() + Send + 'static,
+        selected: Option<QueueEntryId>,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> bool {
-        self.refresh_readiness_with(wake, Request::validate)
+        let wake = Arc::new(wake);
+        let mut changed = false;
+        for _ in 0..SLOTS {
+            let wake = wake.clone();
+            changed |= self.dispatch_readiness(selected, move || wake(), Request::validate);
+        }
+        changed
     }
 
-    fn refresh_readiness_with(
+    fn dispatch_readiness(
         &mut self,
+        selected: Option<QueueEntryId>,
         wake: impl FnOnce() + Send + 'static,
         validate: impl FnOnce(&Request) -> ReadinessResult + Send + 'static,
     ) -> bool {
         let changed = if self.readiness_worker.reconciled_revision != Some(self.admission_revision)
         {
             self.readiness_worker.reconciled_revision = Some(self.admission_revision);
-            self.readiness_worker.needs_dispatch = true;
-            self.reconcile_readiness_keys()
+            let changed = self.reconcile_readiness_keys();
+            // Positions are valid only until the next admission revision.
+            self.readiness_worker.parents.clear();
+            self.readiness_worker.pending = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    (matches!(entry.state, EntryState::Draft { admitted: None, .. })
+                        && entry.attempt.is_none()
+                        && entry.readiness_check.as_ref().is_some_and(|check| {
+                            check.result.is_none()
+                                && !self
+                                    .readiness_worker
+                                    .slots
+                                    .iter()
+                                    .filter_map(|slot| slot.active.as_ref())
+                                    .any(|active| active.revision == check.revision)
+                        }))
+                    .then_some(index)
+                })
+                .collect();
+            changed
         } else {
             false
         };
-        if self.readiness_worker.active.is_some() || !self.readiness_worker.needs_dispatch {
+        let worker = &mut self.readiness_worker;
+        if worker.pending.is_empty() {
             return changed;
         }
-        self.readiness_worker.needs_dispatch = false;
-        let Some(request) = self.entries.iter().find_map(|entry| {
-            let EntryState::Draft { admitted: None, .. } = &entry.state else {
-                return None;
-            };
-            if entry.attempt.is_some() {
-                return None;
-            }
-            let check = entry.readiness_check.as_ref()?;
-            if check.result.is_some() {
-                return None;
-            }
-            Some(Request {
-                entry: entry.id,
-                revision: check.revision,
-                key: check.key.clone(),
-                identity: entry
-                    .identity
-                    .clone()
-                    .expect("draft has inspected identity"),
-            })
-        }) else {
+        let Some(index) = worker.slots.iter().position(|slot| slot.active.is_none()) else {
             return changed;
         };
+        // Never spend the second slot waiting on a sibling's stalled folder.
+        let available = |position: &usize| {
+            let entry = &self.entries[*position];
+            let check = entry.readiness_check.as_ref().expect("pending check");
+            !worker
+                .slots
+                .iter()
+                .filter_map(|slot| slot.active.as_ref())
+                .any(|active| {
+                    active.entry == entry.id
+                        || (active.parent == check.key.parent
+                            && worker
+                                .parents
+                                .get(&check.key.parent)
+                                .is_none_or(|parent| parent.get().is_none()))
+                })
+        };
+        let priority = selected.filter(|_| !worker.owe_fifo).and_then(|id| {
+            worker
+                .pending
+                .iter()
+                .position(|p| self.entries[*p].id == id && available(p))
+        });
+        let Some(next) = priority.or_else(|| worker.pending.iter().position(available)) else {
+            return changed;
+        };
+        worker.owe_fifo = priority.is_some() && next != 0;
+        let entry = &self.entries[worker.pending.remove(next).expect("selected position")];
+        let check = entry.readiness_check.as_ref().expect("pending check");
+        let request = Request {
+            entry: entry.id,
+            revision: check.revision,
+            key: check.key.clone(),
+            identity: entry
+                .identity
+                .clone()
+                .expect("draft has inspected identity"),
+            parent: worker
+                .parents
+                .entry(check.key.parent.clone())
+                .or_default()
+                .clone(),
+        };
+        let parent = request.key.parent.clone();
         let entry = request.entry;
         let revision = request.revision;
         let (sender, completion) = mpsc::sync_channel(1);
-        match std::thread::Builder::new()
-            .name("apollo-readiness".into())
-            .spawn(move || {
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&request)))
-                        .unwrap_or_else(|_| {
-                            Err(ReadinessFailure::Output(
-                                "Readiness check failed. Choose the output folder again to retry."
-                                    .into(),
-                            ))
-                        });
-                let _ = sender.send(result);
-                drop(sender);
-                wake();
-            }) {
-            Ok(_) => {
-                self.readiness_worker.active = Some(ActiveCheck {
+        let slot = &mut worker.slots[index];
+        match slot.submit(Box::new(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&request)))
+                    .unwrap_or_else(|_| {
+                        Err(ReadinessFailure::Output(
+                            "Readiness check failed. Choose the output folder again to retry."
+                                .into(),
+                        ))
+                    });
+            let _ = sender.send(result);
+            wake();
+        })) {
+            Ok(()) => {
+                slot.active = Some(ActiveCheck {
                     entry,
                     revision,
+                    parent,
                     completion,
                 })
             }
             Err(error) => {
-                self.accept_readiness(
-                    entry,
-                    revision,
-                    Err(ReadinessFailure::Output(format!(
-                        "Readiness worker could not start: {error}. Choose the output folder again to retry."
-                    ))),
-                );
-                self.readiness_worker.needs_dispatch = true;
-                // A failed spawn must not strand the remaining entries waiting for a wake.
+                self.accept_readiness(entry, revision, Err(ReadinessFailure::Output(format!(
+                    "Readiness worker could not start: {error}. Choose the output folder again to retry."
+                ))));
                 return true;
             }
         }
@@ -294,26 +385,33 @@ impl QueueEntries {
 
     // Return true even for a retired result so the adapter pumps the next check.
     pub(in crate::app) fn poll_readiness(&mut self) -> bool {
-        let Some(active) = &self.readiness_worker.active else {
-            return false;
-        };
-        let result = match active.completion.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err(ReadinessFailure::Output(
-                "Readiness worker stopped. Choose the output folder again to retry.".into(),
-            )),
-        };
-        let entry = active.entry;
-        let revision = active.revision;
-        self.readiness_worker.active = None;
-        self.readiness_worker.needs_dispatch = true;
-        self.accept_readiness(entry, revision, result);
-        true
+        let mut changed = false;
+        for index in 0..SLOTS {
+            let Some(active) = &self.readiness_worker.slots[index].active else {
+                continue;
+            };
+            let result = match active.completion.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => Err(ReadinessFailure::Output(
+                    "Readiness worker stopped. Choose the output folder again to retry.".into(),
+                )),
+            };
+            let entry = active.entry;
+            let revision = active.revision;
+            self.readiness_worker.slots[index].active = None;
+
+            self.accept_readiness(entry, revision, result);
+            changed = true;
+        }
+        changed
     }
 
     pub(in crate::app) fn readiness_active(&self) -> bool {
-        self.readiness_worker.active.is_some()
+        self.readiness_worker
+            .slots
+            .iter()
+            .any(|slot| slot.active.is_some())
     }
 
     pub(in crate::app) fn readiness_error(&self, id: QueueEntryId) -> Option<&str> {
@@ -344,9 +442,10 @@ impl QueueEntries {
 impl QueueEntries {
     pub(in crate::app) fn settle_readiness_for_test(&mut self) {
         assert!(!self.readiness_active());
+        let (sender, receiver) = mpsc::channel();
         loop {
-            let (sender, receiver) = mpsc::channel();
-            self.refresh_readiness(move || {
+            let sender = sender.clone();
+            self.refresh_readiness(None, move || {
                 let _ = sender.send(());
             });
             if !self.readiness_active() {
@@ -355,7 +454,7 @@ impl QueueEntries {
             receiver
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
-            assert!(self.poll_readiness());
+            self.poll_readiness();
         }
     }
 }

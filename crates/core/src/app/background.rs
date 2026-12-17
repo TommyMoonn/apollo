@@ -4,8 +4,12 @@ use ::media::media::process::MediaProcessWake;
 
 impl Application {
     /// Called by the foreground adapter after application mutations, not rendering.
-    pub fn refresh_readiness(&mut self, wake: impl FnOnce() + Send + 'static) -> bool {
-        !self.is_closing() && self.queue.entries.refresh_readiness(wake)
+    pub fn refresh_readiness(&mut self, wake: impl Fn() + Send + Sync + 'static) -> bool {
+        !self.is_closing()
+            && self
+                .queue
+                .entries
+                .refresh_readiness(self.inspection_priority(), wake)
     }
 
     /// Current entry's settled filesystem failure, independent of group blockers.
