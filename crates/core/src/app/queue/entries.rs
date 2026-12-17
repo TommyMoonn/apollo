@@ -919,6 +919,7 @@ impl QueueEntry {
             ),
         );
     }
+
     fn can_retry_inspection(&self) -> bool {
         match &self.state {
             EntryState::Failed { .. } => true,
@@ -928,6 +929,7 @@ impl QueueEntry {
             _ => false,
         }
     }
+
     fn operation(&self) -> Operation {
         match &self.state {
             EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => seed.operation,
@@ -935,6 +937,7 @@ impl QueueEntry {
             EntryState::Draft { editor, .. } => editor.active_operation,
         }
     }
+
     fn is_editable(&self) -> bool {
         matches!(&self.state, EntryState::Draft { admitted: None, .. })
     }
@@ -1203,7 +1206,7 @@ impl QueueWorkflow {
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
                         .into_owned(),
-                    operation: operation,
+                    operation,
                     status: "Cancelled".into(),
                     editable: false,
                     duplicable: false,

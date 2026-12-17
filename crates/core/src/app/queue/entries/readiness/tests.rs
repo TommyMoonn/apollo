@@ -238,28 +238,37 @@ fn accepted_parent_aliases_block_conflicts_without_more_filesystem_reads() {
 }
 
 #[test]
-fn shutdown_retires_pending_checks_and_waits_for_active_read() {
+fn shutdown_retires_pending_checks_and_waits_for_both_active_reads() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = crate::app::Application::default();
     let first = entry(&mut app.queue, temp.path(), "first", 1);
     let second = entry(&mut app.queue, temp.path(), "second", 2);
-    let (release, blocked) = mpsc::channel();
+    let third = entry(&mut app.queue, temp.path(), "third", 3);
+    output(&mut app.queue, second, temp.path().join("other/output.mp4"));
     let (wake, notified) = mpsc::channel();
-    app.queue.entries.dispatch_readiness(
-        None,
-        move || wake.send(()).unwrap(),
-        move |request| {
-            blocked.recv_timeout(TIMEOUT).unwrap();
-            request.validate()
-        },
-    );
+    let releases = [first, second].map(|id| {
+        let (release, blocked) = mpsc::channel();
+        let wake = wake.clone();
+        app.queue.entries.dispatch_readiness(
+            Some(id),
+            move || wake.send(()).unwrap(),
+            move |request| {
+                blocked.recv_timeout(TIMEOUT).unwrap();
+                request.validate()
+            },
+        );
+        release
+    });
     assert!(app.begin_shutdown());
     assert!(!app.poll_shutdown(|| panic!("no processing during shutdown")));
     assert!(!app.refresh_readiness(|| panic!("no new validation during shutdown")));
-    release.send(()).unwrap();
+    releases[1].send(()).unwrap();
+    notified.recv_timeout(TIMEOUT).unwrap();
+    assert!(!app.poll_shutdown(|| panic!("no processing during shutdown")));
+    releases[0].send(()).unwrap();
     notified.recv_timeout(TIMEOUT).unwrap();
     assert!(app.poll_shutdown(|| panic!("no processing during shutdown")));
-    for id in [first, second] {
+    for id in [first, second, third] {
         assert_eq!(status(&app.queue, id), Some(EntryReadiness::Cancelled));
     }
 }
@@ -348,4 +357,44 @@ fn stalled_parent_leaves_a_slot_for_independent_work_and_selection_yields_to_fif
         status(&queue, sibling),
         Some(EntryReadiness::NotReady(_))
     ));
+}
+
+#[test]
+fn batch_shares_only_parent_evidence_and_start_still_rechecks_the_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut queue = QueueWorkflow::default();
+    let folder = root.join("output");
+    fs::create_dir(&folder).unwrap();
+    let first = entry(&mut queue, root, "a", 1);
+    let second = entry(&mut queue, root, "b", 2);
+    let changed = entry(&mut queue, root, "c", 3);
+    for id in [first, second, changed] {
+        output(&mut queue, id, folder.join(format!("{}.mp4", id.get())));
+    }
+    let (wake, notified) = mpsc::channel();
+    queue
+        .entries
+        .dispatch_readiness(None, move || wake.send(()).unwrap(), Request::validate);
+    notified.recv_timeout(TIMEOUT).unwrap();
+    assert!(queue.entries.poll_readiness());
+    fs::remove_dir(&folder).unwrap();
+    fs::write(root.join("c.mp4"), b"replaced source").unwrap();
+    queue.entries.settle_readiness_for_test();
+    assert_eq!(status(&queue, second), Some(EntryReadiness::Ready));
+    assert!(
+        matches!(status(&queue,changed),Some(EntryReadiness::NotReady(reason)) if reason.contains("Source changed"))
+    );
+    assert!(queue.entries.remove_pending(changed));
+    assert!(
+        queue
+            .admit_pending(Some(UpscaleEncoderCapabilities::Checking))
+            .is_err()
+    );
+    assert!(queue.scheduler().jobs().is_empty());
+    queue.entries.retry_readiness(second);
+    queue.entries.settle_readiness_for_test();
+    assert!(
+        matches!(status(&queue,second),Some(EntryReadiness::NotReady(reason)) if reason.contains("Output folder"))
+    );
 }
