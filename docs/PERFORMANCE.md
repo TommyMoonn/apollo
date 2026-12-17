@@ -52,3 +52,21 @@ Three samples per cell, on a shared machine with substantial variability. Compar
 
 
 On Windows, verify automatic and manual theme reload with a slow catalog. The existing Reload button should show its busy spinner, keep its accessible name and recover on completion. Keep the system switch and theme rails in place. Preserve genuine warnings and action failures. In a 1,000-file native check, the button stayed 71 x 30 px and the switch stayed 48 x 30 px with zero displacement as the catalog populated.
+
+## Integrated Windows release walkthrough
+
+On 17 December 2026, Apollo 0.8.1 at `ba6ee39` ran with isolated profiles, the Windows x64 Cargo release build and FFmpeg/FFprobe 7.0.2. Windows UI Automation drove native dialogs and controls. The original audit MKV was 94,276 bytes, 2.023 seconds, with 48 H.264 frames at 320 × 180 and two mono AAC tracks. All 15 checked copies of the first input matched its SHA-256.
+
+| Completed export | FFprobe result | Duration (s) |
+| --- | --- | ---: |
+| Audio Mix MP4 | 320 × 180 H.264, 48 frames and one mono AAC track | 2.048 |
+| Audio Extract MKA | First mono AAC track, 88 audio frames, no video | 2.066 |
+| Remux MKV | 320 × 180 H.264, 48 frames and both mono AAC tracks | 2.066 |
+| CPU Upscale MP4 | 3840 × 2160 H.264, 49 frames and both mono AAC tracks | 2.043 |
+| Frame Capture PNG at zero | One 320 × 180 PNG frame | — |
+
+The 4K encode had one more decoded frame than the source. These checks establish stream layout and decodability. They do not establish frame-for-frame equivalence. Four Remux runs produced the base name and suffixes (1) through (3), all with three streams. A separate run preserved the SHA-256 of a file occupying the requested name and published a playable three-stream (1) instead.
+
+At 420 × 680, a two-file picker selection opened Queue. Start became available after inspection. The first Move up and last Move down exposed neither enabled state nor Invoke. Both mixes completed after explicit Start, each with H.264 and one AAC stream. At 1040 × 680, a broken replacement blocked the batch and left the original Remux draft editable. A valid subsequent selection did not clear the failed entry. Retry after a held FFprobe timed out exposed both tracks without another picker visit.
+
+With the pair absent, Home offered Retry and Settings opened. Adding the pair and retrying recovered Home. On Intel UHD Graphics both one-frame NVENC probes failed to load nvcuda.dll. Explicit NVIDIA disabled Start with guidance to choose Auto or CPU. Auto exposed CRF and explicit CPU completed the 4K export. **The earlier on-demand discovery change remains rolled back by request.** The launch log showed one inventory and both codec probes on Home before audio intake. CPU and audio sessions still incur this work. The zero-query and independent codec goals remain exceptions. A working NVIDIA encode and a build with NVENC omitted remain unverified.

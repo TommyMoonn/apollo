@@ -335,6 +335,10 @@ Native composition, keyboard/accessibility announcements and layout require Wind
 
 Run `just verify` on Windows using the pinned toolchain, then `just run` for native acceptance. Linux compilation and tests do not verify the Windows GPUI adapter.
 
+For release measurements, build with `cargo build --locked -p apollo --release` and run the optimized executable with isolated preferences. Use byte-identical copies of a two-second 320 × 180 H.264 MKV with two mono AAC tracks. Keep the original and each published file for comparison. Use FFprobe to count decoded frames and inspect stream types, dimensions, channels and duration for all five exports. Repeat Remux into the same directory to exercise numbered publication.
+
+Compare a fresh profile with its immediate relaunch. Keep the same window size, operation and tool pair. Record the first enabled Open files control, selection through editable filename and enabled Start, then Start through both the active row and determinate Job progress. Confirm cancellation while processing and wait for Cancelled before checking staging cleanup. Record peak working set separately for Apollo. Report medians, maxima and missing observations without CI timing thresholds. See the [release walkthrough](PERFORMANCE.md#integrated-windows-release-walkthrough).
+
 - Import one file into the source workspace, multiple files into Queue, and append while Queue is idle, running and stopping. Inspecting entries count immediately; drops anywhere on the queue surface do not shift layout.
 - Edit, duplicate, move and remove pending entries; withdraw a waiting job before editing. The normal workspace preserves individual drafts and Back restores Queue. Start admits the intended set atomically; late imports never auto-start.
 - Edit each waiting entry in its normal source workspace; changes affect only that entry. Multi-file imports and atomic Start remain available.
