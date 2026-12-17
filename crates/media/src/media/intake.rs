@@ -53,7 +53,7 @@ impl fmt::Display for MediaIntakeError {
 
 impl std::error::Error for MediaIntakeError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceIdentity {
     canonical_path: PathBuf,
     len: u64,

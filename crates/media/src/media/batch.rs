@@ -56,7 +56,7 @@ pub struct BatchInspectedMedia {
 fn inspect_source(
     path: &Path,
     tool: &Path,
-    reusable: &[InspectionCandidate],
+    reusable: impl FnOnce(&SourceIdentity) -> Vec<InspectionCandidate>,
     cache: &InspectionCache,
     cancellation: &AtomicBool,
     probe: impl FnOnce() -> Result<MediaFile, super::probe::MediaProbeError>,
@@ -84,7 +84,7 @@ fn inspect_source(
     };
     if source_identity.cacheable()
         && let Some(tool) = tool_identity.as_ref().filter(|tool| tool.cacheable())
-        && let Some(candidate) = reusable.iter().rev().find(|candidate| {
+        && let Some(candidate) = reusable(&source_identity).iter().rev().find(|candidate| {
             candidate.identity.is_reliably_same(&source_identity)
                 && candidate.probe_identity.is_reliably_same(tool)
                 && (candidate.path == path
@@ -133,11 +133,16 @@ fn inspect_source(
     })
 }
 
+/// Resolve only the aliases of the identity read by the worker. No filesystem
+/// operation runs while the foreground's candidate index is borrowed.
+pub type CandidateLookup =
+    Box<dyn FnOnce(&SourceIdentity) -> Vec<InspectionCandidate> + Send + Sync>;
+
 struct InspectionTask {
     index: usize,
     path: PathBuf,
     cancellation: Arc<AtomicBool>,
-    reusable: Vec<InspectionCandidate>,
+    reusable: Option<CandidateLookup>,
     output_directory: Option<PathBuf>,
 }
 
@@ -182,7 +187,11 @@ impl InspectionPool {
         inspect: F,
     ) -> io::Result<Self>
     where
-        F: Fn(&Path, &[InspectionCandidate], &AtomicBool) -> Result<InspectionOutcome, String>
+        F: Fn(
+                &Path,
+                &mut dyn FnMut(&SourceIdentity) -> Vec<InspectionCandidate>,
+                &AtomicBool,
+            ) -> Result<InspectionOutcome, String>
             + Send
             + Sync
             + 'static,
@@ -206,7 +215,8 @@ impl InspectionPool {
                             .spawn_scoped(scope, move || {
                                 loop {
                                     let next = work.lock().ok().and_then(|work| work.recv().ok());
-                                    let Some(task) = next else { break };
+                                    let Some(mut task) = next else { break };
+                                    let mut checked_candidates = Vec::new();
                                     let result =
                                         if task.cancellation.load(Ordering::Acquire) {
                                             Err("Media inspection cancelled.".into())
@@ -215,7 +225,19 @@ impl InspectionPool {
                                                 || {
                                                     inspect(
                                                         &task.path,
-                                                        &task.reusable,
+                                                        &mut |identity| {
+                                                            let candidates = task
+                                                                .reusable
+                                                                .take()
+                                                                .map(|lookup| lookup(identity))
+                                                                .unwrap_or_default();
+                                                            checked_candidates.extend(
+                                                                candidates.iter().map(
+                                                                    |candidate| candidate.entry,
+                                                                ),
+                                                            );
+                                                            candidates
+                                                        },
                                                         &task.cancellation,
                                                     )
                                                 },
@@ -233,11 +255,7 @@ impl InspectionPool {
                                             output_directory: task
                                                 .output_directory
                                                 .filter(|path| result.is_ok() && path.is_dir()),
-                                            checked_candidates: task
-                                                .reusable
-                                                .iter()
-                                                .map(|candidate| candidate.entry)
-                                                .collect(),
+                                            checked_candidates,
                                             result,
                                         })
                                         .is_err()
@@ -264,7 +282,7 @@ impl InspectionPool {
         &self,
         index: usize,
         path: PathBuf,
-        reusable: Vec<InspectionCandidate>,
+        reusable: Option<CandidateLookup>,
         output_directory: Option<PathBuf>,
     ) -> io::Result<Arc<AtomicBool>> {
         let cancellation = Arc::new(AtomicBool::new(false));

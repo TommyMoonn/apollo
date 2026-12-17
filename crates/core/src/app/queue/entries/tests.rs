@@ -497,3 +497,29 @@ fn cancelled_inspection_and_drafts_are_history_not_admission_candidates() {
     assert!(queue.admit_pending(CHECKING).unwrap().is_empty());
     assert!(first.path.exists() && second.path.exists());
 }
+
+#[test]
+fn candidate_lookup_tracks_out_of_order_aliases_and_retires_removed_drafts() {
+    let temp = tempfile::tempdir().unwrap();
+    let media = source(temp.path(), "source.mkv");
+    let other = source(temp.path(), "other.mkv");
+    let identity = inspected(&media).source_identity;
+    let probe = inspected(&other).source_identity;
+    let mut entries = QueueEntries::default();
+    let first = import(&mut entries, &media, 1);
+    let second = import(&mut entries, &media, 2);
+    let concurrent = entries.reusable_candidates();
+    for id in [second, first] {
+        assert!(entries.settle_with_output(id, Ok(inspected(&media)), None, Some(probe.clone())));
+    }
+    let aliases = concurrent(&identity);
+    assert_eq!(
+        aliases.iter().map(|a| a.entry).collect::<Vec<_>>(),
+        [first.get(), second.get()]
+    );
+    assert!(entries.reusable_candidates()(&probe).is_empty());
+    assert!(entries.has_new_reuse_candidate(&identity, &[first.get()], Some(&probe)));
+    assert!(entries.remove_pending(second));
+    assert!(!entries.has_new_reuse_candidate(&identity, &[first.get()], Some(&probe)));
+    assert_eq!(entries.reusable_candidates()(&identity).len(), 1);
+}

@@ -712,7 +712,7 @@ fn removing_active_inspection_requests_cancellation_before_releasing_ownership()
     )
     .unwrap();
     let mut session = QueueInspectionSession::new(None, Arc::new(|| {}));
-    let token = pool.submit(0, path, Vec::new(), None).unwrap();
+    let token = pool.submit(0, path, None, None).unwrap();
     session.active[0] = Some(ActiveInspection {
         id,
         attempt: app.queue.entries.inspection_attempt(id).unwrap(),
@@ -801,9 +801,7 @@ fn shutdown_cancels_pre_admission_entries_and_waits_for_inflight_inspection() {
         )),
         Arc::new(|| {}),
     );
-    let cancellation = pool
-        .submit(0, active_path.clone(), Vec::new(), None)
-        .unwrap();
+    let cancellation = pool.submit(0, active_path.clone(), None, None).unwrap();
     session.active[0] = Some(ActiveInspection {
         id: pending[0],
         attempt: app.queue.entries.inspection_attempt(pending[0]).unwrap(),

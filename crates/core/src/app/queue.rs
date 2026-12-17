@@ -531,9 +531,9 @@ impl QueueInspectionSession {
                 self.owe_fifo = priority != 0;
                 // A re-inspected draft keeps its own editor; never merge it into another.
                 let candidates = if entries.is_reinspecting(id) {
-                    Vec::new()
+                    None
                 } else {
-                    entries.reusable_candidates()
+                    Some(entries.reusable_candidates())
                 };
                 match pool.submit(index, path, candidates, entries.output_seed(id)) {
                     Ok(cancellation) => {
@@ -748,28 +748,6 @@ impl QueueWorkflow {
         changed
     }
 
-    pub fn cancelled_entry_rows(&self) -> Vec<entries::PendingEntryRow> {
-        self.entries
-            .cancelled_ids()
-            .filter_map(|id| {
-                let path = self.entries.path(id)?;
-                Some(entries::PendingEntryRow {
-                    id,
-                    name: path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
-                    operation: self.entries.operation(id)?,
-                    status: "Cancelled".into(),
-                    editable: false,
-                    duplicable: false,
-                    retry_inspection: false,
-                })
-            })
-            .collect()
-    }
-
     pub fn scheduler(&self) -> &MediaQueue {
         &self.scheduler
     }
@@ -813,48 +791,6 @@ impl QueueWorkflow {
     ) -> Vec<entries::PendingEntryRow> {
         let projection = self.readiness_projection(capabilities);
         self.pending_rows_from_readiness(&projection.readiness)
-    }
-
-    fn pending_rows_from_readiness(
-        &self,
-        readiness: &[(entries::QueueEntryId, entries::EntryReadiness)],
-    ) -> Vec<entries::PendingEntryRow> {
-        readiness
-            .iter()
-            .filter_map(|(id, readiness)| {
-                let path = self.entries.path(*id)?;
-                let status = match readiness {
-                    entries::EntryReadiness::Inspecting
-                        if self
-                            .inspection
-                            .as_ref()
-                            .is_some_and(|session| session.tools.is_none()) =>
-                    {
-                        "Waiting for media tools".to_owned()
-                    }
-                    entries::EntryReadiness::Inspecting => "Inspecting".to_owned(),
-                    entries::EntryReadiness::Checking => "Checking".to_owned(),
-                    entries::EntryReadiness::Ready => "Ready".to_owned(),
-                    entries::EntryReadiness::NotReady(reason) => format!("Not ready · {reason}"),
-                    entries::EntryReadiness::Admitted(_) | entries::EntryReadiness::Cancelled => {
-                        return None;
-                    }
-                };
-                Some(entries::PendingEntryRow {
-                    id: *id,
-                    name: path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
-                    operation: self.entries.operation(*id)?,
-                    status,
-                    editable: self.entries.can_edit(*id),
-                    duplicable: self.entries.is_editable(*id),
-                    retry_inspection: self.entries.can_retry_inspection(*id),
-                })
-            })
-            .collect()
     }
 
     #[allow(

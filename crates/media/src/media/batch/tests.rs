@@ -31,7 +31,7 @@ impl Fixture {
         inspect_source(
             path,
             &self.tool,
-            reusable,
+            |_| reusable.to_vec(),
             &self.cache,
             &AtomicBool::new(false),
             probe,
@@ -77,7 +77,7 @@ fn unchanged_reopen_and_alias_reuse_metadata_without_retaining_draft() {
         inspect_source(
             &alias,
             &f.tool,
-            &[retained],
+            |_| vec![retained],
             &InspectionCache::default(),
             &AtomicBool::new(false),
             || panic!("unchanged active draft must not probe even after cache eviction")
@@ -122,7 +122,7 @@ fn same_size_replacement_and_tool_revision_cannot_reuse_cached_metadata() {
     let outcome = inspect_source(
         &f.source,
         &other_tool,
-        &[],
+        |_| Vec::new(),
         &f.cache,
         &AtomicBool::new(false),
         || Ok(media(&f.source, 4)),
@@ -189,10 +189,17 @@ fn failed_and_cancelled_probes_are_retryable() {
     );
     let cancellation = AtomicBool::new(false);
     assert!(
-        inspect_source(&f.source, &f.tool, &[], &f.cache, &cancellation, || {
-            cancellation.store(true, Ordering::Release);
-            Ok(media(&f.source, 1))
-        })
+        inspect_source(
+            &f.source,
+            &f.tool,
+            |_| Vec::new(),
+            &f.cache,
+            &cancellation,
+            || {
+                cancellation.store(true, Ordering::Release);
+                Ok(media(&f.source, 1))
+            }
+        )
         .is_err()
     );
     assert_eq!(
@@ -265,12 +272,19 @@ fn concurrent_aliases_coalesce_and_cancelled_leader_releases_followers() {
             let cancellation = &cancellation;
             let probes = &probes;
             let leader = scope.spawn(move || {
-                inspect_source(&f.source, &f.tool, &[], &f.cache, cancellation, || {
-                    probes.fetch_add(1, Ordering::Relaxed);
-                    entered.send(()).unwrap();
-                    held.recv_timeout(Duration::from_secs(10)).unwrap();
-                    Ok(media(&f.source, 1))
-                })
+                inspect_source(
+                    &f.source,
+                    &f.tool,
+                    |_| Vec::new(),
+                    &f.cache,
+                    cancellation,
+                    || {
+                        probes.fetch_add(1, Ordering::Relaxed);
+                        entered.send(()).unwrap();
+                        held.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Ok(media(&f.source, 1))
+                    },
+                )
             });
             started.recv_timeout(Duration::from_secs(10)).unwrap();
             let waiting = f.cache.observe_waiting();
@@ -311,9 +325,14 @@ fn cancelling_follower_does_not_retire_leader() {
         started.recv_timeout(Duration::from_secs(10)).unwrap();
         let waiting = f.cache.observe_waiting();
         let follower = scope.spawn(|| {
-            inspect_source(&f.source, &f.tool, &[], &f.cache, &cancellation, || {
-                panic!("cancelled follower must not probe")
-            })
+            inspect_source(
+                &f.source,
+                &f.tool,
+                |_| Vec::new(),
+                &f.cache,
+                &cancellation,
+                || panic!("cancelled follower must not probe"),
+            )
         });
         waiting.recv_timeout(Duration::from_secs(10)).unwrap();
         cancellation.store(true, Ordering::Release);

@@ -7,13 +7,17 @@ use crate::{
 };
 use ::media::{
     media::{
-        batch::{BatchInspectedMedia, InspectionCandidate},
+        batch::{BatchInspectedMedia, CandidateLookup, InspectionCandidate},
         intake::SourceIdentity,
         model::MediaFile,
     },
     upscale::draft::UpscaleEncoderCapabilities,
 };
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 pub(super) mod admission;
 mod readiness;
@@ -103,9 +107,12 @@ pub(crate) enum EntryAdmissionError {
     },
 }
 
+type CandidateIndex = HashMap<SourceIdentity, Vec<(usize, InspectionCandidate)>>;
+
 #[derive(Default)]
 pub(crate) struct QueueEntries {
     entries: Vec<QueueEntry>,
+    candidates: Option<Arc<Mutex<CandidateIndex>>>,
     next_id: u64,
     readiness_worker: ReadinessWorker,
     next_attempt: u64,
@@ -116,6 +123,11 @@ pub(crate) struct QueueEntries {
 
 impl QueueEntries {
     fn revise_admission(&mut self) {
+        self.candidates = None;
+        self.bump_revision();
+    }
+
+    fn bump_revision(&mut self) {
         self.admission_revision = self
             .admission_revision
             .checked_add(1)
@@ -180,13 +192,7 @@ impl QueueEntries {
     /// Recovery applies to a failed inspection, or to an unadmitted draft whose
     /// source could not be confirmed. Never to admitted work or finished jobs.
     pub(crate) fn can_retry_inspection(&self, id: QueueEntryId) -> bool {
-        self.entry(id).is_some_and(|entry| match &entry.state {
-            EntryState::Failed { .. } => true,
-            EntryState::Draft { admitted: None, .. } => {
-                entry.attempt.is_none() && entry.source_unconfirmed()
-            }
-            _ => false,
-        })
+        self.entry(id).is_some_and(QueueEntry::can_retry_inspection)
     }
 
     /// Start a fresh attempt on the same entry, session and drafts. Returns the
@@ -224,27 +230,31 @@ impl QueueEntries {
         })
     }
 
-    pub(super) fn reusable_candidates(&self) -> Vec<InspectionCandidate> {
-        self.entries
-            .iter()
-            .filter_map(|entry| {
-                if !matches!(&entry.state, EntryState::Draft { admitted: None, .. })
-                    || entry.attempt.is_some()
-                {
-                    return None;
-                }
-                Some(InspectionCandidate {
-                    entry: entry.id.get(),
-                    path: entry.path.clone(),
-                    identity: entry.identity.clone()?,
-                    probe_identity: entry.probe_identity.clone()?,
-                })
-            })
-            .collect()
+    fn candidate_index(&mut self) -> &Arc<Mutex<CandidateIndex>> {
+        self.candidates.get_or_insert_with(|| {
+            let mut index = HashMap::new();
+            for (position, entry) in self.entries.iter().enumerate() {
+                entry.index_candidate(position, &mut index);
+            }
+            Arc::new(Mutex::new(index))
+        })
+    }
+
+    pub(super) fn reusable_candidates(&mut self) -> CandidateLookup {
+        let index = self.candidate_index().clone();
+        Box::new(move |identity| {
+            let index = index.lock().unwrap_or_else(|error| error.into_inner());
+            index
+                .get(identity)
+                .into_iter()
+                .flatten()
+                .map(|(_, candidate)| candidate.clone())
+                .collect()
+        })
     }
 
     pub(super) fn has_new_reuse_candidate(
-        &self,
+        &mut self,
         identity: &SourceIdentity,
         checked: &[u64],
         probe_identity: Option<&SourceIdentity>,
@@ -252,19 +262,19 @@ impl QueueEntries {
         let Some(probe_identity) = probe_identity else {
             return false;
         };
-        self.entries.iter().any(|entry| {
-            matches!(&entry.state, EntryState::Draft { admitted: None, .. })
-                && entry.attempt.is_none()
-                && !checked.contains(&entry.id.get())
-                && entry
-                    .probe_identity
-                    .as_ref()
-                    .is_some_and(|previous| previous.is_reliably_same(probe_identity))
-                && entry
-                    .identity
-                    .as_ref()
-                    .is_some_and(|other| other.is_reliably_same(identity))
-        })
+        let index = self
+            .candidate_index()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        index
+            .get(identity)
+            .into_iter()
+            .flatten()
+            .any(|(_, candidate)| {
+                !checked.contains(&candidate.entry)
+                    && candidate.probe_identity.is_reliably_same(probe_identity)
+                    && candidate.identity.is_reliably_same(identity)
+            })
     }
 
     pub(super) fn output_seed(&self, id: QueueEntryId) -> Option<PathBuf> {
@@ -281,6 +291,7 @@ impl QueueEntries {
     ) {
         if let Some(entry) = self.entry_mut(id) {
             entry.probe_identity = identity;
+            self.candidates = None;
         }
     }
 
@@ -432,14 +443,7 @@ impl QueueEntries {
     }
 
     pub fn operation(&self, id: QueueEntryId) -> Option<Operation> {
-        self.entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| match &entry.state {
-                EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => seed.operation,
-                EntryState::Cancelled { operation } => *operation,
-                EntryState::Draft { editor, .. } => editor.active_operation,
-            })
+        self.entry(id).map(QueueEntry::operation)
     }
 
     pub(crate) fn error(&self, id: QueueEntryId) -> Option<&str> {
@@ -455,8 +459,7 @@ impl QueueEntries {
     }
 
     pub(crate) fn is_editable(&self, id: QueueEntryId) -> bool {
-        self.entry(id)
-            .is_some_and(|entry| matches!(&entry.state, EntryState::Draft { admitted: None, .. }))
+        self.entry(id).is_some_and(QueueEntry::is_editable)
     }
 
     pub(crate) fn can_edit(&self, id: QueueEntryId) -> bool {
@@ -554,7 +557,12 @@ impl QueueEntries {
         output_directory: Option<PathBuf>,
         probe_identity: Option<SourceIdentity>,
     ) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some((position, entry)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.id == id)
+        else {
             return false;
         };
         if let EntryState::Draft {
@@ -613,7 +621,15 @@ impl QueueEntries {
                 seed: seed.clone(),
             },
         };
-        self.revise_admission();
+        // First settlement only adds a candidate. Preserve queue order even
+        // when the second inspection slot finishes ahead of the first.
+        if let Some(index) = &self.candidates {
+            entry.index_candidate(
+                position,
+                &mut index.lock().unwrap_or_else(|error| error.into_inner()),
+            );
+        }
+        self.bump_revision();
         true
     }
 
@@ -849,7 +865,9 @@ impl QueueEntries {
             .iter()
             .filter_map(|entry| {
                 let job = entry.admitted_job()?;
-                let editor = self.editor(entry.id)?;
+                let EntryState::Draft { editor, .. } = &entry.state else {
+                    return None;
+                };
                 let output = editor.output_path();
                 Some((job, output.clone(), entry.canonical_destination(&output)?))
             })
@@ -879,6 +897,48 @@ impl QueueEntries {
 }
 
 impl QueueEntry {
+    fn index_candidate(&self, position: usize, index: &mut CandidateIndex) {
+        let (Some(identity), Some(probe_identity)) = (&self.identity, &self.probe_identity) else {
+            return;
+        };
+        if !self.is_editable() || self.attempt.is_some() {
+            return;
+        }
+        let bucket = index.entry(identity.clone()).or_default();
+        let offset = bucket.partition_point(|(row, _)| *row < position);
+        bucket.insert(
+            offset,
+            (
+                position,
+                InspectionCandidate {
+                    entry: self.id.get(),
+                    path: self.path.clone(),
+                    identity: identity.clone(),
+                    probe_identity: probe_identity.clone(),
+                },
+            ),
+        );
+    }
+    fn can_retry_inspection(&self) -> bool {
+        match &self.state {
+            EntryState::Failed { .. } => true,
+            EntryState::Draft { admitted: None, .. } => {
+                self.attempt.is_none() && self.source_unconfirmed()
+            }
+            _ => false,
+        }
+    }
+    fn operation(&self) -> Operation {
+        match &self.state {
+            EntryState::Inspecting(seed) | EntryState::Failed { seed, .. } => seed.operation,
+            EntryState::Cancelled { operation } => *operation,
+            EntryState::Draft { editor, .. } => editor.active_operation,
+        }
+    }
+    fn is_editable(&self) -> bool {
+        matches!(&self.state, EntryState::Draft { admitted: None, .. })
+    }
+
     fn admitted_job(&self) -> Option<JobId> {
         match self.state {
             EntryState::Draft { admitted, .. } => admitted,
@@ -1124,3 +1184,76 @@ impl QueueWorkflow {
 
 #[cfg(test)]
 mod tests;
+
+impl QueueWorkflow {
+    pub fn cancelled_entry_rows(&self) -> Vec<PendingEntryRow> {
+        self.entries
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let EntryState::Cancelled { operation } = entry.state else {
+                    return None;
+                };
+                let path = &entry.path;
+                let id = entry.id;
+                Some(PendingEntryRow {
+                    id,
+                    name: path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    operation: operation,
+                    status: "Cancelled".into(),
+                    editable: false,
+                    duplicable: false,
+                    retry_inspection: false,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn pending_rows_from_readiness(
+        &self,
+        readiness: &[(QueueEntryId, EntryReadiness)],
+    ) -> Vec<PendingEntryRow> {
+        readiness
+            .iter()
+            .zip(&self.entries.entries)
+            .filter_map(|((id, readiness), entry)| {
+                debug_assert_eq!(*id, entry.id);
+                let path = &entry.path;
+                let status = match readiness {
+                    EntryReadiness::Inspecting
+                        if self
+                            .inspection
+                            .as_ref()
+                            .is_some_and(|session| session.tools.is_none()) =>
+                    {
+                        "Waiting for media tools".to_owned()
+                    }
+                    EntryReadiness::Inspecting => "Inspecting".to_owned(),
+                    EntryReadiness::Checking => "Checking".to_owned(),
+                    EntryReadiness::Ready => "Ready".to_owned(),
+                    EntryReadiness::NotReady(reason) => format!("Not ready · {reason}"),
+                    EntryReadiness::Admitted(_) | EntryReadiness::Cancelled => {
+                        return None;
+                    }
+                };
+                Some(PendingEntryRow {
+                    id: *id,
+                    name: path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    operation: entry.operation(),
+                    status,
+                    editable: entry.is_editable() || entry.provisional.is_some(),
+                    duplicable: entry.is_editable(),
+                    retry_inspection: entry.can_retry_inspection(),
+                })
+            })
+            .collect()
+    }
+}
